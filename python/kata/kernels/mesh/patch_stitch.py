@@ -78,31 +78,22 @@ def probe_auto_stitch(
     return False, f"max boundary gap {match.fwd_max:.6g} m exceeds auto-stitch tolerance {tol:.6g} m"
 
 
-def _validate_id_start(start: int, count: int, label: str) -> int:
-    if isinstance(start, bool | np.bool_) or not isinstance(start, int | np.integer) or int(start) < 0:
-        message = f"{label}_id_start must be a non-negative integer, got {start!r}"
-        raise ValueError(message)
-    start_i = int(start)
-    if start_i > _UINT64_MAX or (count > 0 and start_i + count - 1 > _UINT64_MAX):
-        message = f"{label}_id_start={start_i} overflows uint64 for {count} new {label}(s)"
-        raise ValueError(message)
-    return start_i
-
-
 def _allocate_explicit_ids(
     kept_cage_ids: NDArray[np.uint64],
     count: int,
     start: int,
     label: str,
 ) -> NDArray[np.uint64]:
-    start_i = _validate_id_start(start, count, label)
     if count == 0:
         return np.empty(0, dtype=np.uint64)
-    allocated = np.arange(start_i, start_i + count, dtype=np.uint64)
+    if start + count - 1 > _UINT64_MAX:
+        message = f"{label}_id_start={start} overflows uint64 for {count} new {label}(s)"
+        raise ValueError(message)
+    allocated = np.arange(start, start + count, dtype=np.uint64)
     overlap = np.intersect1d(allocated, kept_cage_ids)
     if len(overlap) > 0:
         preview = overlap[:_ERROR_PREVIEW].tolist()
-        message = f"{label}_id_start={start_i} collides with surviving cage {label} ID(s): {preview}"
+        message = f"{label}_id_start={start} collides with surviving cage {label} ID(s): {preview}"
         raise ValueError(message)
     return allocated
 

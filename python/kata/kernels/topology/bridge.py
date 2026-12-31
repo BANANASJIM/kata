@@ -39,15 +39,6 @@ class BridgeOptions:
     all_quad: bool = True
 
 
-def _validate_options(opts: BridgeOptions) -> None:
-    if isinstance(opts.rows, bool) or not isinstance(opts.rows, int) or opts.rows < 1:
-        message = f"rows must be an integer >= 1, got {opts.rows!r}"
-        raise ValueError(message)
-    if not isinstance(opts.all_quad, bool):
-        message = f"all_quad must be a bool, got {opts.all_quad!r}"
-        raise TypeError(message)
-
-
 def _closest_distinct_pair(pos: NDArray[Any], loops: Sequence[list[int]]) -> tuple[list[int], list[int]]:
     if len(loops) < _MIN_BUF_ROWS:
         message = f"geometry has {len(loops)} open boundary loop(s); need at least 2 to bridge"
@@ -492,7 +483,6 @@ def bridge_loops_tables(
     opts: BridgeOptions,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Connect two open boundary loops on one or two polygon meshes with a manifold quad/polygon strip."""
-    _validate_options(opts)
     resolve_a, resolve_b = opts.explicit_loops
 
     warnings: list[str] = []

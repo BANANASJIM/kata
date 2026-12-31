@@ -1,13 +1,25 @@
 """Solving for where soft bodies rest."""
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal, Required, TypedDict
+from typing import Annotated, Any, Literal, Required, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
+from kata.core.arguments import (
+    ABOVE_ZERO,
+    AT_LEAST_ZERO,
+    Finite,
+    NonNegative,
+    NonNegativeInt,
+    Positive,
+    PositiveInt,
+    Range,
+    Vec3,
+    real,
+)
 from kata.core.value import Data, Geometry, Skeleton, checked_int_array
 from kata.kernels import native
 
@@ -184,20 +196,6 @@ def soft_volumes(**volumes: Data) -> Data:
     return Data(value={"kind": "volume_bundle", "bodies": bodies}, arrays=arrays)
 
 
-def _validate_binding_params(stiffness_n_m: float, tolerance_m: float | None, label: str) -> tuple[float, float | None]:
-    k = selection.finite_real(stiffness_n_m, f"{label}: stiffness_n_m")
-    if k <= 0.0:
-        msg = f"{label}: stiffness_n_m must be positive and finite, got {stiffness_n_m}"
-        raise ValueError(msg)
-    if tolerance_m is None:
-        return k, None
-    tol = selection.finite_real(tolerance_m, f"{label}: tolerance_m")
-    if tol < 0.0:
-        msg = f"{label}: tolerance_m must be nonnegative and finite, got {tolerance_m}"
-        raise ValueError(msg)
-    return k, tol
-
-
 def _validate_body_group_overrides(
     body_name: str,
     groups: Mapping[str, Any] | None,
@@ -253,10 +251,11 @@ def _group_override(
             msg = f"groups[{body_name!r}][{group_id!r}] has unknown keys {sorted(unknown)}"
             raise ValueError(msg)
         chosen = raw
-    return _validate_binding_params(
-        chosen.get("stiffness_n_m", default_stiffness),
-        chosen.get("tolerance_m", default_tolerance),
-        f"{body_name}.{group_id}",
+    stiffness = chosen.get("stiffness_n_m", default_stiffness)
+    tolerance = chosen.get("tolerance_m", default_tolerance)
+    label = f"{body_name}.{group_id}"
+    return real(stiffness, f"{label}.stiffness_n_m", ABOVE_ZERO), (
+        None if tolerance is None else real(tolerance, f"{label}.tolerance_m", AT_LEAST_ZERO)
     )
 
 
@@ -472,8 +471,8 @@ def _binding_connections(data: Data, body: str) -> Sequence[Mapping[str, Any]]:
 @register(id="soft_bindings")
 def soft_bindings(
     *,
-    stiffness_n_m: float = 1e6,
-    tolerance_m: float | None = 1e-4,
+    stiffness_n_m: Positive = 1e6,
+    tolerance_m: NonNegative | None = 1e-4,
     groups: Any = None,
     **bindings: Data,
 ) -> tuple[Data, dict[str, Any]]:
@@ -494,7 +493,6 @@ def soft_bindings(
     >>> bundle.value["attachments"][0]["kind"], report["count"]
     ('point_edge', 1)
     """
-    base_k, base_tol = _validate_binding_params(stiffness_n_m, tolerance_m, "soft_bindings")
     if groups is not None:
         if not isinstance(groups, Mapping):
             msg = "groups must be a mapping from body name to override parameters"
@@ -513,7 +511,7 @@ def soft_bindings(
         conns = _binding_connections(data, body_name)
         _validate_body_group_overrides(body_name, groups, {str(conn["id"]) for conn in conns})
         for conn in conns:
-            entries, count, dist, warning = _connection_attachments(body_name, conn, groups, base_k, base_tol)
+            entries, count, dist, warning = _connection_attachments(body_name, conn, groups, stiffness_n_m, tolerance_m)
             attachments.extend(entries)
             total_count += count
             max_distance_m = max(max_distance_m, dist)
@@ -632,12 +630,7 @@ def _volumes_payload(volumes: Data, parts: Mapping[str, Geometry]) -> tuple[dict
     return payload, warnings
 
 
-def _validate_soft_solve_inputs(
-    bodies: Mapping[str, Any],
-    gravity: Any,
-    continuation_steps: int | Literal["auto"],
-    backend: str,
-) -> list[float]:
+def _check_body_volumes(bodies: Mapping[str, Any]) -> None:
     for name, cfg in bodies.items():
         if isinstance(cfg, Mapping) and "volume" in cfg:
             msg = (
@@ -645,20 +638,6 @@ def _validate_soft_solve_inputs(
                 "(tet_mesh, tet_volume, or soft_volumes)"
             )
             raise ValueError(msg)
-    gravity_vec = [float(v) for v in gravity]
-    if len(gravity_vec) != 3:  # noqa: PLR2004
-        msg = f"gravity must be a 3-vector [gx, gy, gz]; got length {len(gravity_vec)}"
-        raise ValueError(msg)
-    if not (
-        (isinstance(continuation_steps, str) and continuation_steps == "auto")
-        or (type(continuation_steps) is int and continuation_steps > 0)
-    ):
-        msg = f"continuation_steps must be a positive integer or 'auto', got {continuation_steps!r}"
-        raise ValueError(msg)
-    if backend not in ("auto", "uipc", "stark"):
-        msg = f"backend must be 'auto', 'uipc', or 'stark'; got {backend!r}"
-        raise ValueError(msg)
-    return gravity_vec
 
 
 def _as_target_table(raw_targets: Any) -> NDArray[Any] | None:
@@ -914,7 +893,7 @@ class SoftBodySpec(TypedDict, total=False):
 
 
 @register(id="oriented_hinges")
-def oriented_hinges(geometry: Geometry, *, bending_nm: float, body: SoftBodySpec | None = None) -> Data:
+def oriented_hinges(geometry: Geometry, *, bending_nm: NonNegative, body: SoftBodySpec | None = None) -> Data:
     """Build a soft body Data slot with signed dihedral hinges from the current geometry.
 
     Each interior triangle edge gives a `SoftHingeSpec` with stable point IDs, signed rest angle
@@ -944,9 +923,8 @@ def oriented_hinges(geometry: Geometry, *, bending_nm: float, body: SoftBodySpec
     if unknown:
         msg = f"oriented_hinges: unsupported body settings {sorted(unknown)}"
         raise ValueError(msg)
-    stiffness = selection.finite_real(bending_nm, "bending_nm")
     regions = _bending_regions(cfg.pop("bending_regions", {}))
-    cfg["hinges"] = native.oriented_hinges(_body(geometry), stiffness, regions)
+    cfg["hinges"] = native.oriented_hinges(_body(geometry), bending_nm, regions)
     return Data(value=cfg)
 
 
@@ -968,9 +946,9 @@ class SoftAttachmentSpec(TypedDict, total=False):
     points: Required[Sequence[int | Mapping[str, int]]]
     targets: Required[Sequence[Sequence[int | Mapping[str, int]]]]
     bary: Sequence[Sequence[float]]
-    gaps_m: Sequence[float]
-    stiffness_n_m: float
-    tolerance_m: float | None
+    gaps_m: Sequence[Finite]
+    stiffness_n_m: Positive
+    tolerance_m: NonNegative | None
 
 
 class SoftLinkSpec(TypedDict, total=False):
@@ -979,25 +957,28 @@ class SoftLinkSpec(TypedDict, total=False):
     bodies: Required[tuple[str, str] | Sequence[str]]
     a: Required[int | Mapping[str, int]]
     b: Required[int | Mapping[str, int]]
-    rest_m: Required[float]
-    stiffness_n_m: Required[float]
+    rest_m: Required[NonNegative]
+    stiffness_n_m: Required[Positive]
     tension_only: bool
+
+
+_SolverCount = Annotated[int, Range(ge=1, le=np.iinfo(np.uint32).max)]
 
 
 class SoftSolverSpec(TypedDict, total=False):
     """Low-level solver tuning overrides for `soft_solve(solver=...)`."""
 
-    near_m: float
-    min_gap_m: float
-    attempts: int
-    halvings: int
-    timeout_s: float
-    pin_stiffness_n_m: float
-    pin_tolerance_m: float | None
-    step_reach_m: float
-    min_contact_stiffness: float
-    max_contact_stiffness: float
-    friction_stick_slide_threshold: float
+    near_m: Positive
+    min_gap_m: Positive
+    attempts: _SolverCount
+    halvings: _SolverCount
+    timeout_s: Positive
+    pin_stiffness_n_m: Positive
+    pin_tolerance_m: Positive | None
+    step_reach_m: Positive
+    min_contact_stiffness: Positive
+    max_contact_stiffness: Positive
+    friction_stick_slide_threshold: Positive
     triangle_point_enabled: bool
     edge_edge_enabled: bool
 
@@ -1013,20 +994,20 @@ type SoftSolver = SoftSolverSpec | Mapping[str, Any] | None
 def soft_solve(  # noqa: PLR0913
     *,
     bodies: SoftBodies,
-    iterations: int,
-    tolerance_n: float,
+    iterations: _SolverCount,
+    tolerance_n: Positive,
     contacts: Sequence[tuple[str, str] | Sequence[str]] = (),
     audit_contacts: Sequence[tuple[str, str] | Sequence[str]] = (),
     cross_contact_mode: Literal["strict", "ignore_rest_overlap"] = "strict",
-    pair_friction: Sequence[float] = (),
+    pair_friction: Sequence[NonNegative] = (),
     seams: SoftSeams = (),
     attachments: SoftAttachments = (),
     links: SoftLinks = (),
-    gravity: Sequence[float] = (0.0, 0.0, 0.0),
+    gravity: Vec3 = (0.0, 0.0, 0.0),
     solver: SoftSolver = None,
     backend: Literal["auto", "uipc", "stark"] = "auto",
-    continuation_steps: int | Literal["auto"] = "auto",
-    threads: int | None = None,
+    continuation_steps: _SolverCount | Literal["auto"] = "auto",
+    threads: _SolverCount | None = None,
     start: Data | None = None,
     bindings: Data | None = None,
     volumes: Data | None = None,
@@ -1116,14 +1097,11 @@ def soft_solve(  # noqa: PLR0913
     >>> first, _ = soft_solve(**poses, film=film)  # doctest: +SKIP
     >>> second, _ = soft_solve(**poses, film=posed_film, start=first["film"])  # doctest: +SKIP
     """
-    if not isinstance(cross_contact_mode, str) or cross_contact_mode not in {"strict", "ignore_rest_overlap"}:
-        msg = "cross_contact_mode must be 'strict' or 'ignore_rest_overlap'"
-        raise ValueError(msg)
     if not isinstance(bodies, Mapping):
         msg = "bodies must map body names to settings"
         raise TypeError(msg)
     configs = {name: _unwrap_mapping(cfg, f"bodies[{name!r}]") for name, cfg in bodies.items()}
-    gravity_vec = _validate_soft_solve_inputs(configs, gravity, continuation_steps, backend)
+    _check_body_volumes(configs)
     resolved_bodies = _resolve_soft_bodies(configs, parts)
     all_attachments = list(attachments)
     if bindings is not None:
@@ -1137,7 +1115,7 @@ def soft_solve(  # noqa: PLR0913
         "seams": list(seams),
         "attachments": all_attachments,
         "links": list(links),
-        "gravity": gravity_vec,
+        "gravity": list(gravity),
         "iterations": iterations,
         "tolerance_n": tolerance_n,
         "backend": backend,
@@ -1584,7 +1562,7 @@ def soft_diagnostics(  # noqa: PLR0913
     state: Data | None = None,
     pins: Any = None,
     targets: Any = None,
-    max_inverted_cells: int = 32,
+    max_inverted_cells: NonNegativeInt = 32,
 ) -> dict[str, Any]:
     """Compute volumetric deformation, surface edge ratio, anchor drift and inversion preflight diagnostics.
 
@@ -1606,14 +1584,6 @@ def soft_diagnostics(  # noqa: PLR0913
     >>> diag["inverted_count"], round(diag["volume_ratio"], 6), diag["safe_fraction"]
     (0, 1.0, 1.0)
     """
-    if (
-        isinstance(max_inverted_cells, bool | np.bool_)
-        or not isinstance(max_inverted_cells, int | np.integer)
-        or max_inverted_cells < 0
-    ):
-        msg = f"max_inverted_cells must be a non-negative integer, got {max_inverted_cells!r}"
-        raise ValueError(msg)
-    cap_inv = int(max_inverted_cells)
 
     packed = None if volume is None else packing.from_volume(volume, geometry)
     geom_ids, rest_surf, geom_pos, live_surf, live_int = _resolve_live_coords(geometry, state, packed)
@@ -1693,7 +1663,7 @@ def soft_diagnostics(  # noqa: PLR0913
             "volume_ratio": tet_diag["volume_ratio"],
             "rest_inverted_count": int(tet_diag["rest_inverted_count"]),
             "inverted_count": int(tet_diag["inverted_count"]),
-            "inverted_cells": [int(c) for c in all_inv[:cap_inv]],
+            "inverted_cells": [int(c) for c in all_inv[:max_inverted_cells]],
             "j_min": float(tet_diag["j_min"]),
             "j_p05": float(tet_diag["j_p05"]),
             "j_p95": float(tet_diag["j_p95"]),
@@ -1733,9 +1703,9 @@ def spring_settle(
     skeleton: Skeleton,
     *,
     spring_bones: Data | Mapping[str, Any],
-    dt: float = 1.0 / 60.0,
-    max_steps: int = 240,
-    tolerance_m: float = 1e-5,
+    dt: Positive = 1.0 / 60.0,
+    max_steps: PositiveInt = 240,
+    tolerance_m: NonNegative = 1e-5,
 ) -> tuple[Skeleton, dict[str, Any]]:
     """Let the springs of a posed skeleton come to rest: how hair, ribbons or a skirt hang in a pose that is held.
 
@@ -1753,10 +1723,7 @@ def spring_settle(
     >>> report["converged"], report["chains"]
     (True, 1)
     """
-    if isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1:
-        msg = f"max_steps must be an integer >= 1, got {max_steps!r}"
-        raise ValueError(msg)
-    spec = {"dt": float(dt), "max_steps": int(max_steps), "tolerance_m": float(tolerance_m)}
+    spec = {"dt": dt, "max_steps": max_steps, "tolerance_m": tolerance_m}
     settled, report = native.spring_settle(
         packing.from_skeleton(skeleton), _unwrap_mapping(spring_bones, "spring_bones"), spec
     )
@@ -1775,9 +1742,9 @@ def spring_swing(  # noqa: PLR0913
     end: Skeleton,
     *,
     spring_bones: Data | Mapping[str, Any],
-    over_s: float = 0.3,
-    at_s: float | None = None,
-    dt: float = 1.0 / 60.0,
+    over_s: NonNegative = 0.3,
+    at_s: NonNegative | None = None,
+    dt: Positive = 1.0 / 60.0,
 ) -> tuple[Skeleton, dict[str, Any]]:
     """One moment of a motion with its springs swinging behind: hair in the middle of a quick turn of the head.
 
@@ -1796,7 +1763,7 @@ def spring_swing(  # noqa: PLR0913
     >>> report["lag_m"]["lock"] > 0.01
     True
     """
-    spec = {"dt": float(dt), "over_s": float(over_s), "at_s": float(over_s if at_s is None else at_s)}
+    spec = {"dt": dt, "over_s": over_s, "at_s": over_s if at_s is None else at_s}
     swung, report = native.spring_swing(
         packing.from_skeleton(start),
         packing.from_skeleton(end),

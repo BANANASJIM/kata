@@ -1440,7 +1440,8 @@ def test_continuation_steps_validation_and_spec() -> None:
     vol = _pad_volume(pad)
     bad_values: list[Any] = [0, -2, True, False, 2.5, 1.0, "AUTO", "2", None]
     for bad in bad_values:
-        with pytest.raises(ValueError, match="continuation_steps"):
+        error = ValueError if type(bad) in (int, str) else TypeError
+        with pytest.raises(error, match=r"continuation_steps.*integer in \[1, .*auto"):
             simulate.soft_solve(
                 bodies={"pad": {"fixed": [0, 1, 2]}},
                 volumes=vol,
@@ -2016,7 +2017,7 @@ def test_soft_diagnostics_validation() -> None:
     vol = _pad_volume(pad, subdivided=True)
     with pytest.raises(ValueError, match="max_inverted_cells"):
         simulate.soft_diagnostics(pad, volume=vol, max_inverted_cells=-1)
-    with pytest.raises(ValueError, match="max_inverted_cells"):
+    with pytest.raises(TypeError, match="max_inverted_cells"):
         simulate.soft_diagnostics(pad, volume=vol, max_inverted_cells=True)
     with pytest.raises(ValueError, match="targets array requires pins"):
         simulate.soft_diagnostics(pad, volume=vol, targets=[[0.0, 0.0, 0.0]])

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from kata.core import code, value
-from kata.core.arguments import Constraint, Range
+from kata.core.arguments import Constraint, Length, Range
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -40,7 +40,16 @@ VALUES = tuple(value.KINDS.values())
 
 
 def _plain(hint: Any) -> Any:
-    return typing.get_args(hint)[0] if typing.get_origin(hint) is typing.Annotated else hint
+    if typing.get_origin(hint) is not typing.Annotated:
+        return hint
+    base, *extra = typing.get_args(hint)
+    for item in extra:
+        if isinstance(item, Length):
+            if typing.get_origin(base) is not Sequence or item.count < 1:
+                message = "Length needs a Sequence and a positive count"
+                raise TypeError(message)
+            return types.GenericAlias(tuple, typing.get_args(base) * item.count)
+    return base
 
 
 def _flatten_hint(hint: Any) -> tuple[Any, ...]:
@@ -158,7 +167,7 @@ def _bounded(branches: list[Any], bounds: Range) -> Constraint:
         size=size,
         items=_bounded(items, bounds) if items else None,
         values=_bounded(values, bounds) if values else None,
-        preserve_int=int in numbers and float in numbers,
+        preserve_number=int in numbers and float in numbers,
     )
 
 
@@ -501,6 +510,9 @@ class _Registered:
             except (TypeError, ValueError) as error:
                 message = f"parameter {name!r} of {self.id!r}: {error}"
                 raise type(error)(message) from error
+            if rule and param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
+                message = f"parameter {name!r} of {self.id!r}: Range on a TypedDict needs a named parameter"
+                raise TypeError(message)
             if rule:
                 rules[name] = rule
         return rules

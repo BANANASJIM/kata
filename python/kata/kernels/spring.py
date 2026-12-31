@@ -49,15 +49,9 @@ def parse_finite_real(item: Any, label: str) -> float:
 
 def resolve_joint_profile(value: float | Sequence[float], count: int, name: str) -> list[float]:
     """Expand a scalar, `(root, tip)` linear ramp pair, or per-joint sequence to `count` floats."""
-    if isinstance(value, bool | np.bool_):
-        msg = f"{name} must be a real number or sequence of real numbers, got bool"
-        raise TypeError(msg)
-    if isinstance(value, int | float | np.integer | np.floating):
-        return [parse_finite_real(value, name)] * count
-    if isinstance(value, str | bytes | bytearray) or not isinstance(value, Sequence | np.ndarray):
-        msg = f"{name} must be a real number, (root, tip) pair, or per-joint sequence, got {type(value).__name__}"
-        raise TypeError(msg)
-    items = [parse_finite_real(item, f"{name} profile entries") for item in value]
+    if isinstance(value, int | float):
+        return [float(value)] * count
+    items = list(value)
     if len(items) == count:
         return items
     if len(items) == _PAIR_LEN:
@@ -292,10 +286,6 @@ def chains_to_springs(  # noqa: PLR0913
     if center is not None and (not isinstance(center, str) or not center):
         msg = f"center must be a non-empty joint name or None, got {center!r}"
         raise ValueError(msg)
-    gdir = [parse_finite_real(v, "gravity_dir") for v in gravity_dir]
-    if len(gdir) != _VEC3_LEN:
-        msg = f"gravity_dir must have length 3, got {len(gdir)}"
-        raise ValueError(msg)
     names = list(chains)
     given = {
         "stiffness": _for_each_chain(stiffness_force, names, _STIFFNESS, "stiffness_force"),
@@ -320,7 +310,7 @@ def chains_to_springs(  # noqa: PLR0913
         for k, joint in enumerate(joints):
             entry: dict[str, Any] = {
                 "joint": joint,
-                "gravity_dir": list(gdir),
+                "gravity_dir": list(gravity_dir),
                 **{key: col[k] for key, col in profiles.items()},
             }
             if joint_limits[k] is not None:

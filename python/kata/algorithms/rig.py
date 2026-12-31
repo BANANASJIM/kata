@@ -1324,6 +1324,9 @@ def _rest_warnings(shift: Mapping[str, float], pushed: Mapping[str, str]) -> lis
     return told
 
 
+_Profile = Annotated[spring_kernel.Profiles, Range()]
+
+
 @register(id="spring_bones", live=("skeleton", "chains", "colliders", "strands"))
 def spring_bones(  # noqa: PLR0913
     skeleton: Skeleton | None = None,
@@ -1333,11 +1336,11 @@ def spring_bones(  # noqa: PLR0913
     strands: Geometry | None = None,
     base: Data | Mapping[str, Any] | None = None,
     collider_groups: Sequence[str] | Mapping[str, Sequence[str]] | None = None,
-    stiffness_force: spring_kernel.Profiles | None = None,
-    drag_force: spring_kernel.Profiles | None = None,
-    gravity_power: spring_kernel.Profiles | None = None,
+    stiffness_force: _Profile | None = None,
+    drag_force: _Profile | None = None,
+    gravity_power: _Profile | None = None,
     gravity_dir: Vec3 = (0.0, -1.0, 0.0),
-    hit_radius: spring_kernel.Profiles | None = None,
+    hit_radius: _Profile | None = None,
     limits: spring_kernel.LimitProfiles | None = None,
     center: str | None = None,
 ) -> tuple[Data, dict[str, Any]]:

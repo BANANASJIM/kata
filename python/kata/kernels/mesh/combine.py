@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -45,30 +44,15 @@ class CombineContext:
     synthesize_normals: SynthesizeNormalsFn
 
 
-def validate_combine_params(
-    part_names: Sequence[str],
-    weld_tolerance_m: float | None,
-    order: Sequence[str] | None,
-) -> tuple[list[str], float | None]:
-    """Validate `weld_tolerance_m` and deterministic part ordering."""
-    tol: float | None = None
-    if weld_tolerance_m is not None:
-        if isinstance(weld_tolerance_m, bool | np.bool_) or not isinstance(
-            weld_tolerance_m, int | float | np.integer | np.floating
-        ):
-            message = f"weld_tolerance_m must be a finite real number >= 0.0, got {type(weld_tolerance_m).__name__}"
-            raise TypeError(message)
-        tol = float(weld_tolerance_m)
-        if not math.isfinite(tol) or tol < 0.0:
-            message = f"weld_tolerance_m must be finite and >= 0.0, got {weld_tolerance_m}"
-            raise ValueError(message)
+def part_order(part_names: Sequence[str], order: Sequence[str] | None) -> list[str]:
+    """Require an explicit order to name every part once."""
     if order is None:
-        return sorted(part_names), tol
+        return sorted(part_names)
     order_list = list(order)
     if len(order_list) != len(part_names) or set(order_list) != set(part_names):
         message = f"order {order_list!r} must contain every part name exactly once: {sorted(part_names)}"
         raise ValueError(message)
-    return order_list, tol
+    return order_list
 
 
 def _table_of(tables: MeshTables, element: _Element) -> Mapping[str, Any]:

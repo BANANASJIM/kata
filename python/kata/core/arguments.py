@@ -82,7 +82,16 @@ AT_LEAST_ZERO = Range(ge=0)
 UNIT = Range(ge=0, le=1)
 
 Finite = Annotated[float, Range()]
-Vec3 = tuple[Finite, Finite, Finite]
+
+
+@dataclass(frozen=True)
+class Length:
+    """Fixed number of entries in a sequence that callers can also pass as a list."""
+
+    count: int
+
+
+Vec3 = Annotated[Sequence[Finite], Length(3)]
 Positive = Annotated[float, ABOVE_ZERO]
 NonNegative = Annotated[float, AT_LEAST_ZERO]
 UnitInterval = Annotated[float, UNIT]
@@ -110,7 +119,7 @@ class Constraint:
     fields: Mapping[str, Constraint] | None = None
     items: Constraint | None = None
     values: Constraint | None = None
-    preserve_int: bool = False
+    preserve_number: bool = False
 
     @classmethod
     def literal(cls, *hints: Any, optional: bool = False) -> Constraint:
@@ -193,12 +202,12 @@ class Constraint:
         if isinstance(value, bool) or not isinstance(value, int if self.kind is int else (int, float, np.floating)):
             _wrong(name, self.expected, given, wrong_type=True)
         try:
-            value = int(value) if self.preserve_int and isinstance(value, int) else self.kind(value)
+            value = int(value) if self.preserve_number and isinstance(value, int) else self.kind(value)
         except OverflowError:
             _wrong(name, self.expected, given)
         if (isinstance(value, float) and not math.isfinite(value)) or (self.bounds and value not in self.bounds):
             _wrong(name, self.expected, given)
-        return value
+        return given if self.preserve_number else value
 
 
 def real(value: Any, name: str, bounds: Range | None = None) -> float:

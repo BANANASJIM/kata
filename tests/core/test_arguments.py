@@ -312,3 +312,29 @@ def test_vector_length_names_the_callers_argument(tmp_path: Path) -> None:
     with pytest.raises(kata.Refused) as edited:
         kata.Character(toy.library(tmp_path)).apply(curve.curve_field_deform, "out", wave_axis=[1, 2])
     assert str(edited.value) == str(direct.value)
+
+
+def test_variadic_records_with_ranges_fail_at_registration() -> None:
+    def sample(**stops: _Stop) -> kata.Data:
+        return kata.Data(stops)
+
+    with pytest.raises(TypeError, match=r"stops.*Range.*named parameter"):
+        kata.algorithm.Algorithm("sample", 1, sample, "0" * 64)
+
+
+def test_record_checks_preserve_values_reported_by_the_call() -> None:
+    def sample(stop: _Stop) -> kata.Data:
+        return kata.Data(stop)
+
+    alg = kata.algorithm.Algorithm("sample", 1, sample, "0" * 64)
+    assert type(alg({"at": 1}).value["at"]) is int
+
+
+def test_solver_field_and_vector_limits_precede_the_solve() -> None:
+    from kata.algorithms import simulate  # noqa: PLC0415
+
+    assert kata.spec("soft_solve")["schemas"]["SoftSolverSpec"]["attempts"]["range"] == "[1, 4294967295]"
+    with pytest.raises(ValueError, match=r"solver.attempts.*got 0"):
+        simulate.soft_solve(bodies={}, iterations=1, tolerance_n=1e-3, solver={"attempts": 0})
+    with pytest.raises(ValueError, match=r"gravity.*3 components.*got 2"):
+        simulate.soft_solve(bodies={}, iterations=1, tolerance_n=1e-3, gravity=[1, 2])

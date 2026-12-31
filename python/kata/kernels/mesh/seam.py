@@ -1145,10 +1145,6 @@ def _validate_options(options: SeamOptions) -> None:
     if options.partial and (resolve_a is not None or resolve_b is not None):
         message = "partial=True cannot be combined with explicit loop_a or loop_b"
         raise ValueError(message)
-    exp = options.expected_open_loops
-    if exp is not None and (isinstance(exp, bool) or not isinstance(exp, int) or exp < 0):
-        message = f"expected_open_loops must be a non-negative integer, got {exp!r}"
-        raise ValueError(message)
 
 
 def check_seam(

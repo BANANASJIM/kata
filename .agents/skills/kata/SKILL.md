@@ -300,25 +300,25 @@ Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliv
 | --- | --- | --- | --- |
 | `boundary_loops` | query | Ordered stable point IDs of each closed open-boundary loop. UV seams are not boundaries. | — |
 | `cap_holes` | step | Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding. | — |
-| `combine` | step | Join geometries into one mesh, optionally welding them where they meet, such as a head to a body at the neck. | — |
-| `cull_faces` | step | Remove faces occluded behind one or more cover geometries, such as skin hidden under layered clothes. | `mode: Literal['visibility', 'rays', 'inside']` |
+| `combine` | step | Join geometries into one mesh, optionally welding them where they meet, such as a head to a body at the neck. | `weld_tolerance_m: float >= 0 \| None` |
+| `cull_faces` | step | Remove faces occluded behind one or more cover geometries, such as skin hidden under layered clothes. | `mode: Literal['visibility', 'rays', 'inside']`, `clearance_m: float finite`, `max_distance_m: float >= 0 \| None`, `cone_deg: float [0, 90) \| None`, `coverage: float (0, 1]`, `margin_rings: int >= 0` |
 | `extract_faces` | step | Extract a face subset by face IDs, a named face region, a `Selector`, or a seam loop and kept point. | — |
 | `flip_caps` | step | Flip outer edges of interior three-face caps until none remain or caps repeat. | — |
 | `flip_faces` | step | Turn faces over, so that they look the other way: reverse their winding and flip their normals. | — |
-| `intersecting_faces` | query | Where a surface passes through itself, or through `b`: pairs of stable face IDs, each pair once. | — |
-| `intersecting_faces_diff` | query | Compare crossing and touching polygon face pairs before and after an edit by stable face ID. | — |
-| `intersecting_pairs` | query | Batched triangle intersection checks across named geometries, building each BVH once in parallel. | — |
+| `intersecting_faces` | query | Where a surface passes through itself, or through `b`: pairs of stable face IDs, each pair once. | `touch: float finite \| None` |
+| `intersecting_faces_diff` | query | Compare crossing and touching polygon face pairs before and after an edit by stable face ID. | `touch: float finite \| None` |
+| `intersecting_pairs` | query | Batched triangle intersection checks across named geometries, building each BVH once in parallel. | `touch: float >= 0 \| None`, `max_pairs: int >= 0` |
 | `locate` | query | Tell which place of the model faces are, and how to look at it: for the IDs a report or a query gives. | — |
 | `mirror` | step | Make the other side: a right hand, foot, eye, ear or sleeve from the left one, with its skeleton and its names. | `axis: Literal['x', 'y', 'z']`, `uv_mode: Literal['flip', 'offset_u', 'keep']` |
 | `ray_hits` | query | Shoot rays `(origins, directions)` at a surface, or at one `face["region/<name>"]`, and say where they hit. | — |
-| `repetition_report` | query | Measure boundary extrema and compare ordered tracks at common arc-length stations. | — |
-| `seam_check` | query | Validate two open polygon geometries across an open boundary interface before welding. | — |
-| `seam_sync` | step | Fit the open border of `target` to that of `source`, closing the gap at a neck or wrist; no point or ID changes. | — |
+| `repetition_report` | query | Measure boundary extrema and compare ordered tracks at common arc-length stations. | `flat_eps: float >= 0`, `samples: int >= 2` |
+| `seam_check` | query | Validate two open polygon geometries across an open boundary interface before welding. | `tolerance_m: float finite`, `expected_open_loops: int >= 0 \| None` |
+| `seam_sync` | step | Fit the open border of `target` to that of `source`, closing the gap at a neck or wrist; no point or ID changes. | `position_blend: float [0, 1]`, `transition_rings: int >= 0`, `max_distance_m: float >= 0` |
 | `set_deliver` | step | Say whether a part is finished: `True` exports it, `False` keeps it out of every exported file. | — |
 | `set_landmarks` | step | Name places on the surface by point ID, existing landmark, single-point name/selector, or closest XYZ. | — |
 | `sheets` | step | Connect named sample grids into one triangulated Geometry with station-based stable IDs. | — |
-| `stitch_seam` | step | Align, blend, unify normals, skin weights and UV orientation, and weld or keep-split `part` onto `host`. | `align: Literal['similarity', 'rigid', 'none']`, `mode: Literal['weld', 'keep_split']`, `normal_mode: Literal['average', 'host', 'part']`, `skin_mode: Literal['blend', 'host', 'part']` |
-| `symmetry_map` | query | Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`. | — |
+| `stitch_seam` | step | Align, blend, unify normals, skin weights and UV orientation, and weld or keep-split `part` onto `host`. | `align: Literal['similarity', 'rigid', 'none']`, `mode: Literal['weld', 'keep_split']`, `balance: float [0, 1]`, `normal_mode: Literal['average', 'host', 'part']`, `skin_mode: Literal['blend', 'host', 'part']`, `transition_rings: int >= 0` |
+| `symmetry_map` | query | Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`. | `axis: Literal['x', 'y', 'z']`, `center: float finite`, `tolerance_m: float > 0` |
 | `tag_region` | step | Name a line of edges or a group of faces, so that later steps can take the name for point, edge or face IDs. | — |
 | `vertex_normals` | query | Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams. | — |
 | `weld` | step | Merge points with equal positions into the first of them, to close seams that only look closed. | — |
@@ -346,7 +346,7 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 | `rig_pose` | step | Sample two-axis coupling grids and apply their glide constraints. | — |
 | `rig_refit` | step | Resolve points, joint pivots, centers, regions, landmarks and weighted mixtures before moving any pivot. | — |
 | `sheet_chains` | step | Extract symmetry-paired radial/columnar spring-bone chains from a polygon garment sheet mesh. | `chains: int >= 1`, `bones_per_chain: int >= 1`, `symmetry_axis: Literal['x', 'y', 'z']`, `start: float [0, 1)` |
-| `spring_bones` | step | Make chains of joints sway, bounce and jiggle in a game engine: springs for hair, skirts, ears and tails. | `gravity_dir: tuple[float, float, float] finite` |
+| `spring_bones` | step | Make chains of joints sway, bounce and jiggle in a game engine: springs for hair, skirts, ears and tails. | `stiffness_force: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) finite \| None`, `drag_force: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) finite \| None`, `gravity_power: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) finite \| None`, `gravity_dir: tuple[float, float, float] finite`, `hit_radius: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) finite \| None` |
 | `twist_chain` | step | Add evenly spaced twist joints from `parent` to its child joint, with VRM-1.0-valid roll/aim drivers. | `count: int >= 1`, `axis: Optional[Literal['X', 'Y', 'Z']]`, `weights: Sequence[float] [0, 1] \| None`, `mode: Literal['distal', 'proximal']` |
 | `world_matrices` | query | Return model matrices in joint order. | — |
 
@@ -357,10 +357,10 @@ Soft selection, sculpt brushes, curve-guided strokes and partial point holds. Im
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
 | `hold_points` | step | Hold chosen points (and their `rest` coordinates, when present) where `reference` has them. | — |
-| `proximity_weights` | query | Select points by distance to another surface or to a nearby fold of the same mesh. | `facing: Optional[Literal['opposing', 'any', 'same']]`, `falloff: Literal['smoothstep', 'cosine', 'linear']` |
-| `sculpt` | step | Apply one sculpt brush (`grab`, `inflate`, `smooth`, `flatten`, `pinch`, or `crease`) over weighted vertices. | `transport: Literal['surface', 'vertex']` |
-| `soft_select` | query | Compute soft-selection weights in `[0, 1]` on a geometry, keyed by stable point ID. | — |
-| `stroke` | step | Apply a curve-guided surface sculpt stroke with radius-bounded geodesic or Euclidean falloff. | `brush: Literal['crease', 'pinch', 'inflate', 'flatten', 'smooth']`, `distance: Literal['geodesic', 'euclidean']`, `transport: Literal['surface', 'vertex']` |
+| `proximity_weights` | query | Select points by distance to another surface or to a nearby fold of the same mesh. | `near_m: float >= 0`, `far_m: float > 0`, `exclude_hops: int >= 0`, `facing: Optional[Literal['opposing', 'any', 'same']]`, `falloff: Literal['smoothstep', 'cosine', 'linear']` |
+| `sculpt` | step | Apply one sculpt brush (`grab`, `inflate`, `smooth`, `flatten`, `pinch`, or `crease`) over weighted vertices. | `scale: float finite`, `transport: Literal['surface', 'vertex']`, `CreaseBrushSpec.depth_m: float finite`, `CreaseBrushSpec.pinch: float finite`, `CreaseBrushSpec.toward: tuple[float, float, float] finite \| None`, `FlattenBrushSpec.normal: tuple[float, float, float] finite \| None`, `FlattenBrushSpec.through: tuple[float, float, float] finite \| None`, `PinchBrushSpec.strength: float finite`, `PinchBrushSpec.toward: tuple[float, float, float] finite \| None`, `SculptBrushSpec.grab: tuple[float, float, float] finite`, `SculptBrushSpec.inflate: float finite`, `SmoothBrushSpec.iterations: int >= 0`, `SmoothBrushSpec.strength: float finite`, `SoftSelectionSpec.at: tuple[float, float, float] finite`, `SoftSelectionSpec.extent: float > 0`, `SoftSelectionSpec.shape: tuple[float, float, float] finite`, `SoftSelectionSpec.axes: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]] finite`, `SoftSelectionSpec.falloff: tuple[float, float] >= 0`, `SurfaceAnchorSpec.barycentric: tuple[float, float, float] finite` |
+| `soft_select` | query | Compute soft-selection weights in `[0, 1]` on a geometry, keyed by stable point ID. | `at: tuple[float, float, float] finite \| None`, `extent: float > 0 \| None`, `shape: tuple[float, float, float] finite`, `axes: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]] finite \| None`, `falloff: tuple[float, float] >= 0`, `SurfaceAnchorSpec.barycentric: tuple[float, float, float] finite` |
+| `stroke` | step | Apply a curve-guided surface sculpt stroke with radius-bounded geodesic or Euclidean falloff. | `brush: Literal['crease', 'pinch', 'inflate', 'flatten', 'smooth']`, `radius_m: float > 0`, `depth_m: float finite`, `pinch: float finite`, `strength: float finite`, `iterations: int >= 0`, `falloff: tuple[float, float] [0, 1]`, `taper: tuple[float, float] [0, 0.5]`, `distance: Literal['geodesic', 'euclidean']`, `transport: Literal['surface', 'vertex']` |
 
 ### `kata.algorithms.shading`
 
@@ -400,15 +400,15 @@ Solving for where soft bodies rest. Import via `from kata.algorithms.simulate im
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
 | `measure_rest` | query | Measure rest extent and closed volume in metres and cubic metres, or explain unmeasured volume. | — |
-| `oriented_hinges` | step | Build a soft body Data slot with signed dihedral hinges from the current geometry. | — |
-| `soft_bindings` | step | Bundle `connect.bind` outputs as fixed or sliding surface attachments for `soft_solve`. | — |
-| `soft_diagnostics` | query | Compute volumetric deformation, surface edge ratio, anchor drift and inversion preflight diagnostics. | — |
-| `soft_solve` | step | Balance soft bodies (solid, membrane, composite, and 1D cable layers) in quasi-static equilibrium with contact. | `cross_contact_mode: Literal['strict', 'ignore_rest_overlap']`, `backend: Literal['auto', 'uipc', 'stark']` |
+| `oriented_hinges` | step | Build a soft body Data slot with signed dihedral hinges from the current geometry. | `bending_nm: float >= 0` |
+| `soft_bindings` | step | Bundle `connect.bind` outputs as fixed or sliding surface attachments for `soft_solve`. | `stiffness_n_m: float > 0`, `tolerance_m: float >= 0 \| None` |
+| `soft_diagnostics` | query | Compute volumetric deformation, surface edge ratio, anchor drift and inversion preflight diagnostics. | `max_inverted_cells: int >= 0` |
+| `soft_solve` | step | Balance soft bodies (solid, membrane, composite, and 1D cable layers) in quasi-static equilibrium with contact. | `iterations: int [1, 4294967295]`, `tolerance_n: float > 0`, `cross_contact_mode: Literal['strict', 'ignore_rest_overlap']`, `pair_friction: Sequence[float] >= 0`, `gravity: tuple[float, float, float] finite`, `backend: Literal['auto', 'uipc', 'stark']`, `continuation_steps: (int \| Literal['auto']) [1, 4294967295]`, `threads: int [1, 4294967295] \| None`, `SoftAttachmentSpec.gaps_m: Sequence[float] finite`, `SoftAttachmentSpec.stiffness_n_m: float > 0`, `SoftAttachmentSpec.tolerance_m: float >= 0 \| None`, `SoftLinkSpec.rest_m: float >= 0`, `SoftLinkSpec.stiffness_n_m: float > 0`, `SoftSolverSpec.near_m: float > 0`, `SoftSolverSpec.min_gap_m: float > 0`, `SoftSolverSpec.attempts: int [1, 4294967295]`, `SoftSolverSpec.halvings: int [1, 4294967295]`, `SoftSolverSpec.timeout_s: float > 0`, `SoftSolverSpec.pin_stiffness_n_m: float > 0`, `SoftSolverSpec.pin_tolerance_m: float > 0 \| None`, `SoftSolverSpec.step_reach_m: float > 0`, `SoftSolverSpec.min_contact_stiffness: float > 0`, `SoftSolverSpec.max_contact_stiffness: float > 0`, `SoftSolverSpec.friction_stick_slide_threshold: float > 0` |
 | `soft_state` | step | Bundle solve results or current geometry positions into one `start` for a later solve. | — |
 | `soft_volumes` | step | Bundle named `Volume` `Data` values into one `volumes` input for `soft_solve`. | — |
 | `soften` | step | Make a geometry a soft body: store its material, and its shape now as the rest shape if it has none. | — |
-| `spring_settle` | step | Let the springs of a posed skeleton come to rest: how hair, ribbons or a skirt hang in a pose that is held. | — |
-| `spring_swing` | step | One moment of a motion with its springs swinging behind: hair in the middle of a quick turn of the head. | — |
+| `spring_settle` | step | Let the springs of a posed skeleton come to rest: how hair, ribbons or a skirt hang in a pose that is held. | `dt: float > 0`, `max_steps: int >= 1`, `tolerance_m: float >= 0` |
+| `spring_swing` | step | One moment of a motion with its springs swinging behind: hair in the middle of a quick turn of the head. | `over_s: float >= 0`, `at_s: float >= 0 \| None`, `dt: float > 0` |
 
 ### `kata.algorithms.skin`
 
@@ -517,24 +517,24 @@ Polygon cage queries and edits addressed by stable point and face IDs, or by the
 
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
-| `bevel` | step | Bevel a line of edges into a strip of quads (`segments=1`), or lay a support loop on each side (`segments=2`). | — |
-| `bridge_loops` | step | Connect two open boundary loops on two geometries (or one when `b is None`) with a quad transition strip. | — |
+| `bevel` | step | Bevel a line of edges into a strip of quads (`segments=1`), or lay a support loop on each side (`segments=2`). | `width_m: float > 0`, `segments: Literal[1, 2]` |
+| `bridge_loops` | step | Connect two open boundary loops on two geometries (or one when `b is None`) with a quad transition strip. | `rows: int >= 1` |
 | `cage_topology` | query | Audit polygon cage topology, quality, and defects by stable ID without throwing on topology faults. | — |
-| `crease` | step | Keep edges or corners sharp under subdivision, or make them smooth again with a sharpness of 0. | — |
-| `curve_bind` | step | Bind a directed curve to an ordered point chain and refit its limit samples. | — |
+| `crease` | step | Keep edges or corners sharp under subdivision, or make them smooth again with a sharpness of 0. | `sharpness: (int \| float) [0, 3]` |
+| `curve_bind` | step | Bind a directed curve to an ordered point chain and refit its limit samples. | `t: Sequence[float] [0, 1] \| None`, `divisions: int >= 1`, `level: int >= 1`, `tolerance_m: float > 0 \| None` |
 | `densify` | step | Add columns of edges: cut strips of quads in half, each from a seed edge, optionally ending at given faces. | — |
-| `edge_slide` | step | Slide a chain or loop of vertices along adjacent transverse edges without changing topology or IDs. | `side: Literal['auto', 'left', 'right']` |
-| `inset` | step | Inset or extrude faces, by name or stable ID, with a border of quads around them. | — |
-| `patch_replace` | step | Replace a patch of faces with prepared geometry by exact-boundary stitching or bridging. | `mode: Literal['auto', 'stitch', 'bridge']`, `uv: Literal['auto', 'fit', 'patch']` |
+| `edge_slide` | step | Slide a chain or loop of vertices along adjacent transverse edges without changing topology or IDs. | `factor: float finite \| None`, `distance_m: float finite \| None`, `side: Literal['auto', 'left', 'right']` |
+| `inset` | step | Inset or extrude faces, by name or stable ID, with a border of quads around them. | `thickness_m: float >= 0`, `depth_m: float finite` |
+| `patch_replace` | step | Replace a patch of faces with prepared geometry by exact-boundary stitching or bridging. | `mode: Literal['auto', 'stitch', 'bridge']`, `uv: Literal['auto', 'fit', 'patch']`, `point_id_start: int [0, 18446744073709551615] \| None`, `face_id_start: int [0, 18446744073709551615] \| None` |
 | `pole_move` | step | Move a three- or five-pole to an adjacent regular interior point. | — |
 | `quad_patch` | step | Fill a closed loop of 2..6 ordered XYZ point chains with quads, as a mesh of its own. | — |
 | `reroute` | step | Turn an edge between two faces to another pair of corners, to change where the flow of edges leads. | — |
-| `resample` | step | Space the points of a line anew by arc length, with `count` of them, and bridge to the rows beside it. | — |
-| `ring_insert` | step | Insert an edge loop: cut the whole strip of quads that a seed edge crosses, at a fraction along that edge. | — |
+| `resample` | step | Space the points of a line anew by arc length, with `count` of them, and bridge to the rows beside it. | `count: int >= 2`, `transition: int >= 0 \| None` |
+| `ring_insert` | step | Insert an edge loop: cut the whole strip of quads that a seed edge crosses, at a fraction along that edge. | `fraction: float (0, 1)` |
 | `ring_remove` | step | Remove an edge loop: dissolve a line of points between two strips of quads. | — |
-| `roll_in` | step | Grow new rows of quads from an opening, through rings you draw, and close them off at the end. | — |
-| `subdivide_region` | step | Locally subdivide selected pure-quad faces with all-quad transition templates and zero T-junctions. | `mode: Literal['3x', '2x']` |
-| `surface_layer` | step | Copy selected faces into a new region translated by offset. | — |
+| `roll_in` | step | Grow new rows of quads from an opening, through rings you draw, and close them off at the end. | `offsets: Sequence[Sequence[tuple[float, float, float]]] finite` |
+| `subdivide_region` | step | Locally subdivide selected pure-quad faces with all-quad transition templates and zero T-junctions. | `levels: int [1, 3]`, `mode: Literal['3x', '2x']` |
+| `surface_layer` | step | Copy selected faces into a new region translated by offset. | `offset: tuple[float, float, float] finite` |
 | `trace_loop` | query | List the points of a named line in order, or trace a quad edge loop or face ring from a seed edge. | `mode: Literal['loop', 'ring']` |
 
 ### `kata.algorithms.volume`
@@ -543,9 +543,9 @@ Volumetric tetrahedral meshing, explicit volume construction, interior updates a
 
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
-| `enclosing_cage` | step | Construct a watertight outward-oriented enclosing surface shell around a geometry or sub-surface. | — |
-| `moduli_from_pins` | step | Assign spatially varying per-tetrahedron moduli transitioning smoothly from pinned boundary nodes. | — |
-| `tet_mesh` | step | Generate a boundary-conforming tetrahedral `Volume` `Data` inside a closed surface `geometry`. | — |
+| `enclosing_cage` | step | Construct a watertight outward-oriented enclosing surface shell around a geometry or sub-surface. | `outer_margin_m: float > 0`, `inner_margin_m: float > 0`, `smooth_iters: int >= 0`, `target_edge_m: float > 0 \| None` |
+| `moduli_from_pins` | step | Assign spatially varying per-tetrahedron moduli transitioning smoothly from pinned boundary nodes. | `pin_moduli_pa: tuple[float, float] > 0`, `core_moduli_pa: tuple[float, float] > 0`, `transition_m: float > 0` |
+| `tet_mesh` | step | Generate a boundary-conforming tetrahedral `Volume` `Data` inside a closed surface `geometry`. | `max_edge_m: float > 0 \| None`, `min_edge_m: float > 0 \| None`, `size_factor: float > 0`, `fiber: tuple[float, float, float] finite`, `stretch: float > 0` |
 | `tet_quality` | query | Audit rest and current-pose tetrahedral quality metrics for a `Volume` `Data`. | — |
-| `tet_update` | step | Propagate surface rest and pose edits on `geometry` into a `Volume` `Data`'s interior nodes. | `on_inversion: Literal['remesh', 'error', 'warn']` |
-| `tet_volume` | step | Construct a validated `Volume` `Data` from explicit tetrahedral `cells` and optional interior nodes. | — |
+| `tet_update` | step | Propagate surface rest and pose edits on `geometry` into a `Volume` `Data`'s interior nodes. | `untangle_iters: int >= 0`, `on_inversion: Literal['remesh', 'error', 'warn']` |
+| `tet_volume` | step | Construct a validated `Volume` `Data` from explicit tetrahedral `cells` and optional interior nodes. | `stretch: float > 0` |
