@@ -69,9 +69,14 @@ def structures(
         return np.asarray(point["curve_structure"], dtype=np.int32)
     result = np.full(len(point["position"]), -1, dtype=np.int32)
     if "curve_structure" in face:
-        result[corner["point"]] = np.repeat(face["curve_structure"], face["size"])
+        points, label = corner["point"], np.repeat(face["curve_structure"], face["size"])
     elif "curve_structure" in edge:
-        result[edge["point"]] = edge["curve_structure"][:, None]
+        points, label = edge["point"].reshape(-1), np.repeat(edge["curve_structure"], 2)
+    else:
+        return result
+    # A face or an edge outside any structure says nothing about its points.
+    known = label >= 0
+    result[points[known]] = label[known]
     return result
 
 
