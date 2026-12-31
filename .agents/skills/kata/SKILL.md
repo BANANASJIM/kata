@@ -543,7 +543,7 @@ Polygon cage queries and edits addressed by stable point and face IDs, or by the
 | `roll_in` | step | Grow new rows of quads from an opening, through rings you draw, and close them off at the end. | `offsets: Sequence[Sequence[tuple[float, float, float]]] finite` |
 | `subdivide_region` | step | Refine selected quads without T-junctions. Use `3x` to limit transitions to edge neighbors. | `levels: int [1, 3]`, `mode: Literal['3x', '2x']` |
 | `surface_layer` | step | Copy selected faces into a new region translated by offset. | `offset: tuple[float, float, float] finite` |
-| `trace_loop` | query | List the points of a named line in order, or trace a quad edge loop or face ring from a seed edge. | `mode: Literal['loop', 'ring']` |
+| `trace_loop` | query | Read all named lines in order, one named line, or a quad loop or ring from a seed edge. | `mode: Literal['loop', 'ring']` |
 
 ### `kata.algorithms.volume`
 

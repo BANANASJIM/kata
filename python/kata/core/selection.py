@@ -278,11 +278,11 @@ def _walk_edge_chain(
     return order, closed
 
 
-def _point_positions_and_ids(geometry: Geometry, *, label: str) -> tuple[NDArray[np.float64], NDArray[np.uint64]]:
+def _point_positions_and_ids(geometry: Geometry, *, label: str) -> tuple[NDArray[Any], NDArray[np.uint64]]:
     if "position" not in geometry.point:
         message = f"{label}: target geometry is missing point['position']"
         raise ValueError(message)
-    positions = np.asarray(geometry.point["position"], dtype=np.float64)
+    positions = np.asarray(geometry.point["position"])
     if positions.ndim != _POS_NDIM or positions.shape[1] != _POS_COLS:
         message = f"{label}: target geometry point['position'] must have shape (N, 3), got {positions.shape}"
         raise ValueError(message)
@@ -334,12 +334,12 @@ def _region_edges(geometry: Geometry, region: str, *, label: str) -> NDArray[np.
         raise ValueError(message)
 
     mask = np.asarray(geometry.edge[key], dtype=bool)
-    edge_pts = np.asarray(geometry.edge["point"], dtype=np.intp)
+    edge_pts = np.asarray(geometry.edge["point"])
     if mask.ndim != 1 or edge_pts.ndim != _EDGE_COLS or edge_pts.shape != (len(mask), _EDGE_COLS):
         message = f"{label}: edge region {region!r} shape {mask.shape} does not match edge['point'] {edge_pts.shape}"
         raise ValueError(message)
 
-    selected: NDArray[np.intp] = edge_pts[mask]
+    selected = np.asarray(edge_pts[np.flatnonzero(mask)], dtype=np.intp)
     if len(selected) == 0:
         message = f"{label}: edge region {region!r} has no selected edges"
         raise ValueError(message)

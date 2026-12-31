@@ -315,8 +315,12 @@ def cage_topology(cage: Geometry) -> dict[str, Any]:
 
 
 @query(id="trace_loop")
-def trace_loop(cage: Geometry, edge: Chain, mode: Literal["loop", "ring"] = "loop") -> dict[str, Any]:
-    """List the points of a named line in order, or trace a quad edge loop or face ring from a seed edge.
+def trace_loop(cage: Geometry, edge: Chain | None = None, mode: Literal["loop", "ring"] = "loop") -> dict[str, Any]:
+    """Read all named lines in order, one named line, or a quad loop or ring from a seed edge.
+
+    Omit `edge` to get `lines` keyed by name in alphabetical order. Each has `point_ids`, the corresponding
+    point `rows` in this geometry, and `closed`. A closed line lists its first point once. Regions that do
+    not form a single line are left out and named in `warnings`.
 
     With `mode="loop"` the name of a line in `edge["region/<name>"]` gives that line as it is: it may be a part of an
     edge loop, or turn at a pole. An edge, two stable point IDs, is followed forward and backward across regular
@@ -341,10 +345,27 @@ def trace_loop(cage: Geometry, edge: Chain, mode: Literal["loop", "ring"] = "loo
     ... )
     >>> trace_loop(g, (3, 4))["point_ids"]
     [3, 4, 5]
+    >>> from kata.algorithms.mesh import tag_region
+    >>> tagged, _ = tag_region(g, "bend", line=[1, 4, 5])
+    >>> trace_loop(tagged)["lines"]["bend"]["rows"]
+    [1, 4, 5]
     """
+    if edge is None:
+        if mode == "ring":
+            message = "a face ring needs a seed edge"
+            raise ValueError(message)
+        lines, warnings = {}, []
+        for name in selection.region_names(cage.edge):
+            try:
+                rows, closed = selection.region_edge_chain(cage, name, label="edge")
+            except ValueError as exc:
+                warnings.append(str(exc))
+                continue
+            lines[name] = {"point_ids": cage.point["id"][rows].tolist(), "rows": rows, "closed": closed}
+        return {"lines": lines, "warnings": warnings}
     if isinstance(edge, str) and mode == "loop":
-        points, closed = selection.chain_ids(cage, edge, label="edge")
-        return {"mode": mode, "point_ids": points, "closed": closed}
+        rows, closed = selection.region_edge_chain(cage, edge, label="edge")
+        return {"mode": mode, "point_ids": cage.point["id"][rows].tolist(), "closed": closed}
     a, b = _edge_rows(cage, edge)
     return native.trace_loop(_arrays(cage), (a, b), mode)
 
