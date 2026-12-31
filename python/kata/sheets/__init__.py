@@ -1,0 +1,312 @@
+"""Several models from several views in one labelled picture, and the places where a model changed."""
+
+from __future__ import annotations
+
+import itertools
+import math
+import warnings
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
+
+import numpy as np
+
+from kata.core import events
+from kata.core.value import Data, Image
+from kata.inspect import orbit_camera
+from kata.kernels import native
+from kata.sheets.pictures import SETTINGS, Drawing, Model, read_model
+from kata.sheets.since import close_in
+from kata.view import attribute_range, draw, focus_points, look_fields, render_text_banner
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
+    from kata.sheets.pictures import Given
+    from kata.view import Picture
+
+_LAYOUT = SETTINGS["layout"]
+_ANGLES = 2
+# How wide a letter of the bundled font is, by its size.
+_LETTER = 0.61
+
+
+class Cell(NamedTuple):
+    """The place of one picture in the image of a sheet."""
+
+    model: str
+    view: str
+    x: int
+    y: int
+
+
+@dataclass(frozen=True, eq=False)
+class Sheet:
+    """Models from the same views in one picture, a row for each model.
+
+    `views` has the camera and look of each column. Give it back as `kata.sheet(models, sheet.views)` to look at the
+    same places again. `report` counts the pictures that were `drawn` and those `cached`, has the renderer's
+    `warnings`, `losses` and `defaults`, and with `since` the places that `changed`. `size` is that of one picture, and
+    `cells` tell where in `image` each has its top left corner.
+    """
+
+    image: Image
+    views: Mapping[str, Mapping[str, Any]]
+    size: tuple[int, int]
+    cells: Sequence[Cell] = field(repr=False)
+    report: Data
+    png: bytes = field(repr=False)
+    _models: Mapping[str, Model] = field(repr=False)
+    _pictures: dict[tuple[str, str], Picture] = field(default_factory=dict, repr=False)
+
+    def save(self, file: str | Path) -> None:
+        """Write the sheet as a PNG."""
+        Path(file).write_bytes(self.png)
+
+    def pick(self, x: int, y: int) -> dict[str, Any] | None:
+        """The `model` and `view` at a pixel of the sheet, with what `Picture.pick` tells of the place seen there.
+
+        None on a label, and where a picture shows no geometry.
+        """
+        width, height = self.size
+        for model, view, left, top in self.cells:
+            if 0 <= x - left < width and 0 <= y - top < height:
+                if (model, view) not in self._pictures:
+                    self._pictures[model, view] = draw(self._models[model].given, **self.views[view], size=self.size)
+                found = self._pictures[model, view].pick(x - left, y - top)
+                return found and {"model": model, "view": view, **found}
+        return None
+
+
+def _named(name: str, given: Any) -> dict[str, Any]:
+    if not isinstance(given, Mapping) or not given:
+        message = f"{name} maps names to what to show, as {{'mine': head}}, got {given!r:.80}"
+        raise TypeError(message)
+    for label in given:
+        if not (isinstance(label, str) and label.isascii() and label.isprintable()):
+            message = f"{name} has {label!r}; the labels are drawn in a font that has printable ASCII only"
+            raise ValueError(message)
+    return dict(given)
+
+
+def _round_up(length: float, step: float) -> float:
+    return round(math.ceil(length / step - 1e-6) * step, 9)
+
+
+class _Frame(NamedTuple):
+    """What the views given as angles all show: the middle, and its size in metres. An edit seldom changes it."""
+
+    target: Sequence[float]
+    width: float
+    height: float
+
+    @classmethod
+    def around(cls, points: NDArray[np.float64], angles: Sequence[Any], target: Sequence[float] | None) -> _Frame:
+        low, high = points.min(axis=0), points.max(axis=0)
+        step = 10.0 ** (math.floor(math.log10(max((high - low).max(), 1e-6))) - 1)
+        middle = (np.round((low + high) / 2 / step) * step).round(9).tolist() if target is None else target
+        wide = tall = step
+        for azimuth, elevation in angles:
+            camera = orbit_camera(middle, azimuth_deg=azimuth, elevation_deg=elevation)
+            up, toward = np.array(camera["up"]), np.subtract(camera["position"], camera["look_at"])
+            right = np.cross(up, toward / np.linalg.norm(toward))
+            away = np.abs((points - middle) @ np.stack((right, up), axis=1)).max(axis=0)
+            wide, tall = np.maximum((wide, tall), 2 * SETTINGS["margin"] * away)
+        return cls(middle, _round_up(wide, step), _round_up(tall, step))
+
+
+def _share_ranges(models: Sequence[Model], views: Mapping[str, dict[str, Any]]) -> None:
+    """Give a continuous attribute the same colours for the same numbers in all models."""
+    for look in (view["look"] for view in views.values()):
+        if look.get("shader") != "attribute" or "range" in look:
+            continue
+        spans = [span for model in models if (span := attribute_range(model.values, look)) is not None]
+        if spans and (low := min(span[0] for span in spans)) < (high := max(span[1] for span in spans)):
+            look["range"] = [low, high]
+
+
+def _base_look(look: Data | Mapping[str, Any] | None) -> dict[str, Any]:
+    return look_fields(SETTINGS["look"] if look is None else look)
+
+
+def _read_views(views: Mapping[str, Any], look: Data | Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """The camera, or the angles, and the look of each view."""
+    base = _base_look(look)
+    full: dict[str, dict[str, Any]] = {}
+    for name, view in views.items():
+        with_look = view if isinstance(view, Mapping) and "camera" in view else {"camera": view}
+        if unknown := with_look.keys() - {"camera", "look"}:
+            message = f"view {name!r} has {sorted(unknown)}; a view is (azimuth, elevation), a camera, or a dict of "
+            raise ValueError(message + "'camera' and 'look'")
+        full[name] = {"camera": with_look["camera"], "look": {**base, **look_fields(with_look.get("look"))}}
+    return full
+
+
+def _cameras(
+    models: Sequence[Model],
+    views: Mapping[str, Any],
+    look: Data | Mapping[str, Any] | None,
+    frame: tuple[Sequence[float] | None, float | None],
+    size: tuple[int, int] | None,
+) -> tuple[dict[str, dict[str, Any]], float]:
+    """The camera and look of each view, and the shape of the pictures, width to height."""
+    full = _read_views(views, look)
+    base = _base_look(look)
+    angles = {name: view["camera"] for name, view in full.items() if not isinstance(view["camera"], Mapping | Data)}
+    if wrong := [name for name, given in angles.items() if np.shape(given) != (_ANGLES,)]:
+        message = f"view {wrong[0]!r} needs (azimuth, elevation) in degrees or a camera, got {angles[wrong[0]]!r}"
+        raise ValueError(message)
+    _share_ranges(models, full)
+    target, height = frame
+    shape = 1.0 if size is None else size[0] / size[1]
+    if angles and (target is None or height is None):
+        points = np.concatenate([focus_points(model.values, look=base) for model in models])
+        seen = _Frame.around(points, list(angles.values()), target)
+        target = seen.target
+        if height is None:
+            shape = seen.width / seen.height if size is None else shape
+            height = max(seen.height, seen.width / shape)
+    for name, view in full.items():
+        if name in angles:
+            azimuth, elevation = angles[name]
+            view["camera"] = orbit_camera(
+                cast("Sequence[float]", target),
+                azimuth_deg=azimuth,
+                elevation_deg=elevation,
+                height_m=height,
+                aspect=shape,
+            )
+        elif isinstance(view["camera"], Data):
+            view["camera"] = view["camera"].to_plain()
+    if not angles and size is None:
+        shape = next((view["camera"]["aspect"] for view in full.values() if "aspect" in view["camera"]), 1.0)
+    return full, shape
+
+
+def _columns(views: int, rows: int, shape: float) -> int:
+    """How many views stand side by side so that the pictures are largest when the whole sheet is seen."""
+
+    def reach(columns: int) -> tuple[float, int]:
+        bands = math.ceil(views / columns)
+        return max(columns * shape, bands * rows), bands
+
+    return min(range(1, views + 1), key=reach)
+
+
+def _fitting(views: int, rows: int, shape: float) -> tuple[int, int]:
+    """The size of each picture with which the whole sheet is as long as the layout allows."""
+    columns = _columns(views, rows, shape)
+    lines = math.ceil(views / columns) * rows
+    gap = _LAYOUT["gap_px"]
+    longest = _LAYOUT["longest_px"] - gap
+    across = (longest - columns * gap) / columns
+    down = (longest - lines * (gap + _LAYOUT["label_px"] + _LAYOUT["band_gap_px"] / rows)) / lines
+    height = max(int(min(across / shape, down, _LAYOUT["largest_cell_px"] / max(shape, 1))), 1)
+    return max(int(height * shape), 1), height
+
+
+def _filled(views: Mapping[str, dict[str, Any]], size: tuple[int, int]) -> dict[str, dict[str, Any]]:
+    """The views with the exact shape of the pictures, where only whole pixels keep a camera from filling them."""
+    width, height = size
+    full = {}
+    for name, view in views.items():
+        camera = view["camera"]
+        if abs(camera.get("aspect", math.inf) * height - width) < 1:
+            camera = {**camera, "aspect": width / height}
+        full[name] = {**view, "camera": camera}
+    return full
+
+
+def _compose(
+    models: Mapping[str, Model], views: Mapping[str, dict[str, Any]], drawing: Drawing, columns: int
+) -> tuple[NDArray[np.uint8], list[Cell]]:
+    width, height = drawing.size
+    gap, bar, between = _LAYOUT["gap_px"], _LAYOUT["label_px"], _LAYOUT["band_gap_px"]
+    bands = [list(views)[first : first + columns] for first in range(0, len(views), columns)]
+    band = len(models) * (bar + height + gap) + between
+    paper = np.full((len(bands) * band - between + gap, columns * (width + gap) + gap, 3), _LAYOUT["paper"], np.uint8)
+    cells = []
+    for (up, names), (row, name) in itertools.product(enumerate(bands), enumerate(models)):
+        color = _LAYOUT["rows"][row % len(_LAYOUT["rows"])]
+        for column, view in enumerate(names):
+            x, y = gap + column * (width + gap), gap + up * band + row * (bar + height + gap)
+            text = f"{name} / {view}"
+            font = max(min(_LAYOUT["font_px"], int((width - 2 * gap) / (_LETTER * len(text)))), 1)
+            label = render_text_banner(
+                (width, bar), text, background=tuple(_LAYOUT["paper"]), color=color, font_px=font
+            )
+            paper[y : y + bar, x : x + width] = label
+            paper[y + bar : y + bar + height, x : x + width] = drawing(models[name], views[view]).color
+            cells.append(Cell(name, view, x, y + bar))
+    return paper, cells
+
+
+def sheet(  # noqa: PLR0913
+    models: Mapping[str, Given],
+    views: Mapping[str, Any] | None = None,
+    *,
+    since: Mapping[str, Given] | None = None,
+    look: Data | Mapping[str, Any] | None = None,
+    target: Sequence[float] | None = None,
+    height_m: float | None = None,
+    size: tuple[int, int] | None = None,
+) -> Sheet:
+    """Show several models from the same views in one labelled picture, a row for each model.
+
+    `kata.sheet({"game": reference, "mine": character}).save("all.png")` is a whole comparison. Each model is a
+    `Character`, a mapping of slots, or one `Geometry`. All rows have the
+    same cameras, scale and light, and a picture whose model, camera, look and size did not change is taken from the
+    cache, in a later process too.
+
+    `views` maps a name to `(azimuth, elevation)` in degrees, or to a camera as `kata.render` takes it. The angles share
+    one frame with parallel rays: `target` in the middle and `height_m` from top to bottom, by default all the models.
+    Without `views` they are seen from all round. `{"camera": ..., "look": {...}}` adds to the look for one view, as for
+    a second light.
+
+    A `Character` is drawn with all its parts, as by `kata.render`: of one with a start head, give `c["head/skin"]`.
+
+    `since` closes in on what an edit changed: `kata.sheet({"game": reference, "mine": new}, since={"mine": old})`
+    compares the pictures of both states from `views`, and shows each place that differs closely, from one camera in
+    every row and from several sides where there is room. The names in `since` are rows, each with the model as it was;
+    add that as a row to see it as well. `report.value["changed"]` has the places, the greatest change first, with where
+    each is and its `pictures`, or without one a `camera` for the next call, and `more_spots` counts what a wide one has
+    beside those shown. `"unseen"` has the slots that changed without a trace in the pictures. A warning tells of these,
+    of a change all over, and of one outside the views.
+
+    `look` is that of `kata.render`. The default is made for judging the shape: `clay`, without the faces seen from
+    behind. Give `{"msaa": True}` for the materials. By default the pictures get the `size` with which the whole sheet
+    is about 2000 pixels long. Numbers of an `attribute` have the same colours in all rows. `sheet.pick(x, y)` leads
+    from a pixel back to the model, the view and the point.
+    """
+    rows = {name: read_model(given) for name, given in _named("models", models).items()}
+    asked = _named("views", SETTINGS["views"] if views is None else views)
+    before = {} if since is None else _named("since", since)
+    if lost := before.keys() - rows.keys():
+        message = f"since has {sorted(lost)}, which is no row; the rows are {list(rows)}"
+        raise ValueError(message)
+    pairs = [(read_model(old), rows[name]) for name, old in before.items()]
+    # A frame that holds the models as they were as well shows what was taken away.
+    cameras, shape = _cameras([*rows.values(), *(old for old, _ in pairs)], asked, look, (target, height_m), size)
+    drawing = Drawing(size or _fitting(len(cameras), len(rows), shape))
+    cameras = _filled(cameras, drawing.size)
+    told: dict[str, Any] = {}
+    notes: list[str] = []
+    if pairs:
+        closer, told, notes = close_in(pairs, cameras, drawing)
+        if closer:
+            drawing.size = size or _fitting(len(closer), len(rows), shape)
+            cameras = _filled(closer, drawing.size)
+        if notes:
+            warnings.warn("since: " + "\n  ".join(notes), stacklevel=2)
+    paper, cells = _compose(rows, cameras, drawing, _columns(len(cameras), len(rows), shape))
+    png = native.encode_image(paper, "png")
+    drawing.told["warnings"] += [f"since: {note}" for note in notes]
+    report = Data({"drawn": drawing.drawn, "cached": drawing.cached, **drawing.told, **told})
+    if events.has_listeners():
+        args = {"views": list(cameras), "size": list(drawing.size), "drawn": drawing.drawn, "cached": drawing.cached}
+        events.emit("view.sheet", {"models": [row.values for row in rows.values()], "args": args, "png": png})
+    return Sheet(Image(paper, "srgb"), cameras, drawing.size, cells, report, png, rows)
+
+
+__all__ = ["Sheet", "sheet"]

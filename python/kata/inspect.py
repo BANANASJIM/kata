@@ -17,6 +17,7 @@ from kata.view import (
     focus_points,
     render,
     render_text_banner,
+    resolve_values,
     solve_perspective_camera,
     visible_geometry,
 )
@@ -866,16 +867,6 @@ def compare_metrics(a: Image | Picture, b: Image | Picture) -> dict[str, Any]:
     return metrics
 
 
-def _resolve_values(values: Mapping[str, Any] | _HasValues) -> Mapping[str, Any]:
-    if isinstance(values, Mapping):
-        return values
-    resolved = getattr(values, "values", None)
-    if isinstance(resolved, Mapping):
-        return resolved
-    message = f"expected a value mapping or Character, got {type(values).__name__}"
-    raise TypeError(message)
-
-
 def _validate_size(size: tuple[int, int]) -> tuple[int, int]:
     if not isinstance(size, tuple) or len(size) != _SIZE_LEN:
         message = f"size must be a (width, height) tuple of positive ints, got {size!r}"
@@ -944,8 +935,7 @@ def frame_camera(  # noqa: PLR0913
         raise ValueError(message)
     resolved_aspect = _positive_float("aspect", aspect)
 
-    resolved_values = _resolve_values(values)
-    positions = focus_points(resolved_values, focus=focus, landmarks=landmarks, look=look)
+    positions = focus_points(resolve_values(values), focus=focus, landmarks=landmarks, look=look)
     toward, up = _orbit_frame(az, el, roll)
     right = np.cross(-toward, up)
     xs = positions @ right
@@ -1039,7 +1029,7 @@ def study_layers(
     `sheet` holds labeled panels and `report` records stable face IDs and crossing lengths in metres.
     Supply geometry with any pose or morph already evaluated.
     """
-    scene = _resolve_values(values)
+    scene = resolve_values(values)
     selected = _layer_selection(scene, slots)
     if not views:
         message = "views must name at least one angle"
@@ -1145,7 +1135,6 @@ def render_orbit(  # noqa: PLR0913
     As in `orbit_camera`, `height_m` fixes the vertical span in metres for an orthographic view and
     `roll_deg` rotates the camera about its view axis. Pictures are ordered by look, then azimuth.
     """
-    resolved_values = _resolve_values(values)
     width, height = _validate_size(size)
     az_list = [_finite_float("azimuth", az) for az in azimuths]
     if not az_list:
@@ -1159,7 +1148,7 @@ def render_orbit(  # noqa: PLR0913
     roll = _finite_float("roll_deg", roll_deg)
     fov = _resolve_fov(fov_deg, lens_mm)
     aspect = width / height
-    visible = (part for look in look_list for part in visible_geometry(resolved_values, look))
+    visible = (part for look in look_list for part in visible_geometry(resolve_values(values), look))
     resolved_target, resolved_distance = _infer_framing(
         visible,
         target=target,
@@ -1184,7 +1173,7 @@ def render_orbit(  # noqa: PLR0913
         )
         for az in az_list
     ]
-    return [render(resolved_values, cam, look=look, size=(width, height)) for look in look_list for cam in cameras]
+    return [render(values, cam, look=look, size=(width, height)) for look in look_list for cam in cameras]
 
 
 __all__ = [

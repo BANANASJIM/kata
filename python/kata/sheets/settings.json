@@ -1,0 +1,37 @@
+{
+  "views": {
+    "front": [0, 0],
+    "45": [45, 0],
+    "side": [90, 0],
+    "back 45": [135, 0],
+    "back": [180, 0],
+    "-45": [-45, 0],
+    "below": [30, -35],
+    "above": [30, 35]
+  },
+  "look": {"shader": "clay", "cull": "back", "msaa": true, "background": [0.15, 0.17, 0.2]},
+  "margin": 1.08,
+  "layout": {
+    "longest_px": 2000,
+    "largest_cell_px": 1000,
+    "gap_px": 4,
+    "band_gap_px": 16,
+    "label_px": 28,
+    "font_px": 18,
+    "paper": [20, 24, 30],
+    "rows": ["#f2f2f5", "#7fe0d4", "#ffc36b", "#d3a6ff"]
+  },
+  "change": {
+    "seen": 5,
+    "reach": 0.06,
+    "widest": 0.35,
+    "least_amount": 60,
+    "least_share": 0.25,
+    "another_side_deg": 25,
+    "most": 10,
+    "closest": 0.125,
+    "margin": 1.6,
+    "ends": 0.02,
+    "told": 3
+  }
+}

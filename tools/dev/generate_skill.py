@@ -309,6 +309,13 @@ def render_skill() -> str:
             "`kata.render(part, camera, look={'shader': 'attribute', 'attribute': 'weight/hand.L'})` |"
         ),
         (
+            "| Compare with a reference while you work | "
+            "`kata.sheet({'reference': ref, 'mine': c}).save('all.png')` shows both from all round in one call -> "
+            "edit -> `kata.sheet({'reference': ref, 'mine': new}, since={'mine': c})` closes in on what "
+            "changed -> `sheet.pick(x, y)` tells the model, the view and the point. A character is drawn with "
+            "every part: of one with a start head give `c['head/skin']` |"
+        ),
+        (
             "| Take points off a reference | "
             "`pic = kata.render({'ref': ref}, kata.orbit_camera(target, azimuth_deg=0, height_m=0.1), "
             "look={'shader': 'clay', 'grid': True})` -> `pic.points_at([(34, 77), (28, 60)])` in the millimetres "

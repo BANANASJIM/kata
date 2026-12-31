@@ -13,7 +13,7 @@ flowchart TB
   API["kata: the public API"] --> CH & INS & VW & ALG & IO
   CH["kata/core<br/>character, evaluate, receipt"] --> AL & REC & VAL & EV
   ALG["kata/algorithms"] --> AL & GEO & VAL & KER
-  INS["kata/inspect.py"] --> VW & VAL
+  INS["kata/sheets/, kata/inspect.py"] --> VW & REC & EV & VAL & KER
   IO["kata/io"] --> REC & EV & VAL & KER
   VW["kata/view, kata/record.py"] --> EV & VAL & KER
   AL["kata/core<br/>algorithm, arguments, asset"] --> VAL
@@ -34,6 +34,7 @@ Small modules that import no other part of Kata, such as errors and the material
 | `kata/kernels/` | Numeric work on arrays and plain data. `native/` is the only caller of the Rust extension. |
 | `kata/io/` | The native format (recipe and store), images, import and export. |
 | `kata/view/`, `kata/inspect.py` | Pictures of values. Orbit cameras and visual comparison. |
+| `kata/sheets/` | Several models from several views in one picture, with the step cache for what was drawn before. |
 | `kata/search.py` | Ranks the results of `kata.spec(search=...)`. |
 | `kata/record.py`, `board/` | Writing down what happens, and a separate viewer. They share only the files described in [the protocol](../protocol/README.md), and `board/` does not import Kata. |
 

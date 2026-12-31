@@ -607,6 +607,20 @@ def _resolve_scale(
     ]
 
 
+def attribute_span(
+    attr_name: str, geometries: Mapping[str, Geometry], *, colormap: str | None
+) -> tuple[float, float] | None:
+    """The least and the greatest number that gets a colour, None for a discrete attribute or where no part has it."""
+    if _has_glob(attr_name):
+        return None
+    hits = {slot: _lookup_scalar_attribute(slot, geometry, attr_name) for slot, geometry in geometries.items()}
+    found = {slot: hit for slot, hit in hits.items() if hit is not None}
+    if not any(arr.dtype.kind == "f" for _, arr in found.values()):
+        return None
+    scale, _ = _resolve_scale(attr_name, found, polygroup=False, colormap=colormap, value_range=None)
+    return None if scale is None else (scale.low, scale.high)
+
+
 def apply_attribute_colors(  # noqa: PLR0913
     attr_name: str,
     geometries: Mapping[str, Geometry],

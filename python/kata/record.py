@@ -48,7 +48,7 @@ def _finish(handle: int, kind: str, payload: Mapping[str, Any]) -> None:
     error = None
     png = None
     try:
-        if kind == "view.rendered":
+        if kind in ("view.rendered", "view.sheet"):
             png = payload["png"]
         elif kind in ("native.saved", "native.opened"):
             output = _model(payload["character"].values)
@@ -88,6 +88,8 @@ def _listen(kind: str, payload: Mapping[str, Any]) -> None:
     elif kind == "view.rendered":
         args = {key: payload[key] for key in ("camera", "size")}
         handle = native.record_began("render", [_model(payload["values"])], args)
+    elif kind == "view.sheet":
+        handle = native.record_began("sheet", [_model(values) for values in payload["models"]], payload["args"])
     elif kind in ("native.saved", "native.opened"):
         op = "save" if kind == "native.saved" else "open"
         handle = native.record_began(op, [], {"folder": payload["folder"]})

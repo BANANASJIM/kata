@@ -1,0 +1,264 @@
+"""`kata.sheet`: one labelled picture of several models, drawn once, and closing in on a change."""
+
+from functools import cache
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import kata
+from kata.core.store import make_cache
+from kata.kernels.camera import CameraPlane
+from kata.sheets.pictures import SETTINGS
+
+TEN = {str(angle): (angle, 0) for angle in range(0, 360, 36)}
+
+
+def _block(bump_m: float = 0.0, *more: tuple[float, float]) -> kata.Geometry:
+    """A board 0.4 m wide and 0.3 m high that faces +Z, with a bump towards it at (0.06, 0.04) and at each of `more`."""
+    x, y = np.meshgrid(np.linspace(-0.2, 0.2, 81), np.linspace(-0.15, 0.15, 61))
+    places = [(0.06, 0.04), *more]
+    z = bump_m * sum(np.exp(-((x - right) ** 2 + (y - up) ** 2) / 0.008**2) for right, up in places)
+    index = np.arange(x.size).reshape(x.shape)
+    faces = np.stack((index[:-1, :-1], index[:-1, 1:], index[1:, 1:], index[1:, :-1]), axis=-1).reshape(-1, 4)
+    return kata.Geometry.polygons(np.stack((x, y, z), axis=-1).reshape(-1, 3).astype("f"), faces, 4)
+
+
+@pytest.fixture(autouse=True)
+def _own_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("kata.sheets.pictures._cache", cache(make_cache))
+
+
+def _counts(sheet: kata.Sheet) -> tuple[int, int]:
+    return sheet.report.value["drawn"], sheet.report.value["cached"]
+
+
+@pytest.mark.gpu
+def test_two_models_from_ten_views_take_one_call_and_are_drawn_once(tmp_path: Path) -> None:
+    models = {"reference": _block(), "mine": _block(0.01)}
+    first = kata.sheet(models, TEN)
+    assert _counts(first) == (20, 0)
+    assert not any("camera" in told for told in first.report.value["defaults"])
+    assert {(cell.model, cell.view) for cell in first.cells} == {(name, view) for name in models for view in TEN}
+    assert max(first.image.pixels.shape) <= 2000
+    first.save(tmp_path / "sheet.png")
+    np.testing.assert_array_equal(kata.read_image(tmp_path / "sheet.png").pixels, first.image.pixels)
+
+    # The words above each picture are there, and brighter than the paper.
+    for cell in first.cells:
+        label = first.image.pixels[cell.y - 28 : cell.y, cell.x : cell.x + first.size[0]]
+        assert (label.max(axis=-1) > 150).sum() > 50
+
+    again = kata.sheet(models, TEN)
+    assert _counts(again) == (0, 20)
+    np.testing.assert_array_equal(again.image.pixels, first.image.pixels)
+    assert _counts(kata.sheet({**models, "mine": _block(0.009)}, TEN)) == (10, 10)
+    assert _counts(kata.sheet(models, TEN, look={"shader": "matcap"})) == (20, 0)
+
+
+@pytest.mark.gpu
+def test_a_later_process_does_not_draw_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KATA_CACHE", str(tmp_path))
+    first = kata.sheet({"mine": _block()}, {"front": (0, 0)}, size=(64, 48))
+    monkeypatch.setattr("kata.sheets.pictures._cache", cache(make_cache))  # what is in memory ends with a process
+    again = kata.sheet({"mine": _block()}, {"front": (0, 0)}, size=(64, 48))
+    assert (_counts(first), _counts(again)) == ((1, 0), (0, 1))
+    np.testing.assert_array_equal(again.image.pixels, first.image.pixels)
+
+
+@pytest.mark.gpu
+def test_pick_leads_back_to_the_model_the_view_and_the_point() -> None:
+    models = {"one": {"part/a": _block(0.01)}, "two": {"part/b": _block(0.02)}}
+    sheet = kata.sheet(models, {"front": (0, 0), "turned": (30, 20)})
+    point = np.array([-0.1, -0.05, 0])
+    pixels, _ = CameraPlane(sheet.views["turned"]["camera"], sheet.size).pixels(point[None])
+    x, y = pixels[0].astype(int)
+    cell = next(cell for cell in sheet.cells if (cell.model, cell.view) == ("two", "turned"))
+    found = sheet.pick(cell.x + x, cell.y + y)
+    assert found is not None
+    assert (found["model"], found["view"], found["slot"]) == ("two", "turned", "part/b")
+    np.testing.assert_allclose(found["position"], point, atol=0.001)
+    assert sheet.pick(cell.x, cell.y - 1) is None
+    assert sheet.pick(cell.x, cell.y) is None
+
+
+@pytest.mark.gpu
+def test_since_closes_in_on_the_change_in_every_row() -> None:
+    old, new = _block(), _block(0.004)
+    views = {"front": (0, 0), "turned": (40, 0), "behind": (180, 0)}
+    whole = kata.sheet({"reference": old, "mine": old}, views)
+    closer = kata.sheet({"reference": _block(0.006), "mine": new}, views, since={"mine": old})
+    # From behind there is nothing: the faces seen from there are left out.
+    assert list(closer.views) == ["front", "turned"]
+    (place,) = closer.report.value["changed"].values()
+    np.testing.assert_allclose(place["at"][:2], (0.06, 0.04), atol=0.01)
+    assert place["share_of_change"] == 1
+    assert set(place["pictures"]) == {"front", "turned"}
+    assert not any("camera" in told for told in closer.report.value["defaults"])
+    for view, shown in closer.views.items():
+        wide = CameraPlane(whole.views[view]["camera"], closer.size).pixel_mm
+        assert CameraPlane(shown["camera"], closer.size).pixel_mm < wide / 2
+        for model in ("reference", "mine"):
+            cell = next(cell for cell in closer.cells if (cell.model, cell.view) == (model, view))
+            middle = closer.pick(cell.x + closer.size[0] // 2, cell.y + closer.size[1] // 2)
+            assert middle is not None
+            assert (middle["model"], middle["view"]) == (model, view)
+            np.testing.assert_allclose(middle["position"][:2], (0.06, 0.04), atol=0.012)
+    # The cameras go back in, and show the same places again.
+    np.testing.assert_array_equal(
+        kata.sheet({"reference": _block(0.006), "mine": new}, closer.views, size=closer.size).image.pixels,
+        closer.image.pixels,
+    )
+
+
+@pytest.mark.gpu
+def test_since_without_a_visible_change_says_so_and_shows_the_views() -> None:
+    with pytest.warns(UserWarning, match="no change"):
+        sheet = kata.sheet({"mine": _block(0.0)}, TEN, since={"mine": _block(1e-7)})
+    assert list(sheet.views) == list(TEN)
+    assert sheet.report.value["changed"] == {}
+
+
+@pytest.mark.gpu
+def test_a_view_brings_its_own_camera_and_look() -> None:
+    camera = kata.orbit_camera((0.06, 0.04, 0), height_m=0.05)
+    views = {"front": (0, 0), "near": camera, "gloss": {"camera": (0, 0), "look": {"shader": "matcap"}}}
+    sheet = kata.sheet({"mine": _block(0.01)}, views, target=(0, 0, 0), height_m=0.3)
+    assert sheet.views["near"]["camera"] == camera
+    assert sheet.views["front"]["camera"]["height"] == 0.3
+    assert [view["look"]["shader"] for view in sheet.views.values()] == ["clay", "clay", "matcap"]
+    assert sheet.views["gloss"]["look"]["cull"] == "back"
+
+
+@pytest.mark.gpu
+def test_a_small_edit_leaves_the_frame_and_so_the_other_rows() -> None:
+    kata.sheet({"reference": _block(), "mine": _block()}, TEN)
+    sheet = kata.sheet({"reference": _block(), "mine": _block(0.001)}, TEN)
+    assert _counts(sheet) == (10, 10)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"models": {}}, "models maps names"),
+        ({"models": {"原模": _block()}}, "printable ASCII"),
+        ({"views": {"front": (0, 0, 1)}}, r"view 'front' needs \(azimuth, elevation\)"),
+        ({"views": {"front": {"camera": (0, 0), "light": 1}}}, "has \\['light'\\]"),
+        ({"since": {"other": _block()}}, r"the rows are \['mine'\]"),
+    ],
+)
+def test_what_it_cannot_show_is_refused_with_the_way_out(change: dict[str, object], message: str) -> None:
+    given = {"models": {"mine": _block()}, "views": {"front": (0, 0)}, **change}
+    with pytest.raises((TypeError, ValueError), match=message):
+        kata.sheet(**given)  # type: ignore[arg-type]
+
+
+SIDES = {"front": (0, 0), "left": (-50, 0), "right": (50, 0)}
+
+
+@pytest.mark.gpu
+def test_a_small_change_beside_a_large_one_has_a_picture_of_its_own() -> None:
+    old = _block()
+    x = old.point["position"].copy()
+    x[:, 2] += 0.02 * np.exp(-((x[:, 0] + 0.1) ** 2 + (x[:, 1] + 0.05) ** 2) / 0.02**2)
+    x[:, 2] += 0.002 * np.exp(-((x[:, 0] - 0.12) ** 2 + (x[:, 1] - 0.08) ** 2) / 0.008**2)
+    sheet = kata.sheet({"mine": old.replace(point={"position": x})}, SIDES, since={"mine": old})
+    large, small = sheet.report.value["changed"].values()
+    assert large["share_of_change"] > 5 * small["share_of_change"]
+    np.testing.assert_allclose(small["at"][:2], (0.12, 0.08), atol=0.01)
+    assert large["pictures"]
+    assert small["pictures"]
+    for place in (large, small):
+        for name in place["pictures"]:
+            cell = next(cell for cell in sheet.cells if cell.view == name)
+            middle = sheet.pick(cell.x + sheet.size[0] // 2, cell.y + sheet.size[1] // 2)
+            assert middle is not None
+            np.testing.assert_allclose(middle["position"][:2], place["at"][:2], atol=0.025)
+
+
+@pytest.mark.gpu
+def test_places_without_room_are_told_with_a_camera(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(SETTINGS["change"], "most", 2)
+    old, new = _block(), _block(0.004, (-0.12, 0.1), (-0.12, -0.1), (0.12, -0.1))
+    with pytest.warns(UserWarning, match="2 more places changed and have no picture"):
+        sheet = kata.sheet({"mine": new}, SIDES, since={"mine": old})
+    places = sheet.report.value["changed"].values()
+    assert len(sheet.views) == 2
+    left = [place for place in places if not place["pictures"]]
+    assert len(left) == 2
+    for place in left:
+        assert 0 < place["window"][2] < 1
+        middle = kata.render({"mine": new}, dict(place["camera"]), size=(80, 60)).pick(40, 30)
+        assert middle is not None
+        np.testing.assert_allclose(middle["position"][:2], place["at"][:2], atol=0.02)
+
+
+@pytest.mark.gpu
+def test_the_frame_holds_what_was_taken_away() -> None:
+    old = _block()
+    far = old.replace(point={"position": old.point["position"] + [1, 0, 0]})
+    sheet = kata.sheet({"mine": {"board": old}}, {"front": (0, 0)}, since={"mine": {"board": old, "far": far}})
+    (place,) = sheet.report.value["changed"].values()
+    np.testing.assert_allclose(place["at"], (1, 0, 0), atol=0.02)
+    assert sheet.report.value["warnings"] == ()
+
+
+@pytest.mark.gpu
+def test_what_the_views_do_not_cover_or_show_is_told() -> None:
+    old = _block()
+    with pytest.warns(UserWarning, match="lies outside") as told:
+        kata.sheet(
+            {"mine": _block(0.004)}, {"front": (0, 0)}, since={"mine": old}, target=(-0.1, -0.05, 0), height_m=0.05
+        )
+    assert "no change" in str(told[0].message)
+
+    def scene(color: list[float], bump_m: float) -> dict[str, kata.Geometry | kata.Data]:
+        paint = kata.Data({"open_pbr": {"base_color": color}})
+        board = _block(bump_m)
+        board = board.replace(
+            face={"material": np.zeros(len(board.face["id"]), dtype=int)}, whole={"materials": ("material/paint",)}
+        )
+        return {"board": board, "material/paint": paint}
+
+    before, after = {"mine": scene([0.8, 0.8, 0.8], 0)}, {"mine": scene([0.9, 0.1, 0.1], 0.004)}
+    with pytest.warns(UserWarning, match="material/paint"):
+        sheet = kata.sheet(after, {"front": (0, 0)}, since=before)
+    assert sheet.report.value["unseen"] == ("material/paint",)
+    with pytest.warns(UserWarning, match="too wide"):
+        painted = kata.sheet(after, {"front": (0, 0)}, since=before, look={"msaa": True})
+    assert painted.report.value["unseen"] == ()
+    whole, *spots = painted.report.value["changed"].values()
+    assert whole["across_m"] > 0.35
+    assert spots
+    assert all(spot["part_of"] == "#1" and spot["pictures"] for spot in spots)
+
+
+@pytest.mark.gpu
+def test_an_attribute_has_one_scale_in_all_rows() -> None:
+    low, high = (
+        board.replace(point={"height": (board.point["position"][:, 1] * times).astype("f")})
+        for board, times in ((_block(), 1), (_block(), 3))
+    )
+    look = {"shader": "attribute", "attribute": "height"}
+    sheet = kata.sheet({"low": low, "high": high}, {"front": (0, 0)}, look=look)
+    np.testing.assert_allclose(sheet.views["front"]["look"]["range"], (-0.45, 0.45), atol=1e-6)
+
+
+@pytest.mark.gpu
+def test_the_look_of_a_picture_goes_back_in() -> None:
+    red = kata.Image(np.full((30, 40, 3), (200, 30, 30), dtype=np.uint8))
+    look = {"shader": "matcap", "backdrop": red}
+    values = {"mine": _block()}
+    picture = kata.render(values, [0, 0], look=look, size=(80, 60))
+    np.testing.assert_array_equal(
+        kata.render(values, [0, 0], look=picture.look, size=(80, 60)).images["color"].pixels,
+        picture.images["color"].pixels,
+    )
+    camera = picture.camera
+    given = kata.sheet(values, {"front": camera}, look=picture.look, size=(80, 60))
+    own = kata.sheet(values, {"front": {"camera": camera, "look": picture.look}}, look={}, size=(80, 60))
+    cell = given.cells[0]
+    for sheet in (given, own):
+        np.testing.assert_array_equal(
+            sheet.image.pixels[cell.y : cell.y + 60, cell.x : cell.x + 80], picture.images["color"].pixels[..., :3]
+        )

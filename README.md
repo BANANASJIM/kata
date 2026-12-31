@@ -57,6 +57,8 @@ Lower an eyelid or widen the jaw by moving one line. Yellow shows what moved. Pu
 
 Put a model next to your own, seen from the same place, and the differences jump out. Above is Nelly from the game Neverness to Everness, without her hair and eyes. Below is a head shaped in Kata to match her.
 
+One call draws such a comparison: `kata.sheet({"reference": reference, "mine": head}).save("compare.png")`.
+
 ![Front, three-quarter and side view of the game model, above the same views of the Kata head](docs/images/compare.webp)
 
 ### Show an agent what a person would click on
