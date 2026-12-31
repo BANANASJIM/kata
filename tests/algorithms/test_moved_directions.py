@@ -300,7 +300,6 @@ def test_a_thin_card_with_its_own_shading_turns_as_one(step: str) -> None:
     # A local edit leaves the centre, and the others are poses.
     if step not in ("displace", "offset"):
         np.testing.assert_allclose(out.point["hinge"], card.point["hinge"] @ turn.T, atol=1e-5)
-    if step in ("place", "cage_deform"):
         np.testing.assert_allclose(out.point["morph/a"], card.point["morph/a"] @ turn.T, atol=1e-5)
 
 
@@ -373,13 +372,15 @@ def test_a_cage_takes_morphs_and_hinges_where_it_takes_their_places(method: str,
 
 
 @pytest.mark.parametrize("map_name", ["bigger", "turned and bigger"])
-def test_a_soft_follower_takes_hinges_along_with_its_support(map_name: str) -> None:
+def test_a_soft_follower_takes_morphs_and_hinges_along_with_its_support(map_name: str) -> None:
     given = _MAPS[map_name]
     points = _sheet().point["position"] + _hill(_sheet().point["position"])
-    sheet = _sheet().replace(point={"position": points, "hinge": _CENTRE - points})
+    morph = np.tile([0.05, 0.1, 0.2], (_N**2, 1))
+    sheet = _sheet().replace(point={"position": points, "morph/a": morph, "hinge": _CENTRE - points})
     host = Geometry.polygons(points, sheet.corner["point"].reshape(-1, 4), 4)
     moved = host.replace(point={"position": points @ given.T})
     out, _ = connect.follow(sheet, connect.bind(sheet, host=host), host=moved)
+    np.testing.assert_allclose(out.point["morph/a"], morph @ given.T, atol=1e-5)
     np.testing.assert_allclose(out.point["position"] + out.point["hinge"], [given @ _CENTRE] * _N**2, atol=1e-5)
 
 
@@ -414,6 +415,69 @@ def test_a_morph_does_not_change_over_to_another_layer_of_the_cage() -> None:
     )
     np.testing.assert_allclose(out.point["morph/in"], morph, atol=1e-6)
     np.testing.assert_allclose(out.point["hinge"], morph, atol=1e-6)
+
+
+@pytest.mark.parametrize("n", [17, 33, 65])
+def test_a_morph_on_an_opening_mouth_keeps_its_shape_on_any_mesh(n: int) -> None:
+    # A sheet with a slit from corner to corner of a mouth. The points along it are there twice, but for its ends.
+    x, y = (rows.ravel() for rows in np.meshgrid(np.linspace(-0.5, 0.5, n), np.linspace(-0.5, 0.5, n)))
+    points = np.column_stack((x, y, -0.4 * x**2))
+    faces = np.array([[a, a + 1, a + n + 1, a + n] for j in range(n - 1) for a in range(j * n, j * n + n - 1)])
+    right = np.arange(len(faces)) % (n - 1) >= (n - 1) // 2
+    faces[right] = np.roll(faces[right], -1, axis=1)  # so that the triangles mirror as well
+    lips = np.flatnonzero((y == 0) & (np.abs(x) < 0.25))
+    twins = np.arange(n * n)
+    twins[lips] = n * n + np.arange(len(lips))
+    upper = np.arange(len(faces)) >= len(faces) // 2
+    faces[upper] = twins[faces[upper]]
+    points = np.concatenate((points, points[lips] + [[0, 0.002, 0]]))
+    above = np.concatenate((y > 0, np.ones(len(lips), dtype=bool)))
+    x, y = points[:, 0], points[:, 1]
+    # The jaw opens fully below the lips and not above them. The skin beside the corners blends.
+    along = np.maximum(np.sqrt(np.clip(1 - (x / 0.25) ** 2, 0, 1)), np.clip(np.abs(y) / 0.3, 0, 1))
+    weight = 0.5 + np.where(above, -0.5, 0.5) * along
+    turned = points @ np.array([[1, 0, 0], [0, 0.95, 0.3122], [0, -0.3122, 0.95]]) - [0, 0.1, 0]
+    opened = points + weight[:, None] * (turned - points)
+    morph = (above * np.exp(-(x**2 + y**2) / 0.12**2))[:, None] * [0, -0.05, -0.02]
+    host = Geometry.polygons(points, faces, 4)
+    face = host.replace(point={"morph/press": morph})
+    out, _ = connect.follow(face, connect.bind(face, host=host), host=host.replace(point={"position": opened}))
+    np.testing.assert_allclose(out.point["position"], opened, atol=1e-5)
+    pressed = out.point["morph/press"].astype(float)
+    edges = np.concatenate([faces[:, [k, (k + 1) % 4]] for k in range(4)])
+    assert _length(pressed) < 1.1 * _length(morph)
+    assert _length(np.diff(pressed[edges], axis=1)[:, 0]) < 1.1 * _length(np.diff(morph[edges], axis=1)[:, 0])
+    order = np.lexsort((above, y.round(6), x.round(6)))
+    other = np.lexsort((above, y.round(6), -x.round(6)))
+    np.testing.assert_allclose(pressed[order], pressed[other] * [-1, 1, 1], atol=1e-6)
+
+
+def test_a_morph_turns_with_each_of_the_shells_it_pushes() -> None:
+    points, faces = _sheet().point["position"] + _hill(_sheet().point["position"]), _sheet().corner["point"]
+    both = np.concatenate((points, points + np.array([3, 0, 0])))
+    morph = np.tile([0.05, 0.1, 0.2], (len(both), 1)) * np.exp(-((both[:, 1:2] - 0.5) ** 2) / 0.05)
+    host = Geometry.polygons(both, np.concatenate((faces, faces + _N**2)).reshape(-1, 4), 4)
+    parts = host.replace(point={"morph/a": morph})
+    turned = np.concatenate((both[: _N**2] @ _QUARTER.T, 1.4 * both[_N**2 :] @ _SMALL_TURN.T))
+    out, _ = connect.follow(parts, connect.bind(parts, host=host), host=host.replace(point={"position": turned}))
+    wanted = np.concatenate((morph[: _N**2] @ _QUARTER.T, 1.4 * morph[_N**2 :] @ _SMALL_TURN.T))
+    np.testing.assert_allclose(out.point["morph/a"], wanted, atol=1e-5)
+
+
+def test_a_morph_on_both_arms_turns_with_the_one_that_rises() -> None:
+    # A strip from hand to hand. The morph makes both arms fatter and leaves the chest between them alone.
+    n = 41
+    x, y = (rows.ravel() for rows in np.meshgrid(np.linspace(-1, 1, n), np.linspace(-0.1, 0.1, 5)))
+    points = np.column_stack((x, y, 0.05 * np.cos(10 * y)))
+    faces = np.array([[a, a + 1, a + n + 1, a + n] for j in range(4) for a in range(j * n, j * n + n - 1)])
+    morph = np.where(np.abs(x) > 0.5, np.sin(4 * np.abs(x)), 0)[:, None] * [0, 0.02, 0.05]
+    host = Geometry.polygons(points, faces, 4)
+    body = host.replace(point={"morph/fatter": morph})
+    shoulder, left = np.array([0.4, 0, 0]), x > 0.4
+    raised = np.where(left[:, None], (points - shoulder) @ _QUARTER.T + shoulder, points)
+    out, _ = connect.follow(body, connect.bind(body, host=host), host=host.replace(point={"position": raised}))
+    wanted = np.where(left[:, None], morph @ _QUARTER.T, morph)
+    np.testing.assert_allclose(out.point["morph/fatter"], wanted, atol=1e-5)
 
 
 def test_a_centre_goes_with_its_own_points_and_not_with_what_is_nearest() -> None:
