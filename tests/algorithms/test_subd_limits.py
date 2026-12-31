@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import surface, topology
+from kata.algorithms import mesh, surface, topology
 from kata.core.packing import triangles
 
 
@@ -104,18 +104,17 @@ def test_collapsed_surface_has_no_local_frame() -> None:
         surface.subd_measure(cage, at=int(cage.point["id"][0]))
 
 
-def test_settling_crossed_guides_preserves_the_starting_orientation() -> None:
+def test_settling_crossed_guides_adds_no_fold_to_the_pull() -> None:
     cage = _grid(7)
     ids = cage.point["id"].reshape(7, 7)
     curves = {
         name: {"points": [[0, y, 0], [0.06, y, 0]], "start": ids[row]}
         for name, y, row in (("low", 0.02, 3), ("high", 0.03, 2))
     }
-    fitted, report = surface.subd_fit(cage, settings={"curves": curves, "settle": True})
-    for shape in (fitted, surface.subd_evaluate(fitted)[0]):
-        _assert_positive_areas(shape)
-    assert report["folded_face_ids"] == []
-    assert any("does not reach" in word for word in report["warnings"])
+    pulled, settled = (surface.subd_fit(cage, settings={"curves": curves, "settle": on})[1] for on in (False, True))
+    assert set(settled["folded_face_ids"]) <= set(pulled["folded_face_ids"])
+    assert all(settled["curves"][name]["max_m"] < pulled["curves"][name]["max_m"] for name in curves)
+    assert any("changed sides" in word for word in settled["warnings"])
 
 
 @pytest.mark.parametrize("levels", [[2, 3], [1, 2, 3, 4]])
@@ -220,7 +219,7 @@ def test_a_curve_that_a_constraint_holds_back_names_the_constraint(held: str) ->
     place = surface.subd_evaluate(_rolled(140), level=2)[0].point["position"][:49].reshape(7, 7, 3)
     goals = {name: {"points": place[row].tolist(), "start": ids[row]} for name, row in (("seam", 3), ("rim", 6))}
     settings: dict[str, Any] = {"backend": "cpu", "curves": goals, "tolerance_m": 5e-5, "settle": "settle" in held}
-    named = {name: name for name in held.split(", ")}
+    named = {name: name for name in held.split(", ") if name != "settle"}
     locks: dict[str, Literal["fixed"]] = {}
     if "point" in held:
         settings["points"] = {int(ids[5, 3]): place[5, 3].tolist()}
@@ -237,15 +236,14 @@ def test_a_curve_that_a_constraint_holds_back_names_the_constraint(held: str) ->
         locks["side"] = "fixed"
     _, report = surface.subd_fit(start, settings=settings, boundary_locks=locks)
     warnings = report.get("warnings", [])
-    if held == "none":
+    if not named or held == "none":
         assert max(curve["max_m"] for curve in report["curves"].values()) < 5e-5
-        assert warnings == []
+        assert not any("does not reach" in word for word in warnings)
         return
     assert report["curves"]["rim"]["max_m"] > 1e-3
     (warning,) = [word for word in warnings if "does not reach rim" in word]
     culprits = warning.split("held back by ")[1]
     assert all(name in culprits for name in named.values())
-    assert ("settle=False" in culprits) == ("settle" in held)
     assert not any("too few cage faces" in word for word in warnings)
 
 
@@ -416,3 +414,35 @@ def test_separate_is_named_where_it_takes_a_layer_off_its_curve() -> None:
     _, report = surface.subd_fit(layers, settings=settings)
     (warning,) = [word for word in report["warnings"] if "does not reach line" in word]
     assert "lower its clearance_m" in warning
+
+
+def test_curves_that_do_not_give_a_cage_again_name_the_region_the_miss_and_the_reason() -> None:
+    start = _grid(7)
+    ids = start.point["id"].reshape(7, 7)
+    start = start.replace(face={"region/rim": np.repeat([False, True], [24, 12])})
+    raised = start.point["position"] + np.repeat([0, 0.004], [35, 14])[:, None] * [0, 0, 1]
+    cage = start.replace(point={"position": raised.astype(np.float32)})
+    assert surface.subd_curves(cage, start=start, tolerance_m=2e-4)["warnings"] == []
+    settings = {"fixed": ids[5:].ravel()}
+    (warning,) = surface.subd_curves(cage, start=start, settings=settings, tolerance_m=2e-4)["warnings"]
+    assert re.search(r"points stay off it, rim by about [34] mm", warning)
+    assert "fixed, slides or reach_m holds the cage there" in warning
+
+
+def test_two_fingers_pulled_into_each_other_are_named_with_how_many_faces_cross() -> None:
+    def finger(x: float) -> kata.Geometry:
+        turns = np.linspace(0, 2 * np.pi, 8, endpoint=False)
+        rings = [[[x + 0.008 * np.cos(t), y, 0.008 * np.sin(t)] for t in -turns] for y in np.linspace(0, 0.05, 6)]
+        tube: kata.Geometry = surface.subd_cage(rings, closed=True)
+        return tube
+
+    hand, _ = mesh.combine(index=finger(0), middle=finger(0.02))
+    tip = hand.point["id"][40:48]
+    ring = np.add(surface.subd_evaluate(hand, level=2)[0].point["position"][40:48], [0.012, 0, 0])
+    curve = {"points": np.concatenate([ring, ring[:1]]).tolist(), "start": [*tip.tolist(), int(tip[0])]}
+    settings = {"curves": {"tip": curve}, "fixed": hand.point["id"][np.r_[0:8, 48:96]].tolist()}
+    _, report = surface.subd_fit(hand, settings=settings)
+    assert report["folded_face_ids"] == []
+    for words in ("the surface passes through itself where the start does not: ", "the control cage self-intersects"):
+        (word,) = [word for word in report["warnings"] if words in word]
+        assert re.search(r"index through middle near \([^)]*\) mm \(\d+ faces\)", word)

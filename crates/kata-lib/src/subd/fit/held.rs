@@ -5,7 +5,11 @@ use glam::{DMat3, DVec3};
 use kata_model::Sets;
 use serde_json::Value;
 
-use super::{Goal, Row, SETTLED_M, guard::TIGHT, report::list};
+use super::{
+    Goal, Row, SETTLED_M,
+    guard::TIGHT,
+    report::{SHORT, list},
+};
 
 /// How many groups of constraints get a warning of their own, the last with the rest, and how many names one warning
 /// gives.
@@ -110,17 +114,13 @@ impl Goal<'_> {
 
     /// All constraints beside which no triangle may turn over, each with its controls.
     pub(super) fn constraints(&self) -> Vec<(String, Vec<usize>)> {
-        let all = if self.settings.settle { self.free.len() } else { 0 };
         let chains = self.meet_chains.iter().flat_map(|(a, b)| [a, b]);
-        let kinds = [
-            ("settle", (0..all).collect()),
-            ("meets", chains.flatten().copied().collect()),
-        ];
+        let meets = ("meets", chains.flatten().copied().collect());
         let points = self.point_goals.iter().map(|point| {
             let name = format!("point {}", self.cage.point_ids[point.control]);
             (name, vec![point.control])
         });
-        let kinds = kinds.into_iter().chain(self.holders());
+        let kinds = std::iter::once(meets).chain(self.holders());
         kinds.map(|(name, on)| (name.into(), on)).chain(points).collect()
     }
 
@@ -241,11 +241,10 @@ fn word(names: &[String], stops: Vec<Stop>) -> (f64, String) {
     } else {
         String::new()
     };
-    let free = match (order.contains(&"settle"), count) {
-        (false, 1) => "Free it",
-        (true, 1) => "Set settle=False",
-        (false, _) => "Free them one at a time",
-        (true, _) => "Free them one at a time, settle with settle=False,",
+    let free = if count == 1 {
+        "Free it"
+    } else {
+        "Free them one at a time"
     };
     let by = order.join(", ") + &more;
     let most = stops[0].miss;
@@ -253,7 +252,7 @@ fn word(names: &[String], stops: Vec<Stop>) -> (f64, String) {
     (
         most,
         format!(
-            "the surface does not reach {places}: held back by {by}, beside which no triangle may turn over. {free} and run again, for another constraint near there may then stop it; or correct the curve if the surface should not turn over there"
+            "{SHORT} {places}: held back by {by}, beside which no triangle may turn over. {free} and run again, for another constraint near there may then stop it; or correct the curve if the surface should not turn over there"
         ),
     )
 }

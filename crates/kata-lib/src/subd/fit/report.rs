@@ -26,6 +26,8 @@ pub(super) const FAR: f64 = 3.;
 const FREE: f64 = 0.9;
 /// Cosine of a turn that lays a surface back onto itself. A sharp edge turns less.
 pub(super) const BACK: f64 = -0.9;
+/// How a warning about a curve or point that the surface stays away from begins.
+pub(super) const SHORT: &str = "the surface does not reach";
 /// Multiple of its tolerance beyond which a curve is worth a word.
 pub(super) const OVER: f64 = 1.25;
 /// Part of their distance on the start at which points crowd together along a curve.
@@ -75,7 +77,7 @@ pub(super) type Track<'a> = Vec<(DVec3, Mark, &'a Site)>;
 /// The surface at given controls, with the places of the curves on it.
 pub(super) struct Look<'a> {
     pub(super) grid: &'a Grid,
-    sites: &'a [Site],
+    pub(super) sites: &'a [Site],
     pub(super) x: &'a [DVec3],
     /// Large on a dense cage, and few questions need it.
     view: OnceCell<View<'a>>,
@@ -215,10 +217,16 @@ impl Goal<'_> {
             let view = matches!(line.start, Start::Nearest).then(|| look.view()).transpose()?;
             let mut all: Track = track
                 .iter()
-                .filter(|_| view.is_none())
+                .filter(|t| view.is_none() && t.2.counts())
                 .map(|t| (t.0, t.1, t.2))
                 .collect();
-            all.extend(line.marks().map(|mark| {
+            let here = |mark: &Mark| {
+                let s = line.fraction(mark.t);
+                let away = |t: &&(DVec3, Mark, &Site)| (t.2.home - s).abs();
+                let nearest = track.iter().min_by(|a, b| away(a).total_cmp(&away(b)));
+                nearest.is_some_and(|t| t.2.counts())
+            };
+            all.extend(line.marks().filter(here).map(|mark| {
                 let c = mark.point;
                 let (k, on) = passes(&path, c);
                 (view.map_or(on, |view| view.closest(c)), mark, track[k].2)
@@ -327,6 +335,8 @@ impl Goal<'_> {
             if let Some(word) = self.strangers(look)? {
                 warnings.push(word);
             } else {
+                warnings.extend(self.slip_warnings(look));
+                warnings.extend(self.parted_warning(x));
                 let off_target = look.off_target_curves(self)?;
                 warnings.extend(self.off_target_warning(off_target));
                 let missed = self.missed(look, &conflicts, &explained, report, course);
@@ -473,7 +483,8 @@ impl Goal<'_> {
         let placed = self.lines.iter().zip(&look.tracks).zip(&look.full);
         for ((line, site_track), track) in placed.filter(|((line, _), _)| !astray.contains(line.name)) {
             let pole_covered = self.pole_misses(line, site_track, conflicts, &mut pole_ends);
-            let homes = || track.iter().map(|t| t.2.home);
+            let released = site_track.iter().filter(|t| !t.2.counts());
+            let homes = || track.iter().chain(released.clone()).map(|t| t.2.home);
             let ends = [
                 homes().fold(f64::INFINITY, f64::min),
                 homes().fold(f64::NEG_INFINITY, f64::max),
@@ -546,10 +557,7 @@ impl Goal<'_> {
             places.sort_by(|a, b| b.0.total_cmp(&a.0));
             let most = places[0].0;
             let names = places.into_iter().map(|place| place.1).collect();
-            (
-                most,
-                format!("the surface does not reach {}: {}", list(names), cause.advice()),
-            )
+            (most, format!("{SHORT} {}: {}", list(names), cause.advice()))
         }));
         misses.extend(stops.words());
         misses.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -650,9 +658,7 @@ impl Goal<'_> {
     /// A word about the places where the surface came to pass through itself.
     fn through(&self, crossings: &[Crossing]) -> Option<String> {
         let new = crossings.iter().filter(|c| !c.on_start);
-        let new: Vec<_> = new
-            .map(|c| format!("{} {}", c.name(), self.whereabouts(c.at)))
-            .collect();
+        let new: Vec<_> = new.map(|c| c.word(&self.whereabouts(c.at))).collect();
         (!new.is_empty()).then(|| {
             format!(
                 "the surface passes through itself where the start does not: {}; look there, then check the start of the curves around it, or add one that guides those faces. The two lines of lips or lids drawn to one place do this, too",
@@ -666,7 +672,7 @@ impl Goal<'_> {
         let new: Vec<_> = crossings
             .iter()
             .filter(|c| !c.on_start)
-            .map(|c| format!("{} {}", c.name(), self.whereabouts(c.at)))
+            .map(|c| c.word(&self.whereabouts(c.at)))
             .collect();
         (!new.is_empty()).then(|| {
             format!(

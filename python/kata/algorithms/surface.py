@@ -1568,12 +1568,14 @@ def subd_fit(  # noqa: PLR0913
     the same on both sides of x = 0. Give one side and the midline.
 
     **Target.** Each place goes to the nearest one that faces the same way, unless that belongs to another part of the
-    cage. What has none, as a skull beside a target that is only a face, keeps the shape of the start and moves with the
-    rest; `regions` counts it as `beside`. The target lets go over the last edges before a large part like that. A soft
-    ridge there, which the report names, means that it goes another way than the start: cut it back. What lies between
-    two walls that face the same way goes with the faces beside it, and stays where the curves put it if nothing beside
-    it knows better. `wall_conflicts` tells the `count` of such samples, how many are still `between`, the `face_ids`,
-    the `chosen_face_ids` of the target that the others went to, and one example (`at_m`, `target_triangles`,
+    cage. On a thin part, such as an ear, a curve can slip to the other side for a part of its length. Where that can be
+    told, as on a plain plate and seldom on an ear with folds, it is left out there, and a warning names it. What has
+    none, as a skull beside a target that is only a face, keeps the shape of the start and moves with the rest;
+    `regions` counts it as `beside`. The target lets go over the last edges before a large part like that. A soft ridge
+    there, which the report names, means that it goes another way than the start: cut it back. What lies between two
+    walls that face the same way goes with the faces beside it, and stays where the curves put it if nothing beside it
+    knows better. `wall_conflicts` tells the `count` of such samples, how many are still `between`, the `face_ids`, the
+    `chosen_face_ids` of the target that the others went to, and one example (`at_m`, `target_triangles`,
     `target_face_ids`). A warning comes only where some are still in between, or were half of a face.
 
     `settings["regions"]` maps a face region of the cage to a rule. "unmarked" stands for the faces without a region, of
@@ -1607,7 +1609,7 @@ def subd_fit(  # noqa: PLR0913
 
     Beside a constraint, one of `points` too, the pull stops short where a triangle would turn over, and a warning names
     the constraint; free it, or move the goal closer. `settle=True` reduces the remaining misses of curves and points,
-    and guards the whole cage like that.
+    where that adds no fold to those of the pull.
 
     **Stages**, seldom needed, go from coarse to fine. The `level` of the last one is that of the report. `bend` smooths
     the move and leaves affine changes free, `stretch` resists differences in how far neighbors move. `fair` and `hinge`
@@ -1626,7 +1628,7 @@ def subd_fit(  # noqa: PLR0913
     | `waves` | up to three dents and bumps the start does not have; ears and lips that only differ are some, too |
     | `crossings` | parts of the surface that pass through each other, and whether they do `on_start` |
     | `cage_crossings` | parts of the control cage that self-intersect, and whether they do `on_start` |
-    | `folded_face_ids` | cage faces with a fold or a newly reversed or collapsed cage or surface triangle |
+    | `folded_face_ids` | cage faces with a fold or a newly reversed or collapsed triangle, not those in `crossings` |
     | `regions`, `off`, `turned` | distance to the target, and the places that lie or face the furthest from it |
     | `off_target_curves` | curves that lie off the target surface on active regions beyond their local limit |
 
@@ -1971,7 +1973,8 @@ def subd_curves(
     A line without a name is called by its region and first edge, as in "cheek.L/116-117",
     and says its `start`. `tolerance_m` is the middle one used. `max_m`, `at_m` and the curve `nearest` say what is left
     and where. A slip along the surface, which does not change its shape, counts a quarter there and in the tolerance.
-    `warnings` says where the curves do not give `cage` again, as where a given one says something else.
+    `warnings` says in which regions the curves do not give `cage` again, by how much and why, as where a given one says
+    something else, or where something in `settings` holds the pull back.
     `fold` is not read: the lines beside a fold keep its angle. Give it again to pull such a line alone.
     Read once, when the cage is right: these lines hold each other in place, so change one later in a step of its own,
     `subd_fit(head, settings={"curves": {name: changed}, "reach_m": 0.02})`.

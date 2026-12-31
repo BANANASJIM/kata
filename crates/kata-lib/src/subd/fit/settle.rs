@@ -87,6 +87,7 @@ impl Goal<'_> {
         if worst <= STOP {
             return Ok(());
         }
+        let folded = self.turned_back(&grid.surface, x);
         let edge_cap = self.edge * self.whole.size * CAP_EDGES;
         let mut best = (error, x.clone(), trace.len());
         for round in 0..ROUNDS {
@@ -109,7 +110,7 @@ impl Goal<'_> {
             guides.extend(self.meet_terms(meets, x, meet_firm));
             let terms: Vec<_> = guides.iter().chain(&tilts).chain(prior).map(term).collect();
             let dx = self.solve(&terms, x)?;
-            let Step { x: next, at, part, .. } = guard.careful(x, &positions, &dx, StepLimit::Settle);
+            let Step { x: next, at, part, .. } = guard.careful(x, &positions, &dx, StepLimit::Settle(&folded));
             let previous = error;
             (worst, error) = self.errors(&anchors, &next);
             if round > 0 && error > previous * MAX_GROWTH {

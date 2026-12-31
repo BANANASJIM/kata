@@ -14,6 +14,7 @@ use held::{Course, Leg, Stopped};
 mod hinge;
 mod lines;
 mod meets;
+mod parted;
 pub use fair::{Smoothing, fair};
 use lines::{Aim, HARDEST, Line, Site, Smooth, Start, TOLERANCE, View};
 mod read;
@@ -85,6 +86,8 @@ const REGION_TOLERANCE_M: f64 = 5e-4;
 const MIDDLE: f64 = 1e-3;
 /// Part of the way from the cage to its nearest place on the target that this place has to have to the cage as well.
 const PARTNER: f64 = 0.5;
+/// How often the pull to a target is made at most, each time with more faces free where it passed through itself.
+const PARTINGS: usize = 3;
 /// Edges of the cage over which a target lets go towards its end, and the part of its pull that is left there.
 const LET_GO: f64 = 4.;
 const LOOSEST: f64 = 1e-3;
@@ -379,6 +382,12 @@ struct Goal<'a> {
     free: Vec<DMat3>,
     /// Probes that lay between two walls of the target before the pull, with a triangle of each wall.
     torn: Vec<(usize, [usize; 2])>,
+    /// Where curves lie on the wrong side of a thin part of the target.
+    slipped: Vec<against::Slip>,
+    /// Lines that lie there with most of their length.
+    behind: Vec<usize>,
+    /// Faces that the target lets go of.
+    parted: BTreeSet<usize>,
     /// Whether on some face at least half of the probes with a place on the target were torn.
     adrift: bool,
     /// For each cage face whether it lies beside a hard constraint.
@@ -505,6 +514,9 @@ impl<'a> Goal<'a> {
             locks: boundary::Locks::default(),
             free,
             torn: Vec::new(),
+            slipped: Vec::new(),
+            behind: Vec::new(),
+            parted: BTreeSet::new(),
             adrift: false,
             constrained: Vec::new(),
             rest: cage.positions.clone(),
@@ -864,6 +876,13 @@ impl<'a> Goal<'a> {
         let mut out = self.paired(grid)?;
         self.look_up(grid, near, &mut out, |start| matches!(start, Start::Nearest))?;
         self.weigh(&mut out);
+        for slip in &self.slipped {
+            let on = slip.homes[0].min(slip.homes[1])..=slip.homes[0].max(slip.homes[1]);
+            let there = out
+                .iter_mut()
+                .filter(|site| site.line == slip.line && on.contains(&site.home));
+            there.for_each(Site::release);
+        }
         Ok(out)
     }
 
@@ -1167,8 +1186,9 @@ impl<'a> Goal<'a> {
                 let most = AROUND.mul_add(p.distance(near.point), AROUND * self.edges_near(probe)) as f32;
                 let projector = &self.targets[self.patches[probe.patch].projector];
                 let hit = Hit::of(&projector.closest_aligned(float(p), up.as_vec3(), 0., most)?);
+                // Behind a wall that faces the other way lies its other side, if the cage has a side for that wall as well.
                 if (hit.point - p).dot(near.point - p) > 0. {
-                    return None;
+                    own.closest_aligned(float(near.point), near.normal.as_vec3(), 0., most)?;
                 }
                 hit
             };
@@ -1325,6 +1345,9 @@ impl<'a> Goal<'a> {
     }
 
     fn tilt(&self, site: &Site, normal: DVec3, terms: &mut Vec<(Row, DMat3, DVec3)>) {
+        if !site.counts() {
+            return;
+        }
         let weight = site.weight * self.lines[site.line].tilt_pull(self.edge * self.whole.size);
         terms.extend(
             site.tangents
@@ -1716,7 +1739,8 @@ impl Goal<'_> {
             let ease = self.ease(grid, &hits);
             let between = self.between(grid, &pos, &hits);
             for ((probe, hit), between) in grid.probes.iter().zip(hits).zip(between) {
-                let Some(hit) = hit.filter(|_| between.is_none()) else {
+                let free = between.is_some() || self.parted.contains(&probe.polygon);
+                let Some(hit) = hit.filter(|_| !free) else {
                     continue;
                 };
                 let d = pos[probe.sample].distance(hit.point);
@@ -1762,11 +1786,10 @@ impl Goal<'_> {
                 break;
             }
         }
-        if run_settle
-            && !searching
-            && let Some(guard) = &guard
-        {
-            self.settle(&prior, &meets, &meet_firm, guard, sites, x, pos, &mut trace)?;
+        if run_settle && !searching {
+            // From here on the surface may not fold anew anywhere, for it is about details of what the pull gave.
+            let guard = Guard::new(self, grid, output, true);
+            self.settle(&prior, &meets, &meet_firm, &guard, sites, x, pos, &mut trace)?;
         }
         if let Some(twins) = &self.twins {
             twins.even(x, &self.free);
@@ -1871,7 +1894,11 @@ pub fn measure(
         let current = fitted.surface(level, Vec::new(), false)?;
         grid.original = Some(std::mem::replace(&mut grid.surface.rows, current.rows));
     }
-    let sites = goal.sites(&grid, &near)?;
+    let mut sites = goal.sites(&grid, &near)?;
+    if target.is_some() {
+        (goal.slipped, goal.behind) = goal.slips(&grid, &sites, x);
+        sites = goal.sites(&grid, &near)?;
+    }
     let look = Look::new(&goal, &grid, &sites, x)?;
     let mut report = goal.audit(&look, target)?;
     report["level"] = json!(level);
@@ -1883,10 +1910,14 @@ pub fn measure(
     report["cage_crossings"] = goal.cage_crossings_on(&look)?;
     if target.is_some() {
         report["against"] = goal.offs(&look)?;
-        if let Some(word) = goal.strangers(&look)? {
-            report["warnings"] = json!([word]);
-        } else if let Some(word) = goal.off_target_warning(look.off_target_curves(&goal)?) {
-            report["warnings"] = json!([word]);
+        let words: Vec<_> = if let Some(word) = goal.strangers(&look)? {
+            vec![word]
+        } else {
+            let off_target = goal.off_target_warning(look.off_target_curves(&goal)?);
+            goal.slip_warnings(&look).into_iter().chain(off_target).collect()
+        };
+        if !words.is_empty() {
+            report["warnings"] = json!(words);
         }
     }
     if let Some(places) = local {
@@ -1912,7 +1943,7 @@ impl Goal<'_> {
         let level = self.stages.last().expect("validated stages").level;
         let grid = self.sample(level)?;
         let near = self.near(&grid)?;
-        let sites = self.sites(&grid, &near)?;
+        let mut sites = self.sites(&grid, &near)?;
         let mut x = self.initial();
         let search = target.map(|target| Search::new(target, self, grid.probes.len()));
         let mut search = search.transpose()?;
@@ -1920,26 +1951,53 @@ impl Goal<'_> {
         // Let the curves bring the cage near before the closest points of a target count.
         if search.is_some() && self.settings.guided() {
             let alone = &self.settings.schedule(false)[0];
-            let (told, _) = self.optimize(None, alone, (&grid, &grid), &sites, &mut x, self.settings.settle)?;
+            let (mut told, _) = self.optimize(None, alone, (&grid, &grid), &sites, &mut x, self.settings.settle)?;
+            (self.slipped, self.behind) = self.slips(&grid, &sites, &x);
+            if !self.slipped.is_empty() {
+                (sites, x) = (self.sites(&grid, &near)?, self.initial());
+                (told, _) = self.optimize(None, alone, (&grid, &grid), &sites, &mut x, self.settings.settle)?;
+            }
             course.history.push(told);
         }
         if target.is_some() {
             self.facing(&grid, &x)?;
         }
-        for stage in &self.stages {
-            let other;
-            let (current, sites) = if stage.level == level {
-                (&grid, &sites)
-            } else {
-                let grid = self.sample(stage.level)?;
-                let sites = self.sites(&grid, &near)?;
-                other = (grid, sites);
-                (&other.0, &other.1)
-            };
-            let settle = self.settings.settle;
-            let (told, stopped) = self.optimize(search.as_mut(), stage, (current, &grid), sites, &mut x, settle)?;
-            course.history.push(told);
-            course.stopped = stopped;
+        let seams = target.map_or_default(parted::seams);
+        let (before, count) = (x.clone(), course.history.len());
+        let mut last = None::<(usize, Vec<DVec3>, Course, BTreeSet<usize>)>;
+        for round in 1..=PARTINGS {
+            for stage in &self.stages {
+                let other;
+                let (current, sites) = if stage.level == level {
+                    (&grid, &sites)
+                } else {
+                    let grid = self.sample(stage.level)?;
+                    let sites = self.sites(&grid, &near)?;
+                    other = (grid, sites);
+                    (&other.0, &other.1)
+                };
+                let settle = self.settings.settle;
+                let (told, stopped) = self.optimize(search.as_mut(), stage, (current, &grid), sites, &mut x, settle)?;
+                course.history.push(told);
+                course.stopped = stopped;
+            }
+            if seams.is_empty() {
+                break;
+            }
+            let through = self.came_through(level, &sites, &x)?;
+            // The first one stands unless this one passes through itself less.
+            if let Some((_, old, told, faces)) = last.take_if(|last| last.0 <= through.len()) {
+                (x, course, self.parted) = (old, told, faces);
+                break;
+            }
+            let faces = self.parted.clone();
+            if round == PARTINGS || !self.let_go(&seams, &through) {
+                break;
+            }
+            let mut told = std::mem::take(&mut course);
+            course.history.extend_from_slice(&told.history[..count]);
+            told.legs.clear();
+            last = Some((through.len(), std::mem::replace(&mut x, before.clone()), told, faces));
         }
         course.legs.push((Leg::Pull, x.clone()));
         Ok(Pulled {

@@ -1,5 +1,6 @@
 //! How the surface lies against the target, and what keeps it from there.
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use glam::DVec3;
 use rayon::prelude::*;
@@ -28,6 +29,8 @@ const STRANGE: f64 = 0.2;
 const OFF_TARGET_TOL: f64 = 2.0;
 /// Minimum normal alignment cosine for `closest_aligned` fallback on thin double-walled targets (60 degrees).
 const ALIGNED_DOT: f64 = 0.5;
+/// Part of the way between two walls that a curve may still have to go where it has come to one.
+const THERE: f64 = 0.1;
 /// Times what a curve may stay off that the surface may stay off the target, and the part of it beyond that for a word.
 const LATE: f64 = 1.;
 const MUCH_OF_IT: f64 = 0.1;
@@ -40,6 +43,15 @@ pub(super) struct OffTargetCurve {
     pub(super) at: DVec3,
     pub(super) off_m: f64,
     pub(super) limit_m: f64,
+}
+
+/// A stretch of a curve that lies on the wrong side of a thin part of the target.
+pub(super) struct Slip {
+    pub(super) line: usize,
+    /// The stations of its ends.
+    pub(super) homes: [f64; 2],
+    /// Between the two sides.
+    apart: f64,
 }
 
 /// The surface against the target, for each probe of a grid.
@@ -338,6 +350,130 @@ impl Goal<'_> {
             return None;
         }
         Some(far)
+    }
+
+    /// Find where a curve lies on a wall of the target that faces away from the faces of the cage that go there, while most
+    /// of it does not. On a thin part, such as an ear, a curve slips to the other side easily. A curve that lies there with
+    /// most of its length is meant to, as where a rim rolls over. How a face lies is asked of the start and of the cage at
+    /// `x`, which the curves have brought near: the one may stand aslant, and the other is bent where a curve slipped. Next
+    /// to the stretches come the lines that lie there with most of their length.
+    pub(super) fn slips(&self, grid: &Grid, sites: &[Site], x: &[DVec3]) -> (Vec<Slip>, Vec<usize>) {
+        let facing = [&self.rest[..], x].map(|x| {
+            let normals = grid.surface.normals(&grid.surface.positions(x));
+            let of_face = |face: &Vec<usize>| face.iter().map(|&i| normals[i]).sum::<DVec3>().normalize_or_zero();
+            self.cage.faces.iter().map(of_face).collect::<Vec<_>>()
+        });
+        let (mut out, mut behind) = (Vec::new(), Vec::new());
+        for of_line in sites.chunk_by(|a, b| a.line == b.line) {
+            let walls: Vec<_> = of_line.iter().map(|site| self.other_wall(site, &facing)).collect();
+            let mut found = Vec::new();
+            // By length, for rows of a cage lie as close as they please.
+            let part = |of: Range<usize>| -> f64 {
+                let gap = |k: usize| (of_line[k + 1].home - of_line[k].home).abs();
+                let around =
+                    |k: usize| k.checked_sub(1).map_or(0., gap) + if k + 1 < of_line.len() { gap(k) } else { 0. };
+                of.map(around).sum::<f64>() / 2.
+            };
+            let mut length = 0.;
+            let mut next = 0;
+            while let Some(first) = (next..walls.len()).find(|&i| walls[i].is_some()) {
+                let run = walls[first..].iter().map_while(|wall| *wall);
+                let apart = run.clone().map(|wall| wall.0).fold(0., f64::max);
+                let last = first + run.count() - 1;
+                // On its way from one wall to the other a curve belongs to neither.
+                let on_its_way = |site: &&Site, end: usize| {
+                    let way = walls[end].expect("one of the run").1;
+                    let [here, own] = [way, -way].map(|way| self.wall(site, way));
+                    here.zip(own)
+                        .is_some_and(|(here, own)| own.0 > THERE * (here.0 + own.0))
+                };
+                let before = of_line[next..first]
+                    .iter()
+                    .rev()
+                    .take_while(|site| on_its_way(site, first));
+                let from = first - before.count();
+                let after = of_line[last + 1..].iter().take_while(|site| on_its_way(site, last));
+                next = last + 1 + after.count();
+                length += part(from..next);
+                found.push(Slip {
+                    line: of_line[0].line,
+                    homes: [of_line[from].home, of_line[next - 1].home],
+                    apart,
+                });
+            }
+            if 2. * length < part(0..of_line.len()) {
+                out.extend(found);
+            } else {
+                behind.push(of_line[0].line);
+            }
+        }
+        (out, behind)
+    }
+
+    /// How far a curve is at a site from the wall of the target that faces this way, and which way exactly that faces.
+    fn wall(&self, site: &Site, way: DVec3) -> Option<(f64, DVec3)> {
+        let q = self.lines[site.line].station(site.home);
+        let patches = site.faces.iter().map(|&f| &self.patches[self.owner[f]]);
+        let patch = patches.min_by(|a, b| a.weight.total_cmp(&b.weight))?;
+        if patch.weight == 0. {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let most = self.edge_at(&site.row) as f32;
+        let hit = self.targets[patch.projector].closest_aligned(float(q), way.as_vec3(), ALIGNED_DOT, most)?;
+        let hit = Hit::of(&hit);
+        Some((hit.point.distance(q), hit.normal))
+    }
+
+    /// Where a curve lies on a wall that faces away from a face of the cage beside it, how far the other side of that
+    /// wall is, and which way the wall under the curve faces.
+    fn other_wall(&self, site: &Site, facing: &[Vec<DVec3>; 2]) -> Option<(f64, DVec3)> {
+        let edge = self.edge_at(&site.row);
+        let limit = (STRANGE * edge).max(OFF_TARGET_TOL * self.tolerance(&self.lines[site.line], &site.row));
+        let beside = |&face: &usize| {
+            let (here, way) = self.wall(site, -facing[0][face])?;
+            let (own, _) = self.wall(site, -way)?;
+            (here < limit && limit < own && facing[1][face].dot(way) < 0.).then_some((own, way))
+        };
+        let q = self.lines[site.line].station(site.home);
+        let found = site.faces.iter().filter_map(beside).max_by(|a, b| a.0.total_cmp(&b.0));
+        found.filter(|_| !self.at_rim(q, edge))
+    }
+
+    /// Say where a curve was left out because it lies on the wrong side of a thin part, and which may lie there as a whole.
+    pub(super) fn slip_warnings(&self, look: &Look) -> Vec<String> {
+        let place = |slip: &Slip| {
+            let line = &self.lines[slip.line];
+            let [a, b] = slip.homes.map(|home| line.control(line.parameter(home)));
+            let middle = f64::midpoint(slip.homes[0], slip.homes[1]);
+            let away = |site: &&Site| (site.home - middle).abs();
+            let sites = look.sites.iter().filter(|site| site.line == slip.line);
+            let site = sites
+                .min_by(|a, b| away(a).total_cmp(&away(b)))
+                .expect("a curve has sites");
+            let region = &self.patches[self.owner[site.faces[0]]].name;
+            let at = self.whereabouts(line.station(middle));
+            format!("{} from {a} to {b} in {region} {at} ({})", line.name, about(slip.apart))
+        };
+        let places: Vec<_> = self.slipped.iter().map(place).collect();
+        let left_out = (!places.is_empty()).then(|| {
+            format!(
+                "on a thin part of the target these curves slip to the wall that faces away from their row of the cage, and were left out there: {}. The target alone holds the surface there. Draw them on the side of the rest of the curve to hold it closer, or, if they are meant to lie there, give that stretch as a curve of its own",
+                list(places)
+            )
+        });
+        let behind: Vec<_> = self
+            .behind
+            .iter()
+            .map(|&line| self.lines[line].name.to_owned())
+            .collect();
+        let whole = (!behind.is_empty()).then(|| {
+            format!(
+                "most of these curves lies on a wall of the target that faces away from their row of the cage: {}. Is that meant, as where a rim rolls over? If not, draw them on the other side of that thin part",
+                list(behind)
+            )
+        });
+        left_out.into_iter().chain(whole).collect()
     }
 
     /// Curves that lie off the target surface on active (`weight > 0`), target-matched cage faces beyond their local limit.

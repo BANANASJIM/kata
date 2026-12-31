@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use super::crossings::region;
 use super::lines::{Line, Spec, TOLERANCE};
-use super::report::{OVER, about, whereabouts};
+use super::report::{OVER, SHORT, about, list, whereabouts};
 use super::{Cage, Edge, Goal, Settings, apply, float};
 use crate::subd::{
     Topology,
@@ -146,16 +146,37 @@ impl Reader<'_> {
         Ok((curve, fitted.max_m))
     }
 
-    /// The curves, and what a pull by them leaves `off` the cage, whose points lie at `own`.
+    /// The parts of the cage with some of these points, by their regions, each with the most that a point there is `off`.
+    fn parts(&self, points: &[usize], off: &[f64]) -> String {
+        let mut most = BTreeMap::<&str, usize>::new();
+        for (f, face) in self.cage.faces.iter().enumerate() {
+            for &i in face.iter().filter(|i| points.contains(i)) {
+                let worst = most.entry(region(self.cage, f).unwrap_or("unmarked")).or_insert(i);
+                if off[i] > off[*worst] {
+                    *worst = i;
+                }
+            }
+        }
+        let mut most: Vec<_> = most.into_iter().collect();
+        most.sort_by(|a, b| off[b.1].total_cmp(&off[a.1]));
+        list(
+            most.into_iter()
+                .map(|(name, i)| format!("{name} by {}", about(off[i])))
+                .collect(),
+        )
+    }
+
+    /// The curves, and what a pull of `start` by them leaves `off` the cage, whose points lie at `own`.
     fn report(
         mut self,
+        start: &Mesh,
         settings: &Settings,
         chains: &BTreeMap<String, Chain>,
         own: &[DVec3],
         off: &[f64],
     ) -> Result<Value, String> {
-        let start = self.start.unwrap_or(self.cage);
-        let lines = settings.curves.iter().map(|(name, spec)| Line::new(name, spec, start));
+        let first = self.start.unwrap_or(self.cage);
+        let lines = settings.curves.iter().map(|(name, spec)| Line::new(name, spec, first));
         let lines = lines.collect::<Result<Vec<_>, _>>()?;
         let astray = |line: &Line, i: usize| line.closest(own[i]).0.distance(own[i]);
         let seen: Vec<_> = (0..off.len()).filter(|&i| own[i].x >= self.side).collect();
@@ -175,21 +196,33 @@ impl Reader<'_> {
             let near = |i: usize| own[i].distance(own[at]);
             let wrong = wrong.min_by(|a, b| near(a.1).total_cmp(&near(b.1)).then(b.2.total_cmp(&a.2)));
             let place = |i: usize| whereabouts(own[i], self.cage.mean_edge());
-            let advice = wrong.map_or_else(
-                || "no line is left to add there: look at what subd_fit makes of these curves, and leave out the ones that hold it back".into(),
-                |(line, i, m)| {
-                    format!(
-                        "{} from settings lies {} off this cage {}: correct it, or leave it out to read it off this cage",
-                        line.name,
-                        about(m),
-                        place(i)
-                    )
-                },
-            );
+            let advice = if let Some((line, i, m)) = wrong {
+                format!(
+                    "{} from settings lies {} off this cage {}: correct it, or leave it out to read it off this cage",
+                    line.name,
+                    about(m),
+                    place(i)
+                )
+            } else {
+                let (_, pull) = super::fit(start, None, settings)?;
+                let words = pull["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str);
+                let why = words
+                    .clone()
+                    .find(|word| word.contains(SHORT))
+                    .or_else(|| words.clone().next());
+                why.map_or_else(
+                    || "no line is left to add there; leave this part of the cage as the curves give it".into(),
+                    |why| format!("no line is left to add there. That pull says: {why}"),
+                )
+            };
             self.warnings.push(format!(
-                "a pull of start by these curves does not give this cage again: {} points stay off it, the furthest {}, {}; {advice}",
+                "a pull of start by these curves does not give this cage again: {} points stay off it, {}, the furthest {}; {advice}",
                 missed.len(),
-                about(off[at]),
+                self.parts(&missed, off),
                 place(at),
             ));
         }
@@ -367,7 +400,7 @@ pub fn read(
         reader.ask(name, &chain);
         spare.push((Some(name.as_str()), chain));
     }
-    let Some(before) = before.as_ref() else {
+    let Some((before, start)) = before.as_ref().zip(start) else {
         for (name, chain) in &spare {
             reader.read(*name, chain)?;
         }
@@ -418,7 +451,7 @@ pub fn read(
         };
         let mut wanted: Vec<_> = spare.iter().map(lack).enumerate().filter(|k| k.1 > 0.).collect();
         if wanted.is_empty() {
-            return reader.report(&settings, &chains, &own, &off);
+            return reader.report(start, &settings, &chains, &own, &off);
         }
         wanted.sort_by(|a, b| b.1.total_cmp(&a.1));
         let most = FEWEST.max(settings.curves.len() / MORE);
