@@ -331,6 +331,30 @@ def _along_x(section: list[Any], columns: int, half: float = 20) -> kata.Geometr
     return sheet
 
 
+@pytest.mark.parametrize("mirror", [False, True])
+def test_a_narrow_groove_stays_open_in_the_cage_and_on_the_surface(*, mirror: bool) -> None:
+    """A single sheet turns back on itself. The target narrows the gap from 9 mm to 0.2 mm."""
+
+    def groove(half_gap: float, spacing: int) -> kata.Geometry:
+        wall = [(half_gap + max(z - 12, 0) / 2, z) for z in range(0, 31, spacing)]
+        profile = [(-y, z) for y, z in reversed(wall)] + [(0, -2)] + wall
+        return _along_x(profile, 3, half=15)
+
+    start, target = groove(4.5, 5), groove(0.1, 2)
+    settings = {"backend": "cpu", "mirror": mirror, "regions": {"unmarked": {"fair": 0.21}}}
+    laid, report = surface.subd_fit(start, target, settings=settings)
+    assert report["cage_crossings"] == []
+    assert report["crossings"] == []
+    assert report["folded_face_ids"] == []
+    y = laid.point["position"].reshape(15, 3, 3)[:, :, 1]
+    assert (y[8:] > y[6::-1]).all()
+    skin = surface.subd_evaluate(laid, level=2)[0]
+    for sign in (-1, 1):
+        hit = mesh.ray_hits(skin, [[0, 0, 0.006]], [[0, sign, 0]])
+        assert len(hit["point"]) == 1
+        assert 0.00005 < sign * hit["point"][0, 1] < 0.00015
+
+
 @pytest.mark.parametrize("whole", [False, True])
 def test_the_target_lets_go_where_its_pieces_pass_through_each_other(*, whole: bool) -> None:
     """In a small part, as the groove behind an ear of a game that is a piece of its own. Not of a whole flap."""

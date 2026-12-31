@@ -90,6 +90,11 @@ fn crossed(
         .collect())
 }
 
+/// Crossing pairs among the faces that the target pulls.
+pub(super) fn pairs(cage: &Cage, x: &[DVec3], walls: &[bool]) -> BTreeMap<[usize; 2], DVec3> {
+    crossed(&cage.faces, |f| f, x, |_, f| walls[f]).expect("control indices come from u32 mesh corners")
+}
+
 /// The parts that pass through each other at `now`: first those that did not `before`, then those with the most faces.
 /// `faces` are polygons mapped to cage faces by `parent`, `part` names a cage face, and face pairs for which `counts`
 /// says no are left out.

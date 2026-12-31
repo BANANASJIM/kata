@@ -727,7 +727,7 @@ impl Goal<'_> {
                 )
             };
             out.push(format!(
-                "the surface stopped short of the target where its faces would have turned over: {}; draw lines there that say where the points go, or free that region with weight 0",
+                "the surface stopped short of the target where its faces would have turned over or crossed: {}; draw lines there that say where the points go, or free that region with weight 0",
                 list(parts.iter().map(word).collect())
             ));
         }

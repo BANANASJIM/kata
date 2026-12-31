@@ -1,5 +1,5 @@
 //! Local step damping on the working grid and the surface that will be saved.
-use super::{Cage, Edge, Goal, Grid, Surface, apply, double, float, held::Tight, meets::Meet, report};
+use super::{Cage, Edge, Goal, Grid, Site, Surface, apply, double, float, held::Tight, meets::Meet, report};
 use glam::DVec3;
 use std::collections::BTreeSet;
 
@@ -121,8 +121,11 @@ const fn opposite(face: &[usize]) -> [usize; 4] {
 impl Goal<'_> {
     /// Cage faces beside a hard constraint, where a pull without room turns triangles over. Elsewhere narrow rows, as of
     /// lids and lips, fold on the way to their curves and open again, or roll through more than a right angle.
-    pub(super) fn beside_constraints(&self) -> Vec<bool> {
+    pub(super) fn beside_constraints(&self, sites: &[Site], steps: usize) -> Vec<bool> {
         let mut near = vec![false; self.free.len()];
+        for &(i, _) in sites.iter().flat_map(|site| &site.row) {
+            near[i] = true;
+        }
         for i in self.constraints().into_iter().flat_map(|(_, on)| on) {
             near[i] = true;
         }
@@ -130,7 +133,7 @@ impl Goal<'_> {
             near = (0..near.len()).map(|i| near[i] || near[twins.of(i)]).collect();
         }
         let edges = self.cage.edges();
-        for _ in 0..TIGHT {
+        for _ in 0..steps {
             let last = near.clone();
             for &(a, b) in &edges {
                 near[a] |= last[b];
@@ -141,6 +144,15 @@ impl Goal<'_> {
             .faces
             .iter()
             .map(|face| face.iter().any(|&i| near[i]))
+            .collect()
+    }
+
+    /// Keep the slowdown around a new crossing out of the rows that have to reach a guide.
+    pub(super) fn free_walls(&self, sites: &[Site]) -> Vec<bool> {
+        self.beside_constraints(sites, SLOWER)
+            .into_iter()
+            .zip(&self.owner)
+            .map(|(near, &patch)| !near && self.patches[patch].weight > 0.)
             .collect()
     }
 
@@ -209,7 +221,7 @@ fn contributors(surface: &Surface, face: &[usize]) -> impl Iterator<Item = usize
 pub(super) struct Step {
     pub(super) x: Vec<DVec3>,
     pub(super) at: Vec<DVec3>,
-    /// Part of the wanted move that each control made, and for the slowed ones the faces that would have turned over.
+    /// Part of the wanted move that each control made, and for the slowed ones the faces that would have turned over or crossed.
     pub(super) part: Vec<f64>,
     pub(super) because: Tight,
 }
@@ -318,7 +330,10 @@ impl<'a, 'c> Guard<'a, 'c> {
             StepLimit::Distance(most) => dx.iter().map(|d| (most / d.length()).min(1.)).collect(),
             StepLimit::Guides | StepLimit::Settle(_) => vec![1.; x.len()],
         };
-        let edges = std::cell::LazyCell::new(|| self.goal.cage.edges());
+        let cage = self.goal.cage;
+        let edges = std::cell::LazyCell::new(|| cage.edges());
+        let crossings = |controls: &[DVec3]| super::crossings::pairs(cage, controls, &self.goal.free_faces);
+        let prior = std::cell::LazyCell::new(|| crossings(x));
         let mut because = Tight::new();
         for round in 0.. {
             if round > 0 || matches!(limit, StepLimit::Distance(_)) {
@@ -333,6 +348,22 @@ impl<'a, 'c> Guard<'a, 'c> {
             let at = self.grid.surface.positions(&next);
             let mut tight = self.blocked(x, pos, &next, &at, limit);
             tight.retain(|&i, _| part[i] > 0.);
+            // Opposing faces can pass through each other without either turning over. Where separate target
+            // pieces intersect, let the pull finish so it can release the affected patch as a whole.
+            if tight.is_empty() && matches!(limit, StepLimit::Distance(_)) {
+                for (pair, point) in crossings(&next) {
+                    if self.goal.beside_seam(point) || prior.contains_key(&pair) {
+                        continue;
+                    }
+                    for face in pair {
+                        blame(
+                            &mut tight,
+                            face,
+                            cage.faces[face].iter().copied().filter(|&i| part[i] > 0.),
+                        );
+                    }
+                }
+            }
             if tight.is_empty() {
                 return Step {
                     x: next,

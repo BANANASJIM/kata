@@ -1578,6 +1578,10 @@ def subd_fit(  # noqa: PLR0913
     `chosen_face_ids` of the target that the others went to, and one example (`at_m`, `target_triangles`,
     `target_face_ids`). A warning comes only where some are still in between, or were half of a face.
 
+    When the target pulls two walls close together away from guides and hard constraints, a step that would
+    make their cage faces cross is shortened locally. Where separate pieces of the target intersect, the target
+    can instead let go of a small patch. Check `crossings` and `cage_crossings` for any remaining intersections.
+
     `settings["regions"]` maps a face region of the cage to a rule. "unmarked" stands for the faces without a region, of
     the cage and of the target:
 

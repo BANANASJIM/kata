@@ -386,6 +386,10 @@ struct Goal<'a> {
     slipped: Vec<against::Slip>,
     /// Lines that lie there with most of their length.
     behind: Vec<usize>,
+    /// Where separate pieces of a target run through one another.
+    seams: Vec<[DVec3; 2]>,
+    /// Faces pulled by a target out of reach of hard constraints.
+    free_faces: Vec<bool>,
     /// Faces that the target lets go of.
     parted: BTreeSet<usize>,
     /// Whether on some face at least half of the probes with a place on the target were torn.
@@ -516,6 +520,8 @@ impl<'a> Goal<'a> {
             torn: Vec::new(),
             slipped: Vec::new(),
             behind: Vec::new(),
+            seams: Vec::new(),
+            free_faces: Vec::new(),
             parted: BTreeSet::new(),
             adrift: false,
             constrained: Vec::new(),
@@ -528,7 +534,7 @@ impl<'a> Goal<'a> {
             goal.confine(reach)?;
         }
         goal.locks = boundary::Locks::resolve(&settings.boundary_locks, cage, goal.twins.as_ref(), &mut goal.free)?;
-        goal.constrained = goal.beside_constraints();
+        goal.constrained = goal.beside_constraints(&[], guard::TIGHT);
         if let Some(target) = target {
             goal.cover(target)?;
         } else if !settings.guided() {
@@ -1959,10 +1965,11 @@ impl Goal<'_> {
             }
             course.history.push(told);
         }
-        if target.is_some() {
+        if let Some(target) = target {
             self.facing(&grid, &x)?;
+            self.free_faces = self.free_walls(&sites);
+            self.seams = parted::seams(target);
         }
-        let seams = target.map_or_default(parted::seams);
         let (before, count) = (x.clone(), course.history.len());
         let mut last = None::<(usize, Vec<DVec3>, Course, BTreeSet<usize>)>;
         for round in 1..=PARTINGS {
@@ -1981,7 +1988,7 @@ impl Goal<'_> {
                 course.history.push(told);
                 course.stopped = stopped;
             }
-            if seams.is_empty() {
+            if self.seams.is_empty() {
                 break;
             }
             let through = self.came_through(level, &sites, &x)?;
@@ -1991,7 +1998,7 @@ impl Goal<'_> {
                 break;
             }
             let faces = self.parted.clone();
-            if round == PARTINGS || !self.let_go(&seams, &through) {
+            if round == PARTINGS || !self.let_go(&through) {
                 break;
             }
             let mut told = std::mem::take(&mut course);
