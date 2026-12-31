@@ -574,9 +574,10 @@ class Character:
         moved = {step for step, _ in was.reachable.keys() ^ now.reachable.keys()}
         told = {*moved, *was.pending, *now.pending}
         sources = {**before.sources, **self.sources}
+        after = self.values
         return receipts.compare(
-            before.values,
-            self.values,
+            was.prior_values(now),
+            after,
             recomputed=tuple(ran),
             pending=tuple(now.pending),
             reports={step: value.public_report(thaw(report)) for step, report in ran.items() if report is not None},

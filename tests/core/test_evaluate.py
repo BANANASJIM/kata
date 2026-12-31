@@ -53,6 +53,38 @@ def test_revising_a_step_runs_only_what_reads_it(character: kata.Character) -> N
     assert toy.CALLS == ["shift"]
 
 
+def test_revision_only_reads_old_outputs_for_the_requested_differences(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    part = lib.add("part", toy.points(1), kind="geometry", **toy.ABOUT)
+    c = kata.Character(lib).apply(load, "A", id="source", value=part)
+    c = c.apply(toy.shift, "A", id="draw", delta=1)
+    c = c.apply(toy.scale, "B", id="fit", geometry="A", factor=2)
+    old = kata.Character(lib, c.recipe, cache=False)
+    assert toy.xs(old.at("draw")["A"]) == [2]
+
+    toy.CALLS.clear()
+    new = old.revise("draw", delta=2)
+    assert toy.xs(new["B"]) == [6]
+    assert new.receipt.recomputed == ("draw", "fit")
+    assert new.receipt.changed["A"] == {"point/position": {"rows": 1, "largest": 1.0}}
+    assert toy.CALLS == ["shift", "scale"]
+
+    assert new.receipt.changed["B"] == {"point/position": {"rows": 1, "largest": 2.0}}
+    assert list(new.receipt.changed) == ["A", "B"]
+    assert new.receipt.changed == kata.compare(c, new).changed
+    assert toy.CALLS == ["shift", "scale", "scale"]
+
+
+def test_removing_a_cold_output_does_not_build_it(character: kata.Character) -> None:
+    c = character.apply(toy.scale, "copy", id="copy", geometry="M", factor=2)
+    old = kata.Character(c.library, c.recipe, cache=False)
+    toy.CALLS.clear()
+    removed = old.remove("copy").receipt
+    assert removed.removed == ("copy",)
+    assert removed.changed == {}
+    assert "scale" not in toy.CALLS
+
+
 def test_rebuilding_from_the_recipe_alone_gives_the_same_character(character: kata.Character) -> None:
     edited = character.apply(toy.scale, "B", id="longer", factor=2).revise("thin", delta=-0.3)
     rebuilt = kata.Character(edited.library, edited.recipe)
