@@ -114,7 +114,7 @@ def test_recipe_does_not_turn_time_deltas_into_numeric_limits(tmp_path: Path) ->
     grid = lib.add("grid", _grid(), kind="geometry", **toy.ABOUT)
     c = kata.Character(lib).apply(source.load, "grid", value=grid)
     options = {"vertices": [5], "fair": 0.2, "hinge": 0.1, "max_move_m": np.timedelta64(1, "ns")}
-    with pytest.raises(TypeError, match="timedelta"):
+    with pytest.raises(kata.Refused, match=r"settings\.max_move_m.*timedelta"):
         c.apply(surface.subd_fair, "grid", settings=options)
 
 

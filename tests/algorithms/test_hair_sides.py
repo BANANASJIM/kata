@@ -168,7 +168,7 @@ def test_a_line_of_the_other_side_may_differ_in_a_point() -> None:
     wrong = {**LINES, "ear.R": {"controls": {"5": [-0.2, 0, 0]}}}
     with pytest.raises(ValueError, match=r"line ear\.R has no point '5'; its points are 0, 1, 2"):
         surface.surface_loft(wrong, list(LINES), columns=8, rows=4, mirror=True)
-    with pytest.raises(ValueError, match="controls"):
+    with pytest.raises(TypeError, match=r"ear\.R.*controls.*mapping.*None"):
         surface.surface_loft({**LINES, "ear.R": {"controls": None}}, list(LINES), columns=8, rows=4, mirror=True)
     half, report = surface.surface_loft({**LINES, "ear.R": None}, list(LINES), columns=8, rows=4, mirror=True)
     assert report["sides"]["left_out"] == ["ear.R"]
@@ -184,13 +184,21 @@ def test_a_line_of_the_other_side_may_differ_in_a_point() -> None:
         ({"bL": LOCKS["b.L"]}, "cannot tell the side of 'bL'; write it like"),
         ({"b.L": {"across": ["ear.L", "side.L", "back"]}}, "strip b.L: `across` takes two places"),
         ({"b.L": {"across": "ear.L"}}, "strip b.L: `across` takes two places"),
-        ({"b.L": {"across": ["ear.L", "side.L"], "cut": [1, 0.8]}}, r"b.L: `cut` takes 2 to 6 corners.*not \[1, 0.8\]"),
+        (
+            {"b.L": {"across": ["ear.L", "side.L"], "cut": [[1, 0.8]]}},
+            r"b\.L: `cut` takes 2 to 6 corners.*not \[\[1, 0.8\]\]",
+        ),
         ({"b.L": {"across": ["side.L", "ear.L"]}}, "strip b.R: .*'b.R' is the mirror image of 'b.L'|strip b.L: "),
     ],
 )
 def test_what_cannot_be_mirrored_is_named_by_what_was_written(locks: dict[str, Any], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         strips(cape(), locks)
+
+
+def test_a_flat_cut_names_the_strip_and_the_first_invalid_corner() -> None:
+    with pytest.raises(TypeError, match=r"b\.L.*cut\[0\].*sequence of 2 components.*got 1"):
+        strips(cape(), {"b.L": {"across": ["ear.L", "side.L"], "cut": [1, 0.8]}})
 
 
 def test_places_in_the_wrong_order_are_told_in_the_right_one() -> None:
