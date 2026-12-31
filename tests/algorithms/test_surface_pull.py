@@ -1550,6 +1550,24 @@ def test_mirrored_separation_stops_before_swapping_layers(clearance: float) -> N
     assert report["separation"]["max_move_m"] > 0
 
 
+def test_mirror_moves_the_edges_of_an_open_front_that_touch_in_the_middle() -> None:
+    def coat(radius: float) -> kata.Geometry:
+        turn = np.linspace(0, 2 * np.pi, 17)
+        x = radius * np.sin(turn)
+        x[[0, 8, 16]] = 0
+        x[9:16] = -x[7:0:-1]
+        ring = np.column_stack([x, radius * np.cos(turn)])
+        opened: kata.Geometry = surface.subd_cage([[[*at, z] for at in ring] for z in np.linspace(0, 0.2, 5)])
+        return opened
+
+    cage, target = coat(0.1), coat(0.11)
+    fit, report = surface.subd_fit(cage, target, settings={"mirror": True, "backend": "cpu"})
+    front = cage.point["position"].reshape(5, 17, 3)[:, [0, 16]]
+    moved = fit.point["position"].reshape(5, 17, 3)[:, [0, 16]] - front
+    assert moved[..., 1].min() > 0.008
+    assert not _warned(report, "turned over")
+
+
 def test_mirror_keeps_both_sides_in_step_at_a_tight_spot() -> None:
     xs = np.concatenate(
         [

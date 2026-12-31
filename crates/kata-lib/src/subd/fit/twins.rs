@@ -126,8 +126,9 @@ impl Twins {
         }
     }
 
+    /// Whether a control leaves its side. One that starts in the plane, as on an open front, belongs to neither.
     pub(super) fn swaps(&self, i: usize, before: DVec3, after: DVec3) -> bool {
-        self.of(i) != i && before.x * after.x <= 0.
+        self.of(i) != i && before.x != 0. && before.x * after.x <= 0.
     }
 
     /// Remove what is left between the two sides, but for what is held.
