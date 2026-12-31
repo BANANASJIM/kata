@@ -412,6 +412,14 @@ def test_all_named_lines_keep_seam_rows_and_report_non_lines() -> None:
         topo.trace_loop(g, mode="ring")
 
 
+def test_a_named_line_that_begins_with_the_region_prefix_keeps_its_own_points() -> None:
+    g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2, 3]], 4)
+    g = g.replace(edge={"point": [[0, 1], [2, 3]], "region/A": [1, 0], "region/region/A": [0, 1]})
+    batch = topo.trace_loop(g)
+    assert batch["warnings"] == []
+    assert {name: sorted(line["rows"]) for name, line in batch["lines"].items()} == {"A": [0, 1], "region/A": [2, 3]}
+
+
 def test_a_line_lists_its_own_points_and_one_of_its_edges_the_whole_loop() -> None:
     line = [*_row(3)[:3], _row(4)[2]]
     bent, _ = mesh.tag_region(_tube(), "bent", line=line)

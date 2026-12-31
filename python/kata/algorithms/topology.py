@@ -436,7 +436,8 @@ def trace_loop(cage: Geometry, edge: Chain | None = None, mode: Literal["loop", 
         lines, warnings = {}, []
         for name in selection.region_names(cage.edge):
             try:
-                rows, closed = selection.region_edge_chain(cage, name, label="edge")
+                # The whole column name, because a name may itself begin with the prefix.
+                rows, closed = selection.region_edge_chain(cage, selection.REGION_PREFIX + name, label="edge")
             except ValueError as exc:
                 warnings.append(str(exc))
                 continue
