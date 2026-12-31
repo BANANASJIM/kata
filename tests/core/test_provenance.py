@@ -282,8 +282,7 @@ def test_moving_lines_zero_fingerprint_invalidation_and_warning_stability(
         assert run1._evaluation.fingerprint(step_id) == run2._evaluation.fingerprint(step_id)  # noqa: SLF001
 
     # Canonical warning strings contain no line numbers, so shifting lines creates zero warning diffs.
-    assert run1.warnings == ("check: seam gap",)
-    assert run2.warnings == ("check: seam gap",)
+    assert run1.earlier_warnings == run2.earlier_warnings == {"check: seam gap": {"M": ["move"]}}
     diff = kata.compare(run1, run2)
     assert diff.warnings == ()
     assert diff.warnings_added == ()

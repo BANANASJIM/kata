@@ -100,7 +100,7 @@ def test_ram_admission_replacement_and_lru_order() -> None:
 def _state(c: kata.Character) -> tuple[Any, ...]:
     return (
         {slot: value.digest(item) for slot, item in c.values.items()},
-        c.warnings,
+        (c.warnings, c.earlier_warnings),
         c.pending,
         {step.id: c._evaluation.fingerprint(step.id) for step in c.recipe.entries},  # noqa: SLF001
         {key: value.digests(entry.outputs, entry.report) for key, entry in c.store.kept.items()},
@@ -127,7 +127,7 @@ def test_eviction_preserves_values_warnings_pending_and_fingerprints(
     expected = _state(c)
     assert toy.xs(c["out"]) == [6, 10]
     assert toy.xs(c["held"]) == [9, 15]
-    assert c.warnings == ("warn: inspect",)
+    assert (c.warnings, c.earlier_warnings) == ((), {"warn: inspect": {"out": ["edit"]}})
     assert c.store.kept
     assert c.store.arrays
     cold = Store(arrays=c.store.arrays, kept=c.store.kept, cache=LruCache(max_bytes=None))

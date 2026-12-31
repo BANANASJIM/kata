@@ -392,7 +392,7 @@ def test_two_values_under_one_fingerprint_are_kept_apart(tmp_path: Path, monkeyp
     opened = [kata.open(tmp_path / name, c.library, store=tmp_path / "store") for name in "ab"]
     for seen in (held, [_again(made, cached=False) for made in held], [_again(made) for made in held], opened):
         assert [_xs(made) for made in seen] == [[11, 12], [15, 16]]
-        assert [made.warnings for made in seen] == [("made: by 1.0",), ("made: by 5.0",)]
+        assert [list(made.earlier_warnings) for made in seen] == [["made: by 1.0"], ["made: by 5.0"]]
 
 
 def test_an_asset_with_other_content_is_as_good_as_missing(tmp_path: Path) -> None:

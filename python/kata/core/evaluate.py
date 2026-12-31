@@ -1224,6 +1224,30 @@ class Evaluation(_MarkGraph):
             found[id] = (*(found.get(id) or ()), f"{id}: {why}")
         return found
 
+    def written_over(self) -> dict[tuple[str, str], dict[str, list[str]]]:
+        """The results, as in `reachable`, that are the final value of none of the slots their step writes.
+
+        Each with the steps that wrote each slot after it. A step with a live read can write over its own earlier
+        result.
+        """
+        finals = [read for slot in self.writers if (read := self._final(slot))]
+        final = {
+            (self.steps[read.step].id, self._marks["step", read.step, read.horizon].fingerprint) for read in finals
+        }
+        found = {}
+        for result, (index, _) in self.reachable.items():
+            if result not in final:
+                found[result] = {
+                    slot: [
+                        id
+                        for writer in self.writers[slot]
+                        if writer > index and (id := self.steps[writer].id) not in self.pending
+                    ]
+                    or [result[0]]
+                    for slot in self.steps[index].writes.values()
+                }
+        return found
+
     def mark(self, id: str) -> Mark:
         """The mark of a step with live reads seeing the whole recipe."""
         index = self.index[id]

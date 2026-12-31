@@ -157,7 +157,7 @@ def test_disk_cache_cold_vs_warm_0033_equivalence_and_corrupt_degradation(tmp_pa
         cold = _build(cache=False)
 
     assert warm.pending == cold.pending == []
-    assert warm.warnings == cold.warnings == ("s1: check seam",)
+    assert warm.earlier_warnings == cold.earlier_warnings == {"s1: check seam": {"M": ["s2"]}}
     assert value.digest(warm["M"]) == value.digest(cold["M"]) == value.digest(first["M"])
 
     # Corrupt ref & bit-flipped blob degrade cleanly to cache misses and recompute the exact same result.

@@ -116,9 +116,11 @@ def render_skill() -> str:
             "`Character` with content-fingerprinted caching."
         ),
         (
-            "- **Read the warnings**: `Character.warnings` lists what every step of the recipe noticed, also after "
-            "later edits, cache hits and `kata.open`. A change tells its new ones once as `kata.StepWarning`, and "
-            "`kata.compare(a, b)` gives `warnings_added` and `warnings_removed`. Read them before handing work over; "
+            "- **Read the warnings**: `Character.warnings` lists what the steps noticed about the values as they are "
+            "now, also after cache hits and `kata.open`. When later steps write over a result, what was said of it "
+            "moves to `Character.earlier_warnings`, with the names of those steps: look at the finished slot to see "
+            "whether it still holds. A change tells its new ones once as `kata.StepWarning`, and `kata.compare(a, b)` "
+            "gives `warnings_added` and `warnings_removed`. Read them before handing work over; "
             "whether one matters is yours to judge from the picture."
         ),
         (
