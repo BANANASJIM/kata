@@ -479,7 +479,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `surface_settle` | step | Project a surface sheet against frozen collider geometries with stretch, bend and tether constraints. | — |
 | `surface_shell` | step | Thicken a polygon cage inward by `thickness_m` into a manifold shell with front, lining and rim regions. | — |
 | `surface_sweep` | step | Transport a named profile along a rail. Law rows give station, two scales and twist in degrees. | `space: Literal['cage', 'limit']` |
-| `surface_trace_guides` | step | Trace directed surface-hugging guide curves with lift profile, obstacle clearance and arc preservation. | — |
+| `surface_trace_guides` | step | Trace directed surface-hugging guide curves with lift profile and obstacle clearance. | — |
 | `tufted_fiedler` | query | Compute the normalized `[0, 1]` Fiedler scalar field via the tufted intrinsic Delaunay Laplacian. | — |
 | `vector_heat_field` | query | Interpolate sparse `(point_xyz, direction_xyz)` tangent constraints across a manifold surface. | `level: Literal['vertex', 'corner']` |
 
