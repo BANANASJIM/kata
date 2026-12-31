@@ -561,7 +561,7 @@ def test_strict_validation_rejects_bool_nan_inf_and_invalid_values() -> None:
     with pytest.raises(ValueError, match="finite"):
         curve.curve_helix(spine, ribbon_bank_deg=float("inf"))
 
-    with pytest.raises(ValueError, match="unknown knot pattern"):
+    with pytest.raises(ValueError, match=r"pattern.*curve_knot.*one of.*pretzel"):
         curve.curve_knot(pattern="pretzel")
     with pytest.raises(ValueError, match="lobes"):
         curve.curve_knot(lobes=0)

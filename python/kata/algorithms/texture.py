@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -10,6 +10,22 @@ from numpy.typing import NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_by_output, points_from, query, register
+from kata.core.arguments import (
+    UNIT,
+    Constraint,
+    Finite,
+    Int32,
+    NonNegative,
+    NonNegativeInt,
+    Positive,
+    PositiveInt,
+    Range,
+    UInt64,
+    UnitInterval,
+    integer,
+    real,
+    reals,
+)
 from kata.core.value import Geometry, Image
 from kata.geometry import transfer
 from kata.kernels import native
@@ -17,8 +33,9 @@ from kata.kernels import uv as uv_kernels
 from kata.kernels.color import linear_to_srgb, srgb_to_linear
 from kata.kernels.uv import inspect as uv_inspect_kernel
 
-_COLORSPACES = frozenset({"srgb", "linear"})
-_BLEND_MODES = frozenset({"over", "multiply", "screen", "add", "overlay"})
+_Colorspace = Literal["srgb", "linear"]
+_IMAGE_COLORSPACE = Constraint.literal(_Colorspace)
+_BlendMode = Literal["over", "multiply", "screen", "add", "overlay"]
 _BLEED_DTYPES = frozenset({np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.float32)})
 _MAX_U8 = 255.0
 _MAX_U16 = 65535.0
@@ -31,27 +48,11 @@ _UV_COMPONENTS = 2
 _VALID_COLOR_COUNTS = frozenset({1, _RGB_CHANNELS, _RGBA_CHANNELS})
 
 
-def _check_positive_size(width: int, height: int) -> None:
-    if isinstance(width, bool) or isinstance(height, bool) or width <= 0 or height <= 0:
-        message = f"width and height must be positive integers, got ({width!r}, {height!r})"
-        raise ValueError(message)
-
-
-def _check_colorspace(colorspace: str) -> None:
-    if colorspace not in _COLORSPACES:
-        message = f"unknown colorspace {colorspace!r}; choose 'srgb' or 'linear'"
-        raise ValueError(message)
-
-
 def _check_pair(values: Sequence[float], name: str) -> tuple[float, float]:
     if len(values) != _UV_COMPONENTS:
         message = f"{name} must have length 2, got {len(values)}"
         raise ValueError(message)
-    first, second = float(values[0]), float(values[1])
-    if not (math.isfinite(first) and math.isfinite(second)):
-        message = f"{name} values must be finite"
-        raise ValueError(message)
-    return first, second
+    return values[0], values[1]
 
 
 def _rgba_u8(color: Sequence[float], name: str, *, from_linear: bool = False) -> tuple[int, int, int, int]:
@@ -93,7 +94,7 @@ def _from_unit_float(values: NDArray[np.float32], dtype: np.dtype[Any]) -> NDArr
 
 
 def _to_linear_rgba(image: Image, name: str) -> NDArray[np.float32]:
-    _check_colorspace(image.colorspace)
+    _IMAGE_COLORSPACE.check("image colorspace", image.colorspace)
     arr = _as_unit_float(image.pixels, name)
     if arr.ndim == _NDIM_2D:
         height, width = arr.shape
@@ -125,7 +126,7 @@ def _extract_scalar_channel(
     target_colorspace: str,
     is_alpha: bool,
 ) -> NDArray[np.float32]:
-    _check_colorspace(image.colorspace)
+    _IMAGE_COLORSPACE.check("image colorspace", image.colorspace)
     arr = _as_unit_float(image.pixels, name)
     if arr.ndim == _NDIM_2D:
         channel = arr
@@ -139,7 +140,7 @@ def _extract_scalar_channel(
     return channel.astype(np.float32)
 
 
-def _blend_rgb(dst: NDArray[np.float32], src: NDArray[np.float32], mode: str) -> NDArray[np.float32]:
+def _blend_rgb(dst: NDArray[np.float32], src: NDArray[np.float32], mode: _BlendMode) -> NDArray[np.float32]:
     if mode == "over":
         return src
     if mode == "multiply":
@@ -148,12 +149,9 @@ def _blend_rgb(dst: NDArray[np.float32], src: NDArray[np.float32], mode: str) ->
         return (dst + src - dst * src).astype(np.float32)
     if mode == "add":
         return (dst + src).astype(np.float32)
-    if mode == "overlay":
-        low = np.float32(2.0) * dst * src
-        high = np.float32(1.0) - np.float32(2.0) * (np.float32(1.0) - dst) * (np.float32(1.0) - src)
-        return np.where(dst <= np.float32(_OVERLAY_MID), low, high).astype(np.float32)
-    message = f"unknown composite mode {mode!r}; allowed: {sorted(_BLEND_MODES)}"
-    raise ValueError(message)
+    low = np.float32(2.0) * dst * src
+    high = np.float32(1.0) - np.float32(2.0) * (np.float32(1.0) - dst) * (np.float32(1.0) - src)
+    return np.where(dst <= np.float32(_OVERLAY_MID), low, high).astype(np.float32)
 
 
 def _composite_weight(
@@ -193,11 +191,7 @@ def _parse_pack_defaults(default: Sequence[float]) -> list[float]:
     if len(default) not in (_RGB_CHANNELS, _RGBA_CHANNELS):
         message = f"default must have 3 or 4 components, got {len(default)}"
         raise ValueError(message)
-    defaults = [float(value) for value in default]
-    if not all(math.isfinite(value) for value in defaults):
-        message = "default channel values must be finite"
-        raise ValueError(message)
-    return defaults
+    return list(default)
 
 
 def _collect_pack_planes(
@@ -298,10 +292,10 @@ def _polygon_corner_edges(sizes: NDArray[Any], face_mask: NDArray[np.bool_] | No
 @register(id="image_solid")
 def image_solid(
     *,
-    width: int,
-    height: int,
+    width: PositiveInt,
+    height: PositiveInt,
     color: Sequence[float],
-    colorspace: str = "srgb",
+    colorspace: _Colorspace = "srgb",
 ) -> Image:
     """Create a constant-color Image (`uint8` for `srgb`, `float32` for `linear`).
 
@@ -313,8 +307,6 @@ def image_solid(
 
 
 def _solid_pixels(width: int, height: int, color: Sequence[float], colorspace: str) -> NDArray[Any]:
-    _check_positive_size(width, height)
-    _check_colorspace(colorspace)
     if len(color) not in _VALID_COLOR_COUNTS:
         message = f"color must have 1, 3 or 4 components, got {len(color)}"
         raise ValueError(message)
@@ -334,9 +326,9 @@ def _solid_pixels(width: int, height: int, color: Sequence[float], colorspace: s
 def image_from_svg(
     *,
     svg: str,
-    width: int,
-    height: int,
-    colorspace: str = "srgb",
+    width: PositiveInt,
+    height: PositiveInt,
+    colorspace: _Colorspace = "srgb",
     background: Sequence[float] | None = None,
 ) -> Image:
     """Rasterize an SVG document deterministically into a straight-alpha RGBA Image.
@@ -352,8 +344,6 @@ def image_from_svg(
     >>> img.pixels.shape, img.pixels[0, 0].tolist(), img.colorspace
     ((4, 4, 4), [255, 0, 0, 255], 'srgb')
     """
-    _check_positive_size(width, height)
-    _check_colorspace(colorspace)
     bg_u8: tuple[int, int, int, int] | None = None
     if background is not None:
         bg_u8 = _rgba_u8(background, "background", from_linear=colorspace == "linear")
@@ -369,16 +359,16 @@ def image_from_svg(
 @register(id="image_noise")
 def image_noise(  # noqa: PLR0913
     *,
-    width: int,
-    height: int,
-    kind: str = "simplex",
-    seed: int = 0,
-    frequency: float = 4.0,
-    octaves: int = 1,
-    lacunarity: float = 2.0,
-    gain: float = 0.5,
-    scale: Sequence[float] = (1.0, 1.0),
-    offset: Sequence[float] = (0.0, 0.0),
+    width: PositiveInt,
+    height: PositiveInt,
+    kind: Literal["perlin", "simplex", "cellular", "value"] = "simplex",
+    seed: Int32 = 0,
+    frequency: Positive = 4.0,
+    octaves: PositiveInt = 1,
+    lacunarity: Positive = 2.0,
+    gain: NonNegative = 0.5,
+    scale: Sequence[Finite] = (1.0, 1.0),
+    offset: Sequence[Finite] = (0.0, 0.0),
 ) -> Image:
     """Generate a deterministic linear float32 `(height, width)` procedural noise Image in `[0.0, 1.0]`.
 
@@ -386,7 +376,6 @@ def image_noise(  # noqa: PLR0913
     >>> img.pixels.shape, img.pixels.dtype.name, img.colorspace
     ((4, 8), 'float32', 'linear')
     """
-    _check_positive_size(width, height)
     scale_pair = _check_pair(scale, "scale")
     offset_pair = _check_pair(offset, "offset")
     pixels = native.noise_2d(
@@ -409,8 +398,8 @@ def image_composite(
     base: Image,
     overlay: Image,
     *,
-    mode: str = "over",
-    opacity: float = 1.0,
+    mode: _BlendMode = "over",
+    opacity: UnitInterval = 1.0,
     mask: Image | None = None,
 ) -> Image:
     """Composite `overlay` onto `base` in linear light and return the result in `base.colorspace`.
@@ -429,13 +418,9 @@ def image_composite(
     return Image(_composite_pixels(base, overlay, mode, opacity, mask), base.colorspace)
 
 
-def _composite_pixels(base: Image, overlay: Image, mode: str, opacity: float, mask: Image | None) -> NDArray[Any]:
-    if mode not in _BLEND_MODES:
-        message = f"unknown composite mode {mode!r}; allowed: {sorted(_BLEND_MODES)}"
-        raise ValueError(message)
-    if not math.isfinite(opacity) or not 0.0 <= opacity <= 1.0:
-        message = f"opacity must be in [0.0, 1.0], got {opacity!r}"
-        raise ValueError(message)
+def _composite_pixels(
+    base: Image, overlay: Image, mode: _BlendMode, opacity: float, mask: Image | None
+) -> NDArray[Any]:
     base_rgba = _to_linear_rgba(base, "base")
     over_rgba = _to_linear_rgba(overlay, "overlay")
     if base_rgba.shape[:2] != over_rgba.shape[:2]:
@@ -639,8 +624,8 @@ def paint(  # noqa: PLR0913
     state: str | Mapping[str, float] | None = None,
     mirror: bool = False,
     region: str | None = None,
-    width: int | None = None,
-    height: int | None = None,
+    width: PositiveInt | None = None,
+    height: PositiveInt | None = None,
     uv: str = "uv",
 ) -> tuple[Image, dict[str, Any]]:
     """Paint makeup on a face as it looks from the front: eyeshadow, blush, lip colour, freckles, a tattoo.
@@ -672,7 +657,9 @@ def paint(  # noqa: PLR0913
     """
     size = base.pixels.shape[1::-1] if isinstance(base, Image) else (_PAINTED, _PAINTED)
     width, height = (own if given is None else given for own, given in zip(size, (width, height), strict=True))
-    _check_positive_size(width, height)
+    if 0 in size:
+        message = "base must have nonempty pixel dimensions"
+        raise ValueError(message)
     if isinstance(base, Image) and (width, height) != size:
         message = f"base is {size[0]} by {size[1]} pixels; leave width and height out to paint on it"
         raise ValueError(message)
@@ -726,8 +713,8 @@ def image_pack(  # noqa: PLR0913
     b: Image | None = None,
     a: Image | None = None,
     *,
-    colorspace: str = "linear",
-    default: Sequence[float] = (0.0, 0.0, 0.0, 1.0),
+    colorspace: _Colorspace = "linear",
+    default: Sequence[Finite] = (0.0, 0.0, 0.0, 1.0),
 ) -> Image:
     """Pack single-channel images into an RGB or RGBA Image (`float32` for `linear`, `uint8` for `srgb`).
 
@@ -738,7 +725,6 @@ def image_pack(  # noqa: PLR0913
     >>> packed.pixels.shape, packed.pixels[0, 0].tolist(), packed.colorspace
     ((2, 4, 3), [1.0, 0.5, 0.0], 'linear')
     """
-    _check_colorspace(colorspace)
     defaults = _parse_pack_defaults(default)
     extracted, shape = _collect_pack_planes((("r", r), ("g", g), ("b", b), ("a", a)), colorspace)
     channel_count = _RGB_CHANNELS if a is None and len(defaults) == _RGB_CHANNELS else _RGBA_CHANNELS
@@ -758,8 +744,8 @@ def image_pack(  # noqa: PLR0913
 def uv_mask(
     geometry: Geometry,
     *,
-    width: int,
-    height: int,
+    width: PositiveInt,
+    height: PositiveInt,
     uv: str = "uv",
     region: str | None = None,
 ) -> Image:
@@ -773,7 +759,6 @@ def uv_mask(
     >>> m.pixels.shape, int(m.pixels.min()), int(m.pixels.max()), m.colorspace
     ((4, 4), 255, 255, 'linear')
     """
-    _check_positive_size(width, height)
     uvs = _uv_array(geometry, uv)
     face_mask = _region_face_mask(geometry, region)
     tris = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], face_mask)
@@ -786,7 +771,7 @@ def uv_bleed(
     image: Image,
     geometry: Geometry,
     *,
-    pixels: int = 8,
+    pixels: NonNegativeInt = 8,
     stitch_seams: bool = True,
     uv_set: str = "uv",
 ) -> tuple[Image, dict[str, Any]]:
@@ -808,10 +793,7 @@ def uv_bleed(
     >>> out.pixels[0, 0].tolist(), out.pixels.dtype.name, report["dilated_pixels"] > 0
     ([255, 10, 20], 'uint8', True)
     """
-    _check_colorspace(image.colorspace)
-    if not _is_strict_int(pixels) or pixels < 0:
-        message = f"pixels must be a nonnegative integer, got {pixels!r}"
-        raise ValueError(message)
+    _IMAGE_COLORSPACE.check("image colorspace", image.colorspace)
     _check_uv_set_name(uv_set)
     arr = image.pixels
     if arr.ndim not in (_NDIM_2D, _NDIM_3D):
@@ -824,8 +806,9 @@ def uv_bleed(
         message = "image contains non-finite values"
         raise ValueError(message)
 
-    height, width = int(arr.shape[0]), int(arr.shape[1])
-    _check_positive_size(width, height)
+    if 0 in arr.shape[:2]:
+        message = "image must have nonempty pixel dimensions"
+        raise ValueError(message)
     uvs = _uv_array(geometry, uv_set)
     tris = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], None)
     bled, report = uv_kernels.uv_bleed_seams(
@@ -834,8 +817,8 @@ def uv_bleed(
         geometry.face["size"],
         geometry.corner["point"],
         uvs,
-        radius=int(pixels),
-        stitch_seams=bool(stitch_seams),
+        radius=pixels,
+        stitch_seams=stitch_seams,
     )
     report["uv_set"] = uv_set
     return Image(_restore_bleed_dtype(bled, arr.dtype), image.colorspace), report
@@ -845,8 +828,8 @@ def uv_bleed(
 def uv_template(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    width: int,
-    height: int,
+    width: PositiveInt,
+    height: PositiveInt,
     uv: str = "uv",
     region: str | None = None,
     line_color: Sequence[float] = (0.1, 0.1, 0.1, 1.0),
@@ -863,7 +846,6 @@ def uv_template(  # noqa: PLR0913
     >>> tpl.pixels.shape, tpl.pixels.dtype.name, tpl.colorspace
     ((8, 8, 4), 'uint8', 'srgb')
     """
-    _check_positive_size(width, height)
     uvs = _uv_array(geometry, uv)
     face_mask = _region_face_mask(geometry, region)
     sizes = geometry.face["size"]
@@ -884,9 +866,6 @@ def uv_template(  # noqa: PLR0913
         fill_color=fill_u8 if fill_mask is not None else None,
     )
     return Image(rgba, "srgb")
-
-
-_UV_MATCH_MODES = frozenset({"auto", "id", "topology"})
 
 
 def _uv_columns(geometry: Geometry) -> list[str]:
@@ -1077,7 +1056,7 @@ def apply_uv(
     geometry: Geometry,
     uv_source: Geometry,
     *,
-    match: str = "auto",
+    match: Literal["auto", "id", "topology"] = "auto",
     copy_seams: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Transfer corner UV sets (and optional edge seams) from `uv_source` onto `geometry` non-destructively.
@@ -1097,9 +1076,6 @@ def apply_uv(
     >>> report["matched_by"], report["uv_sets"], out.point["id"].tolist()
     ('topology', ['uv'], [10, 11, 12, 13])
     """
-    if match not in _UV_MATCH_MODES:
-        message = f"unknown match mode {match!r}; expected 'auto', 'id', or 'topology'"
-        raise ValueError(message)
     uv_cols = _validate_uv_source_columns(uv_source)
     matched_by, corner_map, src_pt_to_dst_pt = _resolve_uv_match(geometry, uv_source, match)
 
@@ -1116,15 +1092,11 @@ def apply_uv(
     return out, {"matched_by": matched_by, "uv_sets": uv_cols, "copied_seams": copied_seams}
 
 
-_UNWRAP_METHODS = frozenset({"slim", "bff", "lscm", "cylindrical"})
-_PACK_ROTATIONS = frozenset({"none", "cardinal", "free"})
-_PACK_ALIGNS = frozenset({"upright_y", "min_bbox", "keep"})
-_RECTIFY_AXES = frozenset({"longest", "3d_y", "edge_loop"})
-_RECTIFY_SPACINGS = frozenset({"arc_length", "uniform"})
-_PROJECT_MODES = frozenset({"frontal_ortho", "cylindrical", "surface_root"})
-_MAX_UNWRAP_MARGIN = 0.25
-_MIN_PACK_GRID = 64
-_MAX_PACK_GRID = 2048
+_Rotation = Literal["none", "cardinal", "free"]
+_Alignment = Literal["upright_y", "min_bbox", "keep"]
+_Margin = Annotated[float, Range(ge=0, lt=0.25)]
+_GridSize = Annotated[int, Range(ge=64, le=2048)]
+_TileOffset = Annotated[float, Range(whole=True)]
 
 
 def _geometry_regions(geometry: Geometry) -> dict[str, NDArray[np.bool_]]:
@@ -1133,25 +1105,6 @@ def _geometry_regions(geometry: Geometry) -> dict[str, NDArray[np.bool_]]:
         for col, arr in sorted(geometry.face.items())
         if col.startswith(selection.REGION_PREFIX)
     }
-
-
-def _check_margin(margin: float) -> float:
-    if (
-        isinstance(margin, bool | np.bool_)
-        or not isinstance(margin, int | float | np.integer | np.floating)
-        or not math.isfinite(float(margin))
-        or not 0.0 <= float(margin) < _MAX_UNWRAP_MARGIN
-    ):
-        message = f"margin must be finite and in [0.0, {_MAX_UNWRAP_MARGIN}), got {margin!r}"
-        raise ValueError(message)
-    return float(margin)
-
-
-def _check_grid_size(grid_size: int) -> int:
-    if not _is_strict_int(grid_size) or not _MIN_PACK_GRID <= int(grid_size) <= _MAX_PACK_GRID:
-        message = f"grid_size must be an integer in [{_MIN_PACK_GRID}, {_MAX_PACK_GRID}], got {grid_size!r}"
-        raise ValueError(message)
-    return int(grid_size)
 
 
 def _check_uv_set_name(uv_set: str) -> None:
@@ -1172,16 +1125,7 @@ def _normalize_region_weights(
         if name not in regions:
             message = f"unknown region {raw_name!r} in region_weights; available: {sorted(regions)}"
             raise ValueError(message)
-        if isinstance(raw_weight, bool | np.bool_) or not isinstance(
-            raw_weight, int | float | np.integer | np.floating
-        ):
-            message = f"region weight for {raw_name!r} must be a positive number, got {raw_weight!r}"
-            raise TypeError(message)
-        weight = float(raw_weight)
-        if not math.isfinite(weight) or weight <= 0.0:
-            message = f"region weight for {raw_name!r} must be finite and > 0, got {raw_weight!r}"
-            raise ValueError(message)
-        normalized[name] = weight
+        normalized[name] = raw_weight
     return normalized
 
 
@@ -1198,10 +1142,6 @@ def _existing_seam_pairs(geometry: Geometry) -> set[tuple[int, int]]:
     return pairs
 
 
-def _is_strict_int(value: Any) -> bool:
-    return isinstance(value, int | np.integer) and not isinstance(value, bool | np.bool_)
-
-
 def _resolve_explicit_seams(geometry: Geometry, seams: str | Sequence[str | Sequence[int]]) -> set[tuple[int, int]]:
     if "id" not in geometry.point:
         message = "explicit seams require point['id'] on geometry"
@@ -1212,12 +1152,9 @@ def _resolve_explicit_seams(geometry: Geometry, seams: str | Sequence[str | Sequ
         if len(pair) != _UV_COMPONENTS:
             message = f"seams[{idx}] must be a [point_id_a, point_id_b] pair, got length {len(pair)}"
             raise ValueError(message)
-        pid_a, pid_b = pair[0], pair[1]
-        if not _is_strict_int(pid_a) or not _is_strict_int(pid_b):
-            message = f"seams[{idx}] point IDs must be integers"
-            raise TypeError(message)
-        rows_a = row_lookup.get(int(pid_a))
-        rows_b = row_lookup.get(int(pid_b))
+        pid_a, pid_b = (integer(pid, f"seams[{idx}][{i}]") for i, pid in enumerate(pair))
+        rows_a = row_lookup.get(pid_a)
+        rows_b = row_lookup.get(pid_b)
         if rows_a is None or rows_b is None:
             message = f"seams[{idx}] references unknown point ID ({pid_a}, {pid_b})"
             raise ValueError(message)
@@ -1239,10 +1176,7 @@ def _parse_uv_bounds(uv_bounds: Sequence[float] | None) -> tuple[float, float, f
     if isinstance(uv_bounds, str | bytes | bytearray) or len(uv_bounds) != _RGBA_CHANNELS:
         message = f"uv_bounds must be a 4-element [u0, v0, u1, v1] sequence, got {uv_bounds!r}"
         raise ValueError(message)
-    u0, v0, u1, v1 = (float(x) for x in uv_bounds)
-    if not all(math.isfinite(x) for x in (u0, v0, u1, v1)):
-        message = f"uv_bounds values must be finite, got {uv_bounds!r}"
-        raise ValueError(message)
+    u0, v0, u1, v1 = uv_bounds
     if not (u0 < u1 and v0 < v1):
         message = f"uv_bounds must satisfy u0 < u1 and v0 < v1, got {uv_bounds!r}"
         raise ValueError(message)
@@ -1279,19 +1213,6 @@ def _resolve_straighten_seams(
     raise TypeError(message)
 
 
-def _check_stack_offset_u(stack_offset_u: float) -> float:
-    if isinstance(stack_offset_u, bool | np.bool_) or not isinstance(
-        stack_offset_u, int | float | np.integer | np.floating
-    ):
-        message = f"stack_offset_u must be an integer tile offset (e.g. 0.0, 1.0, -1.0), got {stack_offset_u!r}"
-        raise TypeError(message)
-    val = float(stack_offset_u)
-    if not math.isfinite(val) or not val.is_integer():
-        message = f"stack_offset_u must be an exact integer tile offset (e.g. 0.0, 1.0, -1.0), got {stack_offset_u!r}"
-        raise ValueError(message)
-    return val
-
-
 def _normalize_stack_spec(
     stack: Literal["mirror"] | Sequence[Sequence[str]] | None,
 ) -> tuple[bool, list[list[str]] | None]:
@@ -1325,18 +1246,18 @@ def uv_unwrap(  # noqa: PLR0913
     *,
     method: Literal["slim", "bff", "lscm", "cylindrical"] = "slim",
     seams: str | Sequence[str | Sequence[int]] | None = None,
-    margin: float = 0.004,
-    rotation: Literal["none", "cardinal", "free"] | None = None,
-    align: Literal["upright_y", "min_bbox", "keep"] = "min_bbox",
+    margin: _Margin = 0.004,
+    rotation: _Rotation | None = None,
+    align: _Alignment = "min_bbox",
     equalize_scale: bool = True,
-    iterations: int = 20,
-    grid_size: int = 512,
+    iterations: NonNegativeInt = 20,
+    grid_size: _GridSize = 512,
     uv_set: str = "uv",
     fill_holes: bool | str | Sequence[str] = False,
     straighten_seams: bool | str | Sequence[str | Sequence[int]] = False,
     align_axis: Sequence[float] | str | None = None,
     symmetric: bool = False,
-    uv_bounds: Sequence[float] | None = None,
+    uv_bounds: Sequence[Finite] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Unwrap (unfold) polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs.
 
@@ -1360,20 +1281,6 @@ def uv_unwrap(  # noqa: PLR0913
     >>> report["islands"], report["flipped_triangles"], report["uv_set"]
     (1, 0, 'uv')
     """
-    if method not in _UNWRAP_METHODS:
-        message = f"unknown unwrap method {method!r}; expected one of {sorted(_UNWRAP_METHODS)}"
-        raise ValueError(message)
-    if rotation is not None and rotation not in _PACK_ROTATIONS:
-        message = f"unknown pack rotation {rotation!r}; expected one of {sorted(_PACK_ROTATIONS)}"
-        raise ValueError(message)
-    if align not in _PACK_ALIGNS:
-        message = f"unknown align {align!r}; expected one of {sorted(_PACK_ALIGNS)}"
-        raise ValueError(message)
-    margin_f = _check_margin(margin)
-    if not _is_strict_int(iterations) or int(iterations) < 0:
-        message = f"iterations must be a nonnegative integer, got {iterations!r}"
-        raise ValueError(message)
-    grid_i = _check_grid_size(grid_size)
     _check_uv_set_name(uv_set)
 
     fill_flag, allowed_hole_edges = _resolve_fill_holes(geometry, fill_holes=fill_holes)
@@ -1389,11 +1296,7 @@ def uv_unwrap(  # noqa: PLR0913
         edge_updates = _write_seam_edges(geometry, seam_pairs)
 
     orientation_constrained = (
-        method == "cylindrical"
-        or straighten_all
-        or straighten_edges is not None
-        or align_axis is not None
-        or bool(symmetric)
+        method == "cylindrical" or straighten_all or straighten_edges is not None or align_axis is not None or symmetric
     )
     eff_rotation = ("none" if orientation_constrained else "cardinal") if rotation is None else rotation
 
@@ -1406,12 +1309,12 @@ def uv_unwrap(  # noqa: PLR0913
             geometry.corner["point"],
             seam_edges=seam_array,
             method=method,
-            margin=margin_f,
+            margin=margin,
             rotation=eff_rotation,
             align=align,
-            equalize_scale=bool(equalize_scale),
-            iterations=int(iterations),
-            grid_size=grid_i,
+            equalize_scale=equalize_scale,
+            iterations=iterations,
+            grid_size=grid_size,
         )
         report["uv_set"] = uv_set
         out = _replace_uv(geometry, {uv_set: uvs}, edge_updates or None)
@@ -1424,18 +1327,18 @@ def uv_unwrap(  # noqa: PLR0913
     )
     options = uv_kernels.UnwrapOptions(
         method=method,
-        margin=margin_f,
+        margin=margin,
         rotation=eff_rotation,
         align=align,
-        equalize_scale=bool(equalize_scale),
-        iterations=int(iterations),
-        grid_size=grid_i,
+        equalize_scale=equalize_scale,
+        iterations=iterations,
+        grid_size=grid_size,
         fill_holes=fill_flag,
         allowed_hole_edges=allowed_hole_edges,
         straighten_edges=straighten_edges,
         straighten_all=straighten_all,
         align_axis=align_axis,
-        symmetric=bool(symmetric),
+        symmetric=symmetric,
         uv_bounds=parsed_bounds,
     )
     uvs, report = uv_kernels.unwrap_advanced(
@@ -1457,15 +1360,15 @@ def uv_pack_atlas(  # noqa: PLR0913
     *,
     docks: Mapping[str, Sequence[float]] | None = None,
     weights: Mapping[str, float] | None = None,
-    margin: float = 0.008,
-    rotation: Literal["none", "cardinal", "free"] = "none",
+    margin: _Margin = 0.008,
+    rotation: _Rotation = "none",
     pinned: Sequence[str] = (),
     symmetric: bool = False,
     stack: Literal["mirror"] | Sequence[Sequence[str]] | None = None,
-    stack_offset_u: float = 0.0,
+    stack_offset_u: _TileOffset = 0.0,
     udim: Mapping[str, int] | None = None,
     uv_set: str = "uv",
-    grid_size: int = 512,
+    grid_size: _GridSize = 512,
     **more_parts: Geometry,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """Pack multiple parts or named face regions into a shared collision-free `[0, 1]^2` or UDIM atlas.
@@ -1495,12 +1398,6 @@ def uv_pack_atlas(  # noqa: PLR0913
     (0, True, ['a', 'b'])
     """
     _check_uv_set_name(uv_set)
-    if rotation not in _PACK_ROTATIONS:
-        message = f"unknown pack rotation {rotation!r}; expected one of {sorted(_PACK_ROTATIONS)}"
-        raise ValueError(message)
-    margin_f = _check_margin(margin)
-    grid_i = _check_grid_size(grid_size)
-    offset_u_f = _check_stack_offset_u(stack_offset_u)
     stack_mirrors, stack_groups = _normalize_stack_spec(stack)
     norm_stack: str | Sequence[Sequence[str]] | None = "mirror" if stack_mirrors else stack_groups
 
@@ -1549,14 +1446,14 @@ def uv_pack_atlas(  # noqa: PLR0913
         part_meshes,
         docks=norm_docks,
         weights=norm_weights,
-        margin=margin_f,
+        margin=margin,
         rotation=rotation,
         pinned=norm_pinned,
-        symmetric=bool(symmetric),
+        symmetric=symmetric,
         stack=norm_stack,
-        stack_offset_u=offset_u_f,
+        stack_offset_u=stack_offset_u,
         udim=norm_udim,
-        grid_size=grid_i,
+        grid_size=grid_size,
     )
     report["uv_set"] = uv_set
     updated = {name: _replace_uv(geom, {uv_set: out_uvs[name]}) for name, geom in combined.items()}
@@ -1568,15 +1465,15 @@ def uv_pack(  # noqa: PLR0913
     geometry: Geometry,
     *,
     uv_set: str = "uv",
-    region_weights: Mapping[str, float] | None = None,
-    margin: float = 0.004,
-    rotation: Literal["none", "cardinal", "free"] = "cardinal",
-    align: Literal["upright_y", "min_bbox", "keep"] = "keep",
-    target_texel_density: float | None = None,
-    grid_size: int = 512,
+    region_weights: Mapping[str, Positive] | None = None,
+    margin: _Margin = 0.004,
+    rotation: _Rotation = "cardinal",
+    align: _Alignment = "keep",
+    target_texel_density: Positive | None = None,
+    grid_size: _GridSize = 512,
     udim: bool = False,
     stack: Literal["mirror"] | Sequence[Sequence[str]] | None = None,
-    stack_offset_u: float = 0.0,
+    stack_offset_u: _TileOffset = 0.0,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Pack existing UV islands using the 64-bit concave `BitCanvas` packer with region weights, UDIM, and stacking.
 
@@ -1595,28 +1492,7 @@ def uv_pack(  # noqa: PLR0913
     (1, 0, 1)
     """
     _check_uv_set_name(uv_set)
-    if rotation not in _PACK_ROTATIONS:
-        message = f"unknown pack rotation {rotation!r}; expected one of {sorted(_PACK_ROTATIONS)}"
-        raise ValueError(message)
-    if align not in _PACK_ALIGNS:
-        message = f"unknown align {align!r}; expected one of {sorted(_PACK_ALIGNS)}"
-        raise ValueError(message)
-    margin_f = _check_margin(margin)
-    grid_i = _check_grid_size(grid_size)
-    offset_u_f = _check_stack_offset_u(stack_offset_u)
     stack_mirrors, stack_groups = _normalize_stack_spec(stack)
-    td: float | None = None
-    if target_texel_density is not None:
-        if isinstance(target_texel_density, bool | np.bool_) or not isinstance(
-            target_texel_density, int | float | np.integer | np.floating
-        ):
-            message = f"target_texel_density must be a positive number, got {target_texel_density!r}"
-            raise TypeError(message)
-        td = float(target_texel_density)
-        if not math.isfinite(td) or td <= 0.0:
-            message = f"target_texel_density must be finite and > 0, got {target_texel_density!r}"
-            raise ValueError(message)
-
     uvs_in = _uv_array(geometry, uv_set)
     regions = _geometry_regions(geometry)
     norm_weights = _normalize_region_weights(region_weights, regions)
@@ -1627,15 +1503,15 @@ def uv_pack(  # noqa: PLR0913
         uvs_in,
         regions=regions or None,
         region_weights=norm_weights,
-        margin=margin_f,
+        margin=margin,
         rotation=rotation,
         align=align,
-        target_texel_density=td,
-        grid_size=grid_i,
-        udim=bool(udim),
+        target_texel_density=target_texel_density,
+        grid_size=grid_size,
+        udim=udim,
         stack_mirrors=stack_mirrors,
         stack_groups=stack_groups,
-        stack_offset_u=offset_u_f,
+        stack_offset_u=stack_offset_u,
     )
     report["uv_set"] = uv_set
     return _replace_uv(geometry, {uv_set: uvs_out}), report
@@ -1669,12 +1545,6 @@ def uv_rectify(  # noqa: PLR0913
     (2, 0)
     """
     _check_uv_set_name(uv_set)
-    if axis not in _RECTIFY_AXES:
-        message = f"unknown axis {axis!r}; expected one of {sorted(_RECTIFY_AXES)}"
-        raise ValueError(message)
-    if spacing not in _RECTIFY_SPACINGS:
-        message = f"unknown spacing {spacing!r}; expected one of {sorted(_RECTIFY_SPACINGS)}"
-        raise ValueError(message)
 
     face_mask = _region_face_mask(geometry, region)
     existing_uvs = _uv_array(geometry, uv_set) if uv_set in geometry.corner else None
@@ -1689,8 +1559,8 @@ def uv_rectify(  # noqa: PLR0913
         seam_edges=seam_array,
         axis=axis,
         spacing=spacing,
-        preserve_aspect=bool(preserve_aspect),
-        handle_tri_tips=bool(handle_tri_tips),
+        preserve_aspect=preserve_aspect,
+        handle_tri_tips=handle_tri_tips,
     )
     report["uv_set"] = uv_set
     return _replace_uv(geometry, {uv_set: uvs_out}), report
@@ -1863,9 +1733,6 @@ def uv_project(
     >>> report["mode"], report["uv_set"], proj.corner["uv1"].shape
     ('frontal_ortho', 'uv1', (4, 2))
     """
-    if mode not in _PROJECT_MODES:
-        message = f"unknown projection mode {mode!r}; expected one of {sorted(_PROJECT_MODES)}"
-        raise ValueError(message)
     if mode == "surface_root":
         return _project_surface_root(geometry, source_surface)
 
@@ -1916,7 +1783,7 @@ def uv_inspect(
     *,
     uv_set: str = "uv",
     region: str | None = None,
-    resolution: int = 2048,
+    resolution: PositiveInt = 2048,
     check_symmetry: bool = False,
 ) -> dict[str, Any]:
     """Inspect a UV channel on any polygon geometry and return quantitative atlas quality metrics.
@@ -1937,13 +1804,9 @@ def uv_inspect(
     >>> stats["islands"], stats["flipped_triangles"], round(stats["overlap_fraction"], 3)
     (1, 0, 0.0)
     """
-    if not _is_strict_int(resolution) or int(resolution) <= 0:
-        message = f"resolution must be a positive integer, got {resolution!r}"
-        raise ValueError(message)
     uvs = _uv_array(geometry, uv_set)
     face_mask = _region_face_mask(geometry, region)
     regions = _geometry_regions(geometry)
-    res_i = int(resolution)
     report = uv_kernels.inspect_polygons(
         geometry.point["position"],
         geometry.face["size"],
@@ -1951,7 +1814,7 @@ def uv_inspect(
         uvs,
         regions=regions,
         face_mask=face_mask,
-        resolution=res_i,
+        resolution=resolution,
     )
     gap = uv_kernels.compute_min_island_gap(
         geometry.point["position"],
@@ -1961,7 +1824,7 @@ def uv_inspect(
         face_mask=face_mask,
     )
     report["min_island_gap"] = gap
-    report["min_island_gap_px"] = None if gap is None else float(gap * res_i)
+    report["min_island_gap_px"] = None if gap is None else float(gap * resolution)
     report["seam_exposure"] = uv_kernels.compute_seam_exposure(
         geometry.point["position"],
         geometry.face["size"],
@@ -1987,12 +1850,8 @@ def uv_inspect(
     return report
 
 
-_BAKE_LEVELS = ("auto", "point", "corner", "face")
-_BAKE_DTYPES: dict[str, np.dtype[Any]] = {
-    "uint8": np.dtype(np.uint8),
-    "uint16": np.dtype(np.uint16),
-    "float32": np.dtype(np.float32),
-}
+_BakeDtype = Literal["float32", "uint8", "uint16"]
+_Monotonic = Literal["first_shadow", "last_lit"]
 
 
 def _face_column_on_corners(geometry: Geometry, attribute: str) -> NDArray[np.float32]:
@@ -2032,9 +1891,6 @@ def _resolve_bake_attribute_values(
     attribute: str,
     level: str,
 ) -> NDArray[np.float32]:
-    if level not in _BAKE_LEVELS:
-        message = f"unknown level {level!r}; expected one of {list(_BAKE_LEVELS)}"
-        raise ValueError(message)
     raw = _lookup_attribute_column(geometry, attribute, level)
     if raw.ndim == _NDIM_2D and raw.shape[1] == 1:
         raw = raw[:, 0]
@@ -2048,24 +1904,7 @@ def _resolve_bake_attribute_values(
 
 
 def _parse_bake_background(background: float | Sequence[float], channels: int) -> list[float]:
-    if isinstance(background, bool | np.bool_):
-        message = "background must be a real number or sequence of real numbers"
-        raise TypeError(message)
-    if isinstance(background, int | float | np.integer | np.floating):
-        val = float(background)
-        if not math.isfinite(val):
-            message = f"background must be finite, got {background!r}"
-            raise ValueError(message)
-        return [val] * channels
-    items: list[float] = []
-    for v in background:
-        if isinstance(v, bool | np.bool_) or not isinstance(v, int | float | np.integer | np.floating):
-            message = f"background entries must be real numbers, got {type(v).__name__}"
-            raise TypeError(message)
-        items.append(float(v))
-    if any(not math.isfinite(v) for v in items):
-        message = "background values must be finite"
-        raise ValueError(message)
+    items = [background] if isinstance(background, float) else list(background)
     if len(items) == 1:
         return items * channels
     if len(items) != channels:
@@ -2079,16 +1918,16 @@ def bake_attribute(  # noqa: PLR0913
     geometry: Geometry,
     attribute: str,
     *,
-    width: int,
-    height: int,
+    width: PositiveInt,
+    height: PositiveInt,
     uv: str = "uv",
     level: Literal["auto", "point", "corner", "face"] = "auto",
     region: str | None = None,
-    bleed_radius: int = 8,
-    background: float | Sequence[float] = 0.0,
-    value_range: Sequence[float] | None = None,
-    colorspace: str = "linear",
-    dtype: Literal["float32", "uint8", "uint16"] = "uint8",
+    bleed_radius: NonNegativeInt = 8,
+    background: Finite | Sequence[float] = 0.0,
+    value_range: Sequence[Finite] | None = None,
+    colorspace: _Colorspace = "linear",
+    dtype: _BakeDtype = "uint8",
 ) -> Image:
     """Rasterize a scalar or multi-channel point, corner or face attribute onto a UV-space `Image`.
 
@@ -2109,15 +1948,6 @@ def bake_attribute(  # noqa: PLR0913
     >>> img.pixels.shape, img.colorspace, round(float(img.pixels[0, 3]), 3)
     ((4, 4), 'linear', 0.875)
     """
-    _check_positive_size(width, height)
-    _check_colorspace(colorspace)
-    if dtype not in _BAKE_DTYPES:
-        message = f"unknown dtype {dtype!r}; expected one of {sorted(_BAKE_DTYPES)}"
-        raise ValueError(message)
-    if isinstance(bleed_radius, bool) or bleed_radius < 0:
-        message = f"bleed_radius must be a nonnegative integer, got {bleed_radius!r}"
-        raise ValueError(message)
-
     uvs = _uv_array(geometry, uv)
     values = _resolve_bake_attribute_values(geometry, attribute, level)
     channels = 1 if values.ndim == 1 else int(values.shape[1])
@@ -2139,7 +1969,7 @@ def bake_attribute(  # noqa: PLR0913
         tris,
         width,
         height,
-        bleed_radius=int(bleed_radius),
+        bleed_radius=bleed_radius,
         background=bg,
     )
     if colorspace == "srgb":
@@ -2150,16 +1980,17 @@ def bake_attribute(  # noqa: PLR0913
             ).astype(np.float32)
         else:
             baked = linear_to_srgb(baked)
-    return Image(_from_unit_float(baked, _BAKE_DTYPES[dtype]), colorspace)
+    return Image(_from_unit_float(baked, np.dtype(dtype)), colorspace)
 
 
 _MIN_THRESHOLD_MASKS = 2
 _MAX_SWEEP_ANGLE_DEG = 180.0
+_SweepAngles = Annotated[Sequence[float], Range(ge=0, le=_MAX_SWEEP_ANGLE_DEG)]
 _LUMA_WEIGHTS = (0.2126, 0.7152, 0.0722)
 
 
 def _mask_scalar(image: Image, name: str) -> NDArray[np.float32]:
-    _check_colorspace(image.colorspace)
+    _IMAGE_COLORSPACE.check("image colorspace", image.colorspace)
     arr = _as_unit_float(image.pixels, name)
     if arr.ndim == _NDIM_2D:
         scalar = arr
@@ -2184,21 +2015,14 @@ def _resolve_sweep_thresholds(
         message = "choose either thresholds or angles, not both"
         raise ValueError(message)
     if angles is not None:
-        raw = [float(a) for a in angles]
-        if len(raw) != count:
-            message = f"angles length ({len(raw)}) must match masks length ({count})"
+        if len(angles) != count:
+            message = f"angles length ({len(angles)}) must match masks length ({count})"
             raise ValueError(message)
-        if any(not math.isfinite(a) or a < 0.0 or a > _MAX_SWEEP_ANGLE_DEG for a in raw):
-            message = "angles must be finite degrees within [0, 180]"
-            raise ValueError(message)
-        resolved = [a / _MAX_SWEEP_ANGLE_DEG for a in raw]
+        resolved = [a / _MAX_SWEEP_ANGLE_DEG for a in angles]
     elif thresholds is not None:
-        resolved = [float(t) for t in thresholds]
+        resolved = list(thresholds)
         if len(resolved) != count:
             message = f"thresholds length ({len(resolved)}) must match masks length ({count})"
-            raise ValueError(message)
-        if any(not math.isfinite(t) or t < 0.0 or t > 1.0 for t in resolved):
-            message = "thresholds must be finite values within [0, 1]"
             raise ValueError(message)
     else:
         resolved = [i / (count - 1) for i in range(count)]
@@ -2213,13 +2037,13 @@ def _resolve_sweep_thresholds(
 def bake_threshold_map(  # noqa: PLR0913
     masks: Sequence[Image],
     *,
-    thresholds: Sequence[float] | None = None,
-    angles: Sequence[float] | None = None,
-    cutoff: float = 0.5,
-    monotonic: Literal["first_shadow", "last_lit"] = "first_shadow",
+    thresholds: Sequence[UnitInterval] | None = None,
+    angles: _SweepAngles | None = None,
+    cutoff: UnitInterval = 0.5,
+    monotonic: _Monotonic = "first_shadow",
     mask: Image | None = None,
-    bleed_radius: int = 0,
-    dtype: Literal["float32", "uint8", "uint16"] = "float32",
+    bleed_radius: NonNegativeInt = 0,
+    dtype: _BakeDtype = "float32",
 ) -> tuple[Image, dict[str, Any]]:
     """Bake a linear `[0, 1]` exact-EDT monotonic threshold map from ordered binary sweep masks.
 
@@ -2247,27 +2071,14 @@ def bake_threshold_map(  # noqa: PLR0913
     if len(frames) < _MIN_THRESHOLD_MASKS:
         message = f"bake_threshold_map requires at least 2 masks, got {len(frames)}"
         raise ValueError(message)
-    cutoff_f = (
-        float(cutoff)
-        if not isinstance(cutoff, bool | np.bool_) and isinstance(cutoff, int | float | np.integer | np.floating)
-        else float("nan")
-    )
-    if not math.isfinite(cutoff_f) or not (0.0 <= cutoff_f <= 1.0):
-        message = f"cutoff must be a finite float in [0, 1], got {cutoff!r}"
-        raise ValueError(message)
-    if dtype not in _BAKE_DTYPES:
-        message = f"unknown dtype {dtype!r}; expected one of {sorted(_BAKE_DTYPES)}"
-        raise ValueError(message)
-    if not _is_strict_int(bleed_radius) or int(bleed_radius) < 0:
-        message = f"bleed_radius must be a nonnegative integer, got {bleed_radius!r}"
-        raise ValueError(message)
-
     if frames[0].pixels.ndim not in {_NDIM_2D, _NDIM_3D}:
         message = f"masks[0] must be 2D or 3D image pixels; got shape {frames[0].pixels.shape}"
         raise ValueError(message)
     expected_size = frames[0].pixels.shape[:2]
-    height, width = int(expected_size[0]), int(expected_size[1])
-    _check_positive_size(width, height)
+    height, width = expected_size
+    if 0 in expected_size:
+        message = "masks must have nonempty pixel dimensions"
+        raise ValueError(message)
 
     binary_stack = np.empty((len(frames), height, width), dtype=np.uint8)
     for idx, frame in enumerate(frames):
@@ -2278,7 +2089,7 @@ def bake_threshold_map(  # noqa: PLR0913
             message = f"masks[{idx}] shape {frame.pixels.shape[:2]} does not match masks[0] shape {expected_size}"
             raise ValueError(message)
         scalar = _mask_scalar(frame, f"masks[{idx}]")
-        binary_stack[idx] = (scalar >= cutoff_f).astype(np.uint8)
+        binary_stack[idx] = (scalar >= cutoff).astype(np.uint8)
 
     resolved_thresholds = _resolve_sweep_thresholds(len(frames), thresholds, angles)
     island = _mask_2d(mask, (height, width)) if mask is not None else None
@@ -2288,35 +2099,17 @@ def bake_threshold_map(  # noqa: PLR0913
         resolved_thresholds,
         monotonic=monotonic,
         uv_mask=island,
-        bleed_radius=int(bleed_radius),
+        bleed_radius=bleed_radius,
     )
-    return Image(_from_unit_float(baked, _BAKE_DTYPES[dtype]), "linear"), report
+    return Image(_from_unit_float(baked, np.dtype(dtype)), "linear"), report
 
 
 _BAKE_MAP_NAMES = frozenset({"normal", "ao", "thickness", "curvature", "bent_normal", "height"})
 _TANGENT_SPACE_MAPS = frozenset({"normal", "bent_normal"})
-_SUPERSAMPLE_LEVELS = frozenset({1, 2, 4})
-_RAMP_INTERPOLATIONS = frozenset({"linear", "smooth", "step"})
+_RampInterpolation = Literal["linear", "smooth", "step"]
+_ROW_INTERPOLATION = Constraint.literal(_RampInterpolation)
 _RAMP_STOP_KEYS = frozenset({"at", "color"})
 _RAMP_ROW_KEYS = frozenset({"stops", "interpolation"})
-
-
-def _parse_strict_real(value: Any, name: str) -> float:
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
-        message = f"{name} must be a real number, got {value!r}"
-        raise TypeError(message)
-    out = float(value)
-    if not math.isfinite(out):
-        message = f"{name} must be finite, got {value!r}"
-        raise ValueError(message)
-    return out
-
-
-def _check_positive_strict_int(value: Any, name: str) -> int:
-    if not _is_strict_int(value) or int(value) <= 0:
-        message = f"{name} must be a positive integer, got {value!r}"
-        raise ValueError(message)
-    return int(value)
 
 
 def _validate_bake_maps_list(maps: Sequence[str]) -> list[str]:
@@ -2410,84 +2203,6 @@ def _merge_bake_occluders(
     return np.vstack(pos_parts), np.vstack(tri_parts)
 
 
-def _parse_optional_positive_real(value: float | None, name: str) -> float | None:
-    if value is None:
-        return None
-    parsed = _parse_strict_real(value, name)
-    if parsed <= 0.0:
-        message = f"{name} must be > 0, got {value!r}"
-        raise ValueError(message)
-    return parsed
-
-
-def _parse_optional_nonneg_real(value: float | None, name: str) -> float | None:
-    if value is None:
-        return None
-    parsed = _parse_strict_real(value, name)
-    if parsed < 0.0:
-        message = f"{name} must be >= 0, got {value!r}"
-        raise ValueError(message)
-    return parsed
-
-
-def _check_nonneg_strict_int(value: Any, name: str) -> int:
-    if not _is_strict_int(value) or int(value) < 0:
-        message = f"{name} must be a nonnegative integer, got {value!r}"
-        raise ValueError(message)
-    return int(value)
-
-
-def _validate_bake_maps_options(  # noqa: PLR0913
-    *,
-    width: int,
-    height: int,
-    uv: str,
-    samples: int,
-    max_distance_m: float,
-    ray_distance_m: float,
-    cage_distance_m: float | None,
-    bias_m: float | None,
-    supersample: int,
-    bleed_px: int,
-    stitch_seams: bool,
-    seed: int,
-    dtype: str,
-) -> dict[str, Any]:
-    width_i = _check_positive_strict_int(width, "width")
-    height_i = _check_positive_strict_int(height, "height")
-    _check_uv_set_name(uv)
-    samples_i = _check_positive_strict_int(samples, "samples")
-    max_dist_f = _parse_optional_positive_real(max_distance_m, "max_distance_m")
-    ray_dist_f = _parse_optional_positive_real(ray_distance_m, "ray_distance_m")
-    cage_dist_f = _parse_optional_positive_real(cage_distance_m, "cage_distance_m")
-    bias_f = _parse_optional_nonneg_real(bias_m, "bias_m")
-    if not _is_strict_int(supersample) or int(supersample) not in _SUPERSAMPLE_LEVELS:
-        message = f"supersample must be 1, 2, or 4, got {supersample!r}"
-        raise ValueError(message)
-    bleed_i = _check_nonneg_strict_int(bleed_px, "bleed_px")
-    if not isinstance(stitch_seams, bool | np.bool_):
-        message = f"stitch_seams must be a bool, got {stitch_seams!r}"
-        raise TypeError(message)
-    seed_i = _check_nonneg_strict_int(seed, "seed")
-    if dtype not in _BAKE_DTYPES:
-        message = f"unknown dtype {dtype!r}; expected one of {sorted(_BAKE_DTYPES)}"
-        raise ValueError(message)
-    return {
-        "width": width_i,
-        "height": height_i,
-        "samples": samples_i,
-        "max_distance_m": max_dist_f,
-        "ray_distance_m": ray_dist_f,
-        "cage_distance_m": cage_dist_f,
-        "bias_m": bias_f,
-        "supersample": int(supersample),
-        "bleed_px": bleed_i,
-        "stitch_seams": bool(stitch_seams),
-        "seed": seed_i,
-        "dtype": _BAKE_DTYPES[dtype],
-    }
-
-
 @register(id="bake_maps", parallel=True)
 def bake_maps(  # noqa: PLR0913
     geometry: Geometry,
@@ -2495,19 +2210,19 @@ def bake_maps(  # noqa: PLR0913
     maps: Sequence[str] = ("ao",),
     high: Geometry | None = None,
     occluders: Geometry | Sequence[Geometry] = (),
-    width: int = 1024,
-    height: int = 1024,
+    width: PositiveInt = 1024,
+    height: PositiveInt = 1024,
     uv: str = "uv",
-    samples: int = 32,
-    max_distance_m: float = 0.25,
-    ray_distance_m: float = 0.05,
-    cage_distance_m: float | None = None,
-    bias_m: float | None = None,
+    samples: PositiveInt = 32,
+    max_distance_m: Positive = 0.25,
+    ray_distance_m: Positive = 0.05,
+    cage_distance_m: Positive | None = None,
+    bias_m: NonNegative | None = None,
     supersample: Literal[1, 2, 4] = 1,
-    bleed_px: int = 8,
+    bleed_px: NonNegativeInt = 8,
     stitch_seams: bool = True,
-    seed: int = 0,
-    dtype: Literal["uint8", "uint16", "float32"] = "uint8",
+    seed: UInt64 = 0,
+    dtype: _BakeDtype = "uint8",
 ) -> tuple[dict[str, Image], dict[str, Any]]:
     """Bake texel-space high-to-low and geometric texture maps onto a low-poly mesh's primary `[0, 1]^2` UV tile.
 
@@ -2532,21 +2247,7 @@ def bake_maps(  # noqa: PLR0913
     (['ao', 'curvature'], (4, 4), 16)
     """
     map_list = _validate_bake_maps_list(maps)
-    opts = _validate_bake_maps_options(
-        width=width,
-        height=height,
-        uv=uv,
-        samples=samples,
-        max_distance_m=max_distance_m,
-        ray_distance_m=ray_distance_m,
-        cage_distance_m=cage_distance_m,
-        bias_m=bias_m,
-        supersample=supersample,
-        bleed_px=bleed_px,
-        stitch_seams=stitch_seams,
-        seed=seed,
-        dtype=dtype,
-    )
+    _check_uv_set_name(uv)
     if "position" not in geometry.point or "point" not in geometry.corner or len(geometry.face.get("size", ())) == 0:
         message = "bake_maps requires a polygonal geometry with at least one face"
         raise ValueError(message)
@@ -2565,8 +2266,8 @@ def bake_maps(  # noqa: PLR0913
         uvs,
         tris,
         map_list,
-        opts["width"],
-        opts["height"],
+        width,
+        height,
         corner_normals=_optional_low_normals(geometry),
         corner_tangents=_optional_low_tangents(geometry),
         high_positions=high_pos,
@@ -2574,35 +2275,34 @@ def bake_maps(  # noqa: PLR0913
         high_corner_normals=high_cnorms,
         occluder_positions=occ_pos,
         occluder_triangles=occ_tris,
-        samples=opts["samples"],
-        max_distance_m=opts["max_distance_m"],
-        ray_distance_m=opts["ray_distance_m"],
-        cage_distance_m=opts["cage_distance_m"],
-        bias_m=opts["bias_m"],
-        supersample=opts["supersample"],
+        samples=samples,
+        max_distance_m=max_distance_m,
+        ray_distance_m=ray_distance_m,
+        cage_distance_m=cage_distance_m,
+        bias_m=bias_m,
+        supersample=supersample,
         bleed_px=0,
-        seed=opts["seed"],
+        seed=seed,
     )
 
-    bleed_i = opts["bleed_px"]
     out_images: dict[str, Image] = {}
     for name in map_list:
         arr = raw_maps[name]
-        if bleed_i > 0:
-            if opts["stitch_seams"] and name not in _TANGENT_SPACE_MAPS:
+        if bleed_px > 0:
+            if stitch_seams and name not in _TANGENT_SPACE_MAPS:
                 arr, _ = uv_kernels.uv_bleed_seams(
                     arr,
                     tris,
                     geometry.face["size"],
                     geometry.corner["point"],
                     uvs,
-                    radius=bleed_i,
+                    radius=bleed_px,
                     stitch_seams=True,
                     coverage_mask=mask,
                 )
             else:
-                arr = native.uv_bleed(arr, mask, radius=bleed_i)
-        out_images[name] = Image(_from_unit_float(arr, opts["dtype"]), "linear")
+                arr = native.uv_bleed(arr, mask, radius=bleed_px)
+        out_images[name] = Image(_from_unit_float(arr, np.dtype(dtype)), "linear")
 
     report["uv"] = uv
     report["maps"] = map_list
@@ -2616,10 +2316,7 @@ def _parse_ramp_stop(raw: Any, row_idx: int, stop_idx: int) -> tuple[float, NDAr
     if set(raw) != _RAMP_STOP_KEYS:
         message = f"rows[{row_idx}][{stop_idx}] must have keys {{'at', 'color'}}, got {sorted(raw)}"
         raise ValueError(message)
-    at = _parse_strict_real(raw["at"], f"rows[{row_idx}][{stop_idx}]['at']")
-    if not (0.0 <= at <= 1.0):
-        message = f"rows[{row_idx}][{stop_idx}]['at'] must be in [0.0, 1.0], got {at!r}"
-        raise ValueError(message)
+    at = real(raw["at"], f"rows[{row_idx}][{stop_idx}]['at']", UNIT)
     raw_color = raw["color"]
     if isinstance(raw_color, str | bytes | bytearray) or not isinstance(raw_color, Sequence):
         message = f"rows[{row_idx}][{stop_idx}]['color'] must be a 3-element RGB sequence"
@@ -2628,7 +2325,7 @@ def _parse_ramp_stop(raw: Any, row_idx: int, stop_idx: int) -> tuple[float, NDAr
         message = f"rows[{row_idx}][{stop_idx}]['color'] must have 3 RGB components, got {len(raw_color)}"
         raise ValueError(message)
     rgb = np.array(
-        [_parse_strict_real(c, f"rows[{row_idx}][{stop_idx}]['color'][{k}]") for k, c in enumerate(raw_color)],
+        reals(raw_color, f"rows[{row_idx}][{stop_idx}]['color']"),
         dtype=np.float64,
     )
     return at, rgb
@@ -2667,13 +2364,9 @@ def _parse_ramp_rows(
             if extra or "stops" not in entry:
                 message = f"rows[{row_idx}] mapping must contain 'stops' (and optional 'interpolation')"
                 raise ValueError(message)
-            row_interp = entry.get("interpolation", default_interp)
-            if not isinstance(row_interp, str) or row_interp not in _RAMP_INTERPOLATIONS:
-                message = (
-                    f"rows[{row_idx}]['interpolation'] invalid: {row_interp!r}; "
-                    f"expected one of {sorted(_RAMP_INTERPOLATIONS)}"
-                )
-                raise ValueError(message)
+            row_interp = _ROW_INTERPOLATION.check(
+                f"rows[{row_idx}]['interpolation']", entry.get("interpolation", default_interp)
+            )
             parsed.append((_parse_ramp_stops(entry["stops"], row_idx), row_interp))
         else:
             parsed.append((_parse_ramp_stops(entry, row_idx), default_interp))
@@ -2703,11 +2396,11 @@ def _evaluate_ramp_row(
 def image_ramp(  # noqa: PLR0913
     rows: Sequence[Sequence[Mapping[str, Any]] | Mapping[str, Any]],
     *,
-    width: int = 256,
-    row_height: int = 16,
-    interpolation: Literal["linear", "smooth", "step"] = "smooth",
-    colorspace: Literal["srgb", "linear"] = "srgb",
-    dtype: Literal["uint8", "uint16", "float32"] | None = None,
+    width: PositiveInt = 256,
+    row_height: PositiveInt = 16,
+    interpolation: _RampInterpolation = "smooth",
+    colorspace: _Colorspace = "srgb",
+    dtype: _BakeDtype | None = None,
 ) -> Image:
     """Generate a deterministic 1D or multi-row 2D shadow ramp LUT `Image` from declarative `{at, color}` stops.
 
@@ -2722,33 +2415,19 @@ def image_ramp(  # noqa: PLR0913
     >>> lut.pixels.shape, lut.pixels[0, :, 0].tolist(), lut.colorspace
     ((2, 3, 3), [0, 128, 255], 'srgb')
     """
-    width_i = _check_positive_strict_int(width, "width")
-    row_height_i = _check_positive_strict_int(row_height, "row_height")
-    if not isinstance(interpolation, str) or interpolation not in _RAMP_INTERPOLATIONS:
-        message = f"unknown interpolation {interpolation!r}; expected one of {sorted(_RAMP_INTERPOLATIONS)}"
-        raise ValueError(message)
-    _check_colorspace(colorspace)
-    if dtype is not None and (not isinstance(dtype, str) or dtype not in _BAKE_DTYPES):
-        message = f"unknown dtype {dtype!r}; expected one of {sorted(_BAKE_DTYPES)}"
-        raise ValueError(message)
-
     parsed_rows = _parse_ramp_rows(rows, interpolation)
-    x = np.array([0.5], dtype=np.float64) if width_i == 1 else np.linspace(0.0, 1.0, width_i, dtype=np.float64)
+    x = np.array([0.5], dtype=np.float64) if width == 1 else np.linspace(0.0, 1.0, width, dtype=np.float64)
     bands = [
-        np.repeat(_evaluate_ramp_row(stops, x, mode)[None, :, :], row_height_i, axis=0) for stops, mode in parsed_rows
+        np.repeat(_evaluate_ramp_row(stops, x, mode)[None, :, :], row_height, axis=0) for stops, mode in parsed_rows
     ]
     stacked = np.concatenate(bands, axis=0).astype(np.float32)
     default_dtype = np.dtype(np.uint8 if colorspace == "srgb" else np.float32)
-    resolved_dtype = _BAKE_DTYPES[dtype] if dtype is not None else default_dtype
+    resolved_dtype = np.dtype(dtype) if dtype is not None else default_dtype
     return Image(_from_unit_float(stacked, resolved_dtype), colorspace)
 
 
-_SDF_NORMAL_SOURCES = frozenset({"shading_normal", "normal", "geometric"})
-_SDF_KEYFRAME_MODES = frozenset({"replace", "blend"})
-_SDF_MONOTONIC_MODES = frozenset({"first_shadow", "last_lit"})
 _SDF_FRAME_KEYS = frozenset({"right", "up", "forward"})
 _SDF_FRAME_AXIS_COUNT = 3
-_SDF_MAX_ELEVATION_DEG = 90.0
 
 
 def _parse_frame_axis(raw: Any, name: str) -> tuple[float, float, float]:
@@ -2762,7 +2441,7 @@ def _parse_frame_axis(raw: Any, name: str) -> tuple[float, float, float]:
         raise ValueError(message)
     else:
         seq = raw
-    vals = tuple(_parse_strict_real(c, f"{name}[{idx}]") for idx, c in enumerate(seq))
+    vals = reals(seq, name)
     return vals[0], vals[1], vals[2]
 
 
@@ -2805,32 +2484,12 @@ def _parse_sdf_reference_frame(
     )
 
 
-def _as_1d_sequence(raw: Any, name: str) -> Sequence[Any]:
-    if isinstance(raw, np.ndarray):
-        if raw.ndim != 1:
-            message = f"{name} must be a 1D sequence of numbers, got shape {raw.shape}"
-            raise ValueError(message)
-        return list(raw.tolist())
-    if isinstance(raw, str | bytes | bytearray) or not isinstance(raw, Sequence):
-        message = f"{name} must be a sequence of degrees in [0, 180], got {raw!r}"
-        raise TypeError(message)
-    return raw
-
-
-def _resolve_sdf_angles(angle_steps: int, angles: Sequence[float] | NDArray[Any] | None) -> list[float]:
-    steps_i = _check_positive_strict_int(angle_steps, "angle_steps")
-    if steps_i < _MIN_THRESHOLD_MASKS:
-        message = f"angle_steps must be >= 2, got {angle_steps!r}"
-        raise ValueError(message)
+def _resolve_sdf_angles(angle_steps: int, angles: Sequence[float] | None) -> list[float]:
     if angles is None:
-        return [(_MAX_SWEEP_ANGLE_DEG * idx) / (steps_i - 1) for idx in range(steps_i)]
-    angle_seq = _as_1d_sequence(angles, "angles")
-    resolved = [_parse_strict_real(a, f"angles[{idx}]") for idx, a in enumerate(angle_seq)]
+        return [(_MAX_SWEEP_ANGLE_DEG * idx) / (angle_steps - 1) for idx in range(angle_steps)]
+    resolved = list(angles)
     if len(resolved) < _MIN_THRESHOLD_MASKS:
         message = f"angles must contain at least 2 values, got {len(resolved)}"
-        raise ValueError(message)
-    if any(not (0.0 <= a <= _MAX_SWEEP_ANGLE_DEG) for a in resolved):
-        message = "angles must be finite degrees within [0, 180]"
         raise ValueError(message)
     for idx in range(1, len(resolved)):
         if resolved[idx] <= resolved[idx - 1]:
@@ -2843,9 +2502,6 @@ def _resolve_sdf_normals(
     geometry: Geometry,
     normal_source: str,
 ) -> tuple[NDArray[np.float32] | None, bool]:
-    if not isinstance(normal_source, str) or normal_source not in _SDF_NORMAL_SOURCES:
-        message = f"unknown normal_source {normal_source!r}; expected one of {sorted(_SDF_NORMAL_SOURCES)}"
-        raise ValueError(message)
     if normal_source == "geometric":
         return None, True
     if normal_source == "shading_normal":
@@ -2887,67 +2543,28 @@ def _resolve_sdf_corner_bias(
             if not isinstance(region_name, str) or not region_name:
                 message = f"region_bias keys must be non-empty strings, got {region_name!r}"
                 raise ValueError(message)
-            delta = _parse_strict_real(raw_val, f"region_bias[{region_name!r}]")
             face_mask = selection.region_face_mask(geometry, region_name, strip_prefix=True)
             corner_mask = np.repeat(face_mask, sizes)
-            acc[corner_mask] += delta
+            acc[corner_mask] += raw_val
     return acc.astype(np.float32)
 
 
-def _check_strict_bool(value: Any, name: str) -> bool:
-    if not isinstance(value, bool | np.bool_):
-        message = f"{name} must be a bool, got {value!r}"
-        raise TypeError(message)
-    return bool(value)
-
-
-def _check_unit_real(value: Any, name: str) -> float:
-    parsed = _parse_strict_real(value, name)
-    if not (0.0 <= parsed <= 1.0):
-        message = f"{name} must be in [0, 1], got {value!r}"
-        raise ValueError(message)
-    return parsed
-
-
-def _check_nonneg_real(value: Any, name: str) -> float:
-    parsed = _parse_strict_real(value, name)
-    if parsed < 0.0:
-        message = f"{name} must be >= 0, got {value!r}"
-        raise ValueError(message)
-    return parsed
-
-
-def _check_choice(value: Any, allowed: frozenset[str], name: str) -> str:
-    if not isinstance(value, str) or value not in allowed:
-        message = f"unknown {name} {value!r}; expected one of {sorted(allowed)}"
-        raise ValueError(message)
-    return value
-
-
 def _parse_keyframe_angles(
-    keyframe_angles: Sequence[float] | NDArray[Any] | None,
+    keyframe_angles: Sequence[float] | None,
     count: int,
 ) -> list[float]:
     if keyframe_angles is None:
         message = "keyframe_angles is required when keyframe_masks is non-empty"
         raise ValueError(message)
-    angle_seq = _as_1d_sequence(keyframe_angles, "keyframe_angles")
-    if len(angle_seq) != count:
-        message = f"keyframe_angles length ({len(angle_seq)}) must match keyframe_masks length ({count})"
+    if len(keyframe_angles) != count:
+        message = f"keyframe_angles length ({len(keyframe_angles)}) must match keyframe_masks length ({count})"
         raise ValueError(message)
-    kf_angles: list[float] = []
-    for idx, raw_angle in enumerate(angle_seq):
-        angle = _parse_strict_real(raw_angle, f"keyframe_angles[{idx}]")
-        if not (0.0 <= angle <= _MAX_SWEEP_ANGLE_DEG):
-            message = f"keyframe_angles[{idx}]={angle!r} must be within [0, 180]"
-            raise ValueError(message)
-        kf_angles.append(angle)
-    return kf_angles
+    return list(keyframe_angles)
 
 
 def _resolve_sdf_keyframes(
     keyframe_masks: Sequence[Image],
-    keyframe_angles: Sequence[float] | NDArray[Any] | None,
+    keyframe_angles: Sequence[float] | None,
     width: int,
     height: int,
     cutoff: float,
@@ -2957,7 +2574,7 @@ def _resolve_sdf_keyframes(
         raise TypeError(message)
     masks_list = list(keyframe_masks)
     if not masks_list:
-        if keyframe_angles is not None and len(_as_1d_sequence(keyframe_angles, "keyframe_angles")) > 0:
+        if keyframe_angles:
             message = "keyframe_angles cannot be non-empty when keyframe_masks is empty"
             raise ValueError(message)
         return None, None
@@ -2974,93 +2591,48 @@ def _resolve_sdf_keyframes(
     return kf_angles, stack
 
 
-def _validate_shadow_sdf_scalars(  # noqa: PLR0913
-    *,
-    width: int,
-    height: int,
-    uv: str,
-    elevation_deg: float,
-    self_shadow: bool,
-    shadow_bias_m: float,
-    bias: float,
-    keyframe_mode: str,
-    keyframe_blend: float,
-    keyframe_cutoff: float,
-    smooth_sigma_px: float,
-    monotonic: str,
-    mirror_u: bool,
-    bleed_px: int,
-    stitch_seams: bool,
-    dtype: str,
-) -> dict[str, Any]:
-    width_i = _check_positive_strict_int(width, "width")
-    height_i = _check_positive_strict_int(height, "height")
-    _check_uv_set_name(uv)
-    elev_f = _parse_strict_real(elevation_deg, "elevation_deg")
-    if not (-_SDF_MAX_ELEVATION_DEG < elev_f < _SDF_MAX_ELEVATION_DEG):
-        message = f"elevation_deg must be strictly within (-90, 90), got {elevation_deg!r}"
-        raise ValueError(message)
-    dtype_name = _check_choice(dtype, frozenset(_BAKE_DTYPES), "dtype")
-    return {
-        "width": width_i,
-        "height": height_i,
-        "elevation_deg": elev_f,
-        "self_shadow": _check_strict_bool(self_shadow, "self_shadow"),
-        "shadow_bias_m": _check_nonneg_real(shadow_bias_m, "shadow_bias_m"),
-        "bias": _parse_strict_real(bias, "bias"),
-        "keyframe_mode": _check_choice(keyframe_mode, _SDF_KEYFRAME_MODES, "keyframe_mode"),
-        "keyframe_blend": _check_unit_real(keyframe_blend, "keyframe_blend"),
-        "keyframe_cutoff": _check_unit_real(keyframe_cutoff, "keyframe_cutoff"),
-        "smooth_sigma_px": _check_nonneg_real(smooth_sigma_px, "smooth_sigma_px"),
-        "monotonic": _check_choice(monotonic, _SDF_MONOTONIC_MODES, "monotonic mode"),
-        "mirror_u": _check_strict_bool(mirror_u, "mirror_u"),
-        "bleed_px": _check_nonneg_strict_int(bleed_px, "bleed_px"),
-        "stitch_seams": _check_strict_bool(stitch_seams, "stitch_seams"),
-        "dtype": _BAKE_DTYPES[dtype_name],
-    }
-
-
 @register(id="bake_shadow_sdf", parallel=True)
 def bake_shadow_sdf(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    width: int = 512,
-    height: int = 512,
+    width: PositiveInt = 512,
+    height: PositiveInt = 512,
     uv: str = "uv",
-    angle_steps: int = 19,
-    angles: Sequence[float] | NDArray[Any] | None = None,
-    elevation_deg: float = 0.0,
+    angle_steps: Annotated[int, Range(ge=_MIN_THRESHOLD_MASKS)] = 19,
+    angles: _SweepAngles | None = None,
+    elevation_deg: Annotated[float, Range(gt=-90, lt=90)] = 0.0,
     reference_frame: (
         Mapping[str, Sequence[float] | NDArray[Any]] | Sequence[Sequence[float] | NDArray[Any]] | NDArray[Any] | None
     ) = None,
     normal_source: Literal["shading_normal", "normal", "geometric"] = "shading_normal",
     self_shadow: bool = False,
     occluders: Geometry | Sequence[Geometry] = (),
-    shadow_bias_m: float = 1e-3,
-    bias: float = 0.0,
+    shadow_bias_m: NonNegative = 1e-3,
+    bias: Finite = 0.0,
     bias_attr: str | None = None,
-    region_bias: Mapping[str, float] | None = None,
+    region_bias: Mapping[str, Finite] | None = None,
     keyframe_masks: Sequence[Image] = (),
-    keyframe_angles: Sequence[float] | NDArray[Any] | None = None,
+    keyframe_angles: _SweepAngles | None = None,
     keyframe_mode: Literal["replace", "blend"] = "replace",
-    keyframe_blend: float = 1.0,
-    keyframe_cutoff: float = 0.5,
-    smooth_sigma_px: float = 1.5,
-    monotonic: Literal["first_shadow", "last_lit"] = "first_shadow",
+    keyframe_blend: UnitInterval = 1.0,
+    keyframe_cutoff: UnitInterval = 0.5,
+    smooth_sigma_px: NonNegative = 1.5,
+    monotonic: _Monotonic = "first_shadow",
     mirror_u: bool = True,
-    bleed_px: int = 16,
+    bleed_px: NonNegativeInt = 16,
     stitch_seams: bool = False,
-    dtype: Literal["float32", "uint8", "uint16"] = "float32",
+    dtype: _BakeDtype = "float32",
 ) -> tuple[Image, dict[str, Any]]:
     """Bake a linear `[0, 1]` directional shadow threshold SDF map from 3D geometry and optional 2D keyframes.
 
+    `angles` and `keyframe_angles` also accept one-dimensional NumPy arrays.
     Rasterizes primary `[0, 1]^2` UV texels (ignoring `+1.0` U shifted stacked islands), sweeps directional
     lighting from `0` to `180` degrees in a right-handed `reference_frame` (`+forward` through `+right` to
     `-forward`, matching `kata_toon.shadow_threshold` in `hybrid.wgsl` where `1.0` stays lit, `0.0` stays
     shadowed, and `0.5` crosses at `90` degrees), evaluates `dot(N, L) + bias > 0` with optional BVH raycast
     `self_shadow` / `occluders` and per-region or attribute shadow bias, optionally fuses authored 2D
     `keyframe_masks` paired with `keyframe_angles` (`keyframe_mode="replace"` replaces matching sweep angles
-    without 3D raycasts; `keyframe_mode="blend"` blends 3D and keyframe 2D SDFs by `keyframe_blend` in `[0, 1]`),
+    without 3D raycasts; `keyframe_mode="blend"` blends 3D and keyframe 2D SDFs by `keyframe_blend`),
     computes exact 2D Felzenszwalb-Huttenlocher signed Euclidean distance fields with optional masked Gaussian
     smoothing (`smooth_sigma_px`), enforces optional bilateral UV sweep symmetry across `u = 0.5` (`mirror_u`),
     and dilates exterior gutters (`bleed_px`). Returns `(Image, report)`.
@@ -3076,24 +2648,7 @@ def bake_shadow_sdf(  # noqa: PLR0913
     if not isinstance(geometry, Geometry):
         message = f"bake_shadow_sdf geometry must be a Geometry, got {type(geometry).__name__}"
         raise TypeError(message)
-    opts = _validate_shadow_sdf_scalars(
-        width=width,
-        height=height,
-        uv=uv,
-        elevation_deg=elevation_deg,
-        self_shadow=self_shadow,
-        shadow_bias_m=shadow_bias_m,
-        bias=bias,
-        keyframe_mode=keyframe_mode,
-        keyframe_blend=keyframe_blend,
-        keyframe_cutoff=keyframe_cutoff,
-        smooth_sigma_px=smooth_sigma_px,
-        monotonic=monotonic,
-        mirror_u=mirror_u,
-        bleed_px=bleed_px,
-        stitch_seams=stitch_seams,
-        dtype=dtype,
-    )
+    _check_uv_set_name(uv)
     if "position" not in geometry.point or "point" not in geometry.corner or len(geometry.face.get("size", ())) == 0:
         message = "bake_shadow_sdf requires a polygonal geometry with at least one face"
         raise ValueError(message)
@@ -3106,20 +2661,18 @@ def bake_shadow_sdf(  # noqa: PLR0913
         raise ValueError(message)
     tris = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], None)
     cnorms, use_geom = _resolve_sdf_normals(geometry, normal_source)
-    cbias = _resolve_sdf_corner_bias(geometry, opts["bias"], bias_attr, region_bias)
+    cbias = _resolve_sdf_corner_bias(geometry, bias, bias_attr, region_bias)
     occ_pos, occ_tris = _merge_bake_occluders(occluders)
-    kf_angles, kf_stack = _resolve_sdf_keyframes(
-        keyframe_masks, keyframe_angles, opts["width"], opts["height"], opts["keyframe_cutoff"]
-    )
+    kf_angles, kf_stack = _resolve_sdf_keyframes(keyframe_masks, keyframe_angles, width, height, keyframe_cutoff)
 
-    bleed_in_rust = 0 if opts["stitch_seams"] else opts["bleed_px"]
+    bleed_in_rust = 0 if stitch_seams else bleed_px
     thresholds, mask, report = native.bake_shadow_sdf(
         geometry.point["position"],
         geometry.corner["point"],
         uvs,
         tris,
-        opts["width"],
-        opts["height"],
+        width,
+        height,
         resolved_angles,
         corner_normals=cnorms,
         use_geometric_normals=use_geom,
@@ -3128,31 +2681,31 @@ def bake_shadow_sdf(  # noqa: PLR0913
         occluder_triangles=occ_tris,
         keyframe_angles=kf_angles,
         keyframe_masks=kf_stack,
-        keyframe_mode=opts["keyframe_mode"],
-        keyframe_blend=opts["keyframe_blend"],
-        elevation_deg=opts["elevation_deg"],
+        keyframe_mode=keyframe_mode,
+        keyframe_blend=keyframe_blend,
+        elevation_deg=elevation_deg,
         frame_right=frame_right,
         frame_up=frame_up,
         frame_forward=frame_forward,
-        self_shadow=opts["self_shadow"],
-        shadow_bias_m=opts["shadow_bias_m"],
-        smooth_sigma_px=opts["smooth_sigma_px"],
-        monotonic=opts["monotonic"],
-        mirror_u=opts["mirror_u"],
+        self_shadow=self_shadow,
+        shadow_bias_m=shadow_bias_m,
+        smooth_sigma_px=smooth_sigma_px,
+        monotonic=monotonic,
+        mirror_u=mirror_u,
         bleed_px=bleed_in_rust,
     )
 
-    if opts["stitch_seams"] and opts["bleed_px"] > 0:
+    if stitch_seams and bleed_px > 0:
         thresholds, _ = uv_kernels.uv_bleed_seams(
             thresholds,
             tris,
             geometry.face["size"],
             geometry.corner["point"],
             uvs,
-            radius=opts["bleed_px"],
+            radius=bleed_px,
             stitch_seams=True,
             coverage_mask=mask,
         )
 
     report["uv"] = uv
-    return Image(_from_unit_float(thresholds, opts["dtype"]), "linear"), report
+    return Image(_from_unit_float(thresholds, np.dtype(dtype)), "linear"), report

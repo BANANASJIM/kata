@@ -1,61 +1,20 @@
 """Pattern geometry, membrane preparation and garment inspection."""
 
-import math
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Annotated, Any
 
 import numpy as np
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
-from kata.core.value import Data, Geometry, contains_bool
+from kata.core.arguments import ABOVE_ZERO, AT_LEAST_ZERO, Finite, NonNegative, NonNegativeInt, real
+from kata.core.value import Data, Geometry
 from kata.kernels import native, normals
 from kata.kernels.garment import draft
 from kata.kernels.mesh import extract, topology
 
 _UINT64_MAX = (1 << 64) - 1
-
-
 _VEC3_LEN = 3
-
-
-def _validate_nonneg_real(value: Any, name: str) -> float:
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
-        message = f"{name} must be a real number, got {type(value).__name__}"
-        raise TypeError(message)
-    out = float(value)
-    if not math.isfinite(out) or out < 0.0:
-        message = f"{name} must be finite and non-negative, got {value!r}"
-        raise ValueError(message)
-    return out
-
-
-def _validate_gravity(gravity: Any) -> np.ndarray:
-    if isinstance(gravity, str | bytes | bytearray):
-        message = "gravity must be a 3-vector of finite real numbers"
-        raise TypeError(message)
-    if contains_bool(gravity):
-        message = "gravity must be numeric, not bool"
-        raise TypeError(message)
-    vec = np.asarray(gravity, dtype=np.float64)
-    if vec.shape != (_VEC3_LEN,):
-        message = f"gravity must have shape (3,), got {vec.shape}"
-        raise ValueError(message)
-    if not bool(np.isfinite(vec).all()):
-        message = "gravity must be finite"
-        raise ValueError(message)
-    return vec
-
-
-def _validate_density(density: Any) -> float:
-    if isinstance(density, bool | np.bool_) or not isinstance(density, int | float | np.integer | np.floating):
-        message = "density_kg_m2 must be a finite positive number"
-        raise TypeError(message)
-    value = float(density)
-    if not math.isfinite(value) or value <= 0.0:
-        message = "density_kg_m2 must be positive and finite"
-        raise ValueError(message)
-    return value
 
 
 def _validate_fixed(geometry: Geometry, fixed: str | Sequence[int | str] | selection.Selector) -> list[int]:
@@ -113,10 +72,10 @@ def garment_prepare_soft(  # noqa: PLR0913
     fabric: Data,
     *,
     calibration: Mapping[str, float] | None = None,
-    gravity: Sequence[float] = (0.0, -9.81, 0.0),
+    gravity: Sequence[Finite] = (0.0, -9.81, 0.0),
     fixed: str | Sequence[int | str] | selection.Selector = (),
-    guide_n_m: float = 0.0,
-    thickness_m: float | None = None,
+    guide_n_m: NonNegative = 0.0,
+    thickness_m: NonNegative | None = None,
 ) -> tuple[dict[str, Geometry | Data], dict[str, Any]]:
     """Prepare a membrane with panel-local rest metrics, grain springs, pleat hinges, and machine/elastic cords.
 
@@ -139,10 +98,13 @@ def garment_prepare_soft(  # noqa: PLR0913
     0.1
     """
     props = fabric.value
-    density = _validate_density(props["density_kg_m2"])
-    gravity_vec = _validate_gravity(gravity)
-    guide_val = _validate_nonneg_real(guide_n_m, "guide_n_m")
-    thick_val = _validate_nonneg_real(props["thickness_m"] if thickness_m is None else thickness_m, "thickness_m")
+    density = real(props["density_kg_m2"], "density_kg_m2", ABOVE_ZERO)
+    if len(gravity) != _VEC3_LEN:
+        message = f"gravity needs {_VEC3_LEN} components, got {len(gravity)}"
+        raise ValueError(message)
+    gravity_vec = np.asarray(gravity, dtype=np.float64)
+    if thickness_m is None:
+        thickness_m = real(props["thickness_m"], "thickness_m", AT_LEAST_ZERO)
     fixed_ids = _validate_fixed(geometry, fixed)
     factors = calibration or {}
     unknown = factors.keys() - {"area_n_m", "tension_n_m", "bending_nm"}
@@ -177,8 +139,8 @@ def garment_prepare_soft(  # noqa: PLR0913
         {
             **sheet,
             "fixed": fixed_ids,
-            "thickness_m": thick_val,
-            "guide_n_m": guide_val,
+            "thickness_m": thickness_m,
+            "guide_n_m": guide_n_m,
             "bending_nm": float(np.mean(props["bend_nm"])) * factors.get("bending_nm", 1.0),
             "loads_n": {str(int(pid)): load.tolist() for pid, load in zip(geometry.point["id"], loads, strict=True)},
         }
@@ -272,7 +234,7 @@ def garment_fold(
 
 
 @register(id="garment_shell")
-def garment_shell(geometry: Geometry, *, thickness_m: float) -> Geometry:
+def garment_shell(geometry: Geometry, *, thickness_m: NonNegative) -> Geometry:
     """Add a lining and rim. The outer sheet keeps its point and face IDs.
 
     See also: `surface.surface_shell`, `surface.surface_offset`, `shape.offset`.
@@ -395,19 +357,12 @@ def _panel_faces(
 
 
 def _panel_offsets(names: list[str], offset_m: float | Mapping[str, float]) -> np.ndarray:
-    if isinstance(offset_m, Mapping) and set(offset_m) != set(names):
+    if not isinstance(offset_m, Mapping):
+        return np.full(len(names), offset_m)
+    if set(offset_m) != set(names):
         message = f"offset_m needs one distance per panel: {names}"
         raise ValueError(message)
-    distances = np.array(
-        [
-            _validate_nonneg_real(offset_m[name] if isinstance(offset_m, Mapping) else offset_m, "offset_m")
-            for name in names
-        ]
-    )
-    if (distances == 0).any():
-        message = "offset_m must be positive to separate the sheet from the carrier"
-        raise ValueError(message)
-    return distances
+    return np.array([offset_m[name] for name in names])
 
 
 def _draft_positions(body: Geometry, layout: draft.Cut, distances: np.ndarray, smooth_iters: int) -> np.ndarray:
@@ -469,10 +424,10 @@ def draft_from_body(  # noqa: PLR0913
     | str
     | Sequence[int | str]
     | selection.Selector,
-    offset_m: float | Mapping[str, float] = 0.004,
-    ease: float | tuple[float, float] = 1.0,
+    offset_m: Annotated[float | Mapping[str, float], ABOVE_ZERO] = 0.004,
+    ease: Annotated[float | Sequence[float], ABOVE_ZERO] = 1.0,
     seams: bool = True,
-    smooth_iters: int = 2,
+    smooth_iters: NonNegativeInt = 2,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Draft fitted panels from face regions, stable face IDs, or face `Selector` expressions with SLIM rest patterns.
 
@@ -500,20 +455,9 @@ def draft_from_body(  # noqa: PLR0913
     >>> sheet.face["region/front"].tolist(), report["self_crossings"]
     ([True], 0)
     """
-    if not isinstance(seams, bool | np.bool_):
-        message = "seams must be a bool"
-        raise TypeError(message)
-    if isinstance(smooth_iters, bool | np.bool_) or not isinstance(smooth_iters, int | np.integer) or smooth_iters < 0:
-        message = "smooth_iters must be a non-negative integer"
-        raise ValueError(message)
     scales = np.asarray(ease)
-    if (
-        contains_bool(ease)
-        or scales.dtype.kind not in "iuf"
-        or scales.shape not in ((), (2,))
-        or not np.all(np.isfinite(scales) & (scales > 0))
-    ):
-        message = "ease must be a positive finite scale or pair of scales"
+    if scales.shape not in ((), (2,)):
+        message = "ease needs one scale or a pair of scales"
         raise ValueError(message)
     names, labels, borders = _panel_faces(body, panels)
     distances = _panel_offsets(names, offset_m)

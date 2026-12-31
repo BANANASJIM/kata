@@ -16,7 +16,7 @@ flowchart TB
   INS["kata/inspect.py"] --> VW & VAL
   IO["kata/io"] --> REC & EV & VAL & KER
   VW["kata/view, kata/record.py"] --> EV & VAL & KER
-  AL["kata/core<br/>algorithm, asset"] --> VAL
+  AL["kata/core<br/>algorithm, arguments, asset"] --> VAL
   REC["kata/core<br/>recipe, store"] --> VAL
   GEO["kata/geometry"] --> VAL & KER
   EV["kata/core<br/>events"]
@@ -70,6 +70,10 @@ First look for what exists: `kata.spec(search="...")` for steps and queries, the
 | Something for one character | Outside this repository |
 
 An algorithm takes values as inputs. Everything else it depends on is a parameter that can be written as JSON, including thresholds, random seeds and the backend. Its spec is read from its signature and docstring, so do not describe it a second time elsewhere.
+
+Declare scalar limits in the signature with `Annotated[float, Range(gt=0)]` or the aliases in [core/arguments.py](../python/kata/core/arguments.py). Use `Literal` for choices. Registered steps and queries check these arguments and expose their ranges and options through `kata.spec(id)["parameters"]`. A checked float must be finite, and an int requires an integer type. NumPy scalars work like their Python equivalents. Booleans are distinct from numbers. Keep checks that depend on geometry or relationships between arguments in the algorithm.
+
+A single `Range` applies to every number in a parameter, including sequence items and mapping values. For example, `Annotated[float | Sequence[float], Range(gt=0)]` takes one positive number or a sequence of them. A string `Literal` alternative such as `"auto"` remains a choice. Registration rejects unsupported placements (including variadic parameters), conflicting bounds and invalid defaults. Other `Annotated` metadata leaves the underlying input type and choices intact.
 
 ## Rules that must hold
 

@@ -157,395 +157,395 @@ Each built-in algorithm or query is imported directly from its module and can be
 
 Read anatomy and standardize imported parts. Import via `from kata.algorithms.anatomy import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `anatomy` | query | Read landmarks, curves, sections and anthropometric measurements on the supplied parts in rest space. |
-| `annotate` | query | Standardize imported parts and return external-read keys plus the annotation report. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `anatomy` | query | Read landmarks, curves, sections and anthropometric measurements on the supplied parts in rest space. | — |
+| `annotate` | query | Standardize imported parts and return external-read keys plus the annotation report. | — |
 
 ### `kata.algorithms.body`
 
 Fit anatomy and edit body proportions. Import via `from kata.algorithms.body import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `body_proportion` | step | Edit segment lengths, profiles, joint targets and an optional continuous skin mesh. |
-| `cuff_check` | query | Measure modular basemodel open-loop cuffs: vertex counts, planarity, edge lengths, symmetry and alignment. |
-| `muscle_profile` | step | Shape each shell along long_axis with transverse width_axis and fixed points. |
-| `muscle_shape` | step | Taper a muscle between two patches of points by relative surface distance. |
-| `structure_align` | step | Fit segment bones under closed skin and carry their muscles to target joints in metres. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `body_proportion` | step | Edit segment lengths, profiles, joint targets and an optional continuous skin mesh. | `cuff_mode: Literal['rigid', 'fixed']` |
+| `cuff_check` | query | Measure modular basemodel open-loop cuffs: vertex counts, planarity, edge lengths, symmetry and alignment. | `symmetry_axis: Literal['x', 'y', 'z']` |
+| `muscle_profile` | step | Shape each shell along long_axis with transverse width_axis and fixed points. | — |
+| `muscle_shape` | step | Taper a muscle between two patches of points by relative surface distance. | — |
+| `structure_align` | step | Fit segment bones under closed skin and carry their muscles to target joints in metres. | — |
 
 ### `kata.algorithms.connect`
 
 Making one geometry follow others. Import via `from kata.algorithms.connect import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `bind` | step | Capture how `driven` sits on its supports; `follow` reads the binding. Each support goes by a name. |
-| `follow` | step | Carry `driven` with its supports from where the binding captured them. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `bind` | step | Capture how `driven` sits on its supports; `follow` reads the binding. Each support goes by a name. | — |
+| `follow` | step | Carry `driven` with its supports from where the binding captured them. | — |
 
 ### `kata.algorithms.curve`
 
 Part-agnostic directed-tree curve RMF resampling, spatial field deformation, and curve modifiers. Import via `from kata.algorithms.curve import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `align_normal` | step | Align `point["curve_normal"]` to `surface` outward normals blended along `curve_u` into Wang 2008 RMF. |
-| `clump` | step | Apply generic multi-level hierarchical curve clumping with profile ramp, twist, and group isolation. |
-| `curl_noise_3d` | query | Evaluate deterministic RMS-normalized divergence-free 3D curl-noise vectors at `(N, 3)` positions. |
-| `curve_braid` | step | Weave unbranched spine curves into surface-seated, interlocked multi-strand braids in local RMF space. |
-| `curve_clump_bundle` | step | Expand directed-tree curves into multi-blade bundles along continuous root-to-tip paths. |
-| `curve_curvature` | query | Measure read-only discrete arc-length curvature diagnostics across every directed-tree curve chain. |
-| `curve_fair` | step | Fair directed-tree curves with an unconditionally stable SPD screened biharmonic solver. |
-| `curve_field_deform` | step | Deform directed-tree curves by shared Eulerian wave, 3D curl-noise, vortex, gravity, and radial fields. |
-| `curve_gather` | step | Gather selected curves into a ponytail or tied bundle at a fraction of each length or a shared plane. |
-| `curve_helix` | step | Curl selected strands into single or multi-ribbon tapered drill helices in local RMF space. |
-| `curve_indent_by_collider` | step | Press directed curves inward toward an impenetrable backing `surface` beneath external `pressers`. |
-| `curve_knot` | step | Generate parametric folded-loop, rosette, figure-eight, torus-coil, or bun directed-tree curves. |
-| `curve_resample` | step | Resample directed-tree curves along arc length with spline interpolation, curvature adaptation, and RMF. |
-| `curve_resolve_overlap` | step | Resolve curve-to-curve overlaps with a deterministic BVH iterative PBD clearance solver. |
-| `curve_sub_strands` | step | Generate secondary sub-strand curves offset in local RMF frame with deterministic 3D curl-noise jitter. |
-| `curve_wrap_surface` | step | Wrap uniformly angularly spaced spiral/loop curves around a target manifold shell `surface`. |
-| `interpolate_guides` | step | Interpolate guide curves onto scattered `roots` via group-isolated kNN in local surface tangent frames. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `align_normal` | step | Align `point["curve_normal"]` to `surface` outward normals blended along `curve_u` into Wang 2008 RMF. | `min_inner_clearance_m: float >= 0 \| None`, `max_outer_clearance_m: float >= 0 \| None` |
+| `clump` | step | Apply generic multi-level hierarchical curve clumping with profile ramp, twist, and group isolation. | `clump_count: int >= 1 \| None`, `twist_deg: float finite`, `crossover_rate: float [0, 1]`, `seed: int [0, 18446744073709551615]` |
+| `curl_noise_3d` | query | Evaluate deterministic RMS-normalized divergence-free 3D curl-noise vectors at `(N, 3)` positions. | `kind: Literal['perlin', 'simplex', 'cellular', 'value']`, `seed: int [-2147483648, 2147483647]`, `frequency: float > 0`, `octaves: int >= 1`, `lacunarity: float > 0`, `gain: float >= 0` |
+| `curve_braid` | step | Weave unbranched spine curves into surface-seated, interlocked multi-strand braids in local RMF space. | `pattern: Literal['three_strand', 'fishtail', 'french', 'dutch', 'rope_twist', 'four_strand_flat', 'four_strand_round']`, `crossings: float > 0 \| None`, `width_m: float > 0 \| None`, `depth_m: float > 0 \| None`, `taper: float [0, 1]`, `start_u: float [0, 1]`, `end_u: float [0, 1]`, `samples: int >= 4 \| None`, `strand_width_scale: float > 0`, `feed_pairs: int >= 0`, `feed_end_u: float (0, 1] \| None`, `tightness: float [0, 1]`, `strand_bank_deg: float [-85, 85]`, `flatten_ratio: float (0, 1] \| None`, `seat_clearance_m: float >= 0` |
+| `curve_clump_bundle` | step | Expand directed-tree curves into multi-blade bundles along continuous root-to-tip paths. | `flank_count: int >= 0`, `flank_spread_scale: float >= 0`, `flank_width_scale: float > 0`, `flank_length_stagger: float [0, 0.8]`, `flank_phase_jitter: float [0, 1]`, `flank_tip_splay: float >= 0`, `liner_count: int >= 0`, `liner_offset_m: float >= 0`, `liner_width_scale: float > 0`, `detail_count: int >= 0`, `detail_curl_amplitude_m: float >= 0`, `detail_curl_frequency: float > 0`, `detail_width_scale: float > 0`, `asymmetry: float [0, 1]`, `seed: int [-2147483648, 2147483647]` |
+| `curve_curvature` | query | Measure read-only discrete arc-length curvature diagnostics across every directed-tree curve chain. | — |
+| `curve_fair` | step | Fair directed-tree curves with an unconditionally stable SPD screened biharmonic solver. | `smooth: float >= 0`, `laplacian_weight: float >= 0 \| None`, `biharmonic_weight: float >= 0 \| None`, `transport: Literal['rmf', 'none']` |
+| `curve_field_deform` | step | Deform directed-tree curves by shared Eulerian wave, 3D curl-noise, vortex, gravity, and radial fields. | `wave_amplitude: float finite`, `wave_frequency: float finite`, `wave_direction: Sequence[float] finite`, `wave_axis: Sequence[float] finite`, `wave_phase: float finite`, `curl_amplitude: float finite`, `curl_frequency: float finite`, `curl_seed: int [-2147483648, 2147483647]`, `curl_octaves: int [-2147483648, 2147483647]`, `curl_lacunarity: float finite`, `curl_gain: float finite`, `curl_kind: Literal['perlin', 'simplex', 'cellular', 'value']`, `vortex_angle_deg: float finite`, `vortex_origin: Sequence[float] finite`, `vortex_axis: Sequence[float] finite`, `vortex_falloff_m: float > 0 \| None`, `gravity: (float \| Sequence[float]) finite`, `radial_expand: float finite`, `radial_origin: Sequence[float] finite`, `start_u: float finite`, `end_u: float finite`, `envelope_power: float > 0`, `transport: Literal['rmf', 'none']` |
+| `curve_gather` | step | Gather selected curves into a ponytail or tied bundle at a fraction of each length or a shared plane. | `center: Sequence[float] finite`, `axis: Sequence[float] finite \| None`, `cinch_mode: Literal['u_norm', 'plane']`, `radius_m: float >= 0`, `gather_u: float [0, 1]`, `width_before: float > 0`, `width_after: float > 0`, `strength: float [0, 1]`, `flare: float finite`, `min_clearance_m: float >= 0` |
+| `curve_helix` | step | Curl selected strands into single or multi-ribbon tapered drill helices in local RMF space. | `radius_m: (float \| Sequence[float]) >= 0`, `turns: float finite`, `pitch_m: float > 0 \| None`, `eccentricity: float [0, 1]`, `phase_deg: float finite`, `spatial_phase: float finite`, `taper: float [0, 1]`, `taper_power: float > 0`, `start_u: float [0, 1]`, `end_u: float [0, 1]`, `ramp_u: float >= 0`, `handedness: float finite`, `strands: int >= 1`, `strand_phase_offset_deg: float finite \| None`, `strand_radius_scale: (float \| Sequence[float]) > 0 \| None`, `normal_mode: Optional[Literal['cone_tangent', 'outward', 'rmf']]`, `ribbon_bank_deg: float [-180, 180]` |
+| `curve_indent_by_collider` | step | Press directed curves inward toward an impenetrable backing `surface` beneath external `pressers`. | `min_surface_clearance_m: float >= 0`, `presser_clearance_m: float >= 0`, `band_falloff_m: float > 0`, `thickness_compress: float [0, 1]`, `shoulder_bulge: float >= 0`, `transport: Literal['rmf', 'none']` |
+| `curve_knot` | step | Generate parametric folded-loop, rosette, figure-eight, torus-coil, or bun directed-tree curves. | `pattern: Literal['rosette', 'figure_eight', 'torus_coil', 'folded_bun']`, `center: Sequence[float] finite`, `axis: Sequence[float] finite \| None`, `up: Sequence[float] finite \| None`, `radius_m: float > 0`, `lobes: int >= 1`, `layers: int >= 1`, `turns: float > 0`, `samples: int >= 8`, `width_m: float > 0`, `thickness_m: float > 0`, `tuck_center: float [0, 0.9]`, `overlap_lift_m: float >= 0`, `ribbon_roll_deg: float [-85, 85]`, `tilt_deg: float [-60, 60]`, `seat_offset_m: float >= 0` |
+| `curve_resample` | step | Resample directed-tree curves along arc length with spline interpolation, curvature adaptation, and RMF. | `step_m: float > 0 \| None`, `count: int >= 2 \| None`, `curvature_weight: float >= 0`, `max_turn_deg: float (0, 180) \| None`, `interpolation: Literal['linear', 'catmull_rom', 'cubic_bspline']` |
+| `curve_resolve_overlap` | step | Resolve curve-to-curve overlaps with a deterministic BVH iterative PBD clearance solver. | `min_clearance_m: float >= 0`, `min_surface_clearance_m: float >= 0`, `radius_mode: Literal['thickness', 'width', 'anisotropic']`, `iterations: int >= 1`, `stiffness: float (0, 1]`, `root_pin_u: float [0, 1]`, `root_fade_u: float [0, 1]`, `max_push_m: float > 0 \| None`, `convergence_tol_m: float >= 0`, `transport: Literal['rmf', 'none']` |
+| `curve_sub_strands` | step | Generate secondary sub-strand curves offset in local RMF frame with deterministic 3D curl-noise jitter. | `count: int >= 1`, `width_scale: float > 0`, `thickness_scale: float >= 0`, `lateral_offset_m: float >= 0 \| None`, `normal_offset_m: float finite`, `jitter_amplitude_m: float >= 0`, `jitter_frequency: float finite`, `root_taper: float > 0`, `tip_taper: float >= 0`, `seed: int [-2147483648, 2147483647]` |
+| `curve_wrap_surface` | step | Wrap uniformly angularly spaced spiral/loop curves around a target manifold shell `surface`. | `strands: int >= 1`, `turns: float > 0`, `samples: int >= 4`, `axis: Sequence[float] finite \| None`, `origin: Sequence[float] finite \| None`, `clearance_m: float >= 0`, `width_m: float > 0`, `thickness_m: float > 0`, `start_latitude_deg: float (-89, 89)`, `end_latitude_deg: float (-89, 89)`, `phase_deg: float finite`, `handedness: float finite`, `layer_step_m: float >= 0`, `tuck_depth_m: float >= 0`, `tuck_u: float (0, 0.5]` |
+| `interpolate_guides` | step | Interpolate guide curves onto scattered `roots` via group-isolated kNN in local surface tangent frames. | `k: int >= 1`, `length_jitter: float [0, 1)`, `seed: int [0, 18446744073709551615]` |
 
 ### `kata.algorithms.deform`
 
 Deforming geometries and skeletons with smooth fields and per-vertex displacements. Import via `from kata.algorithms.deform import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `cage_bind` | step | Bind target `geometry` points to a tetrahedral or surface `cage`. |
-| `cage_deform` | step | Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`. |
-| `deform` | step | Deform a geometry with a resolved field `Data`, updating normals, morphs and any `rest` shape. |
-| `deform_field` | step | Resolve field terms and optional controls into a world-coordinate field Data. |
-| `deform_residual` | step | Add only the deformation that following supports did not already give a driven geometry. |
-| `deform_skeleton` | step | Move skeleton joints to follow a deformed skinned geometry and update inverse bind matrices. |
-| `displace` | step | Apply raw per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape. |
-| `displace_points` | query | Read-only query: where `points` `(N, 3)` would move under a resolved `field`. |
-| `envelope_relief` | step | Transfer smooth, silhouette-preserving relief from enclosed or nearby obstacle layers onto `geometry`. |
-| `geodesic_weights` | query | Compute surface weights for handles named by the caller, one column per handle. |
-| `harmonic_pose` | step | Re-pose an unrigged surface with harmonic handle weights and dual quaternion skinning. |
-| `patch_sculpt` | step | Lift, slide and roll a drifting crest on a rectangular quad patch. |
-| `rbf_warp` | step | Warp a `Geometry` or `Skeleton` with a 3D sparse-landmark RBF + affine spatial warp. |
-| `resolve_clearance` | step | Push overlapping layers clear of obstacles and report remaining vertex and face crossings. |
-| `surface_conform` | step | Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff. |
-| `surface_relax` | step | Relax `geometry` along `target` with optional X=0 symmetry and 1D feature-curve locks, preserving attributes. |
-| `transfer_morphs` | step | Refit the mouth shapes, blinks and other morphs of one character to another shape of the same mesh. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `cage_bind` | step | Bind target `geometry` points to a tetrahedral or surface `cage`. | `method: Literal['auto', 'tet', 'mvc', 'green', 'surface']`, `exterior: Literal['rigid', 'affine']` |
+| `cage_deform` | step | Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`. | `transport: Literal['surface', 'vertex', 'none']` |
+| `deform` | step | Deform a geometry with a resolved field `Data`, updating normals, morphs and any `rest` shape. | — |
+| `deform_field` | step | Resolve field terms and optional controls into a world-coordinate field Data. | — |
+| `deform_residual` | step | Add only the deformation that following supports did not already give a driven geometry. | — |
+| `deform_skeleton` | step | Move skeleton joints to follow a deformed skinned geometry and update inverse bind matrices. | — |
+| `displace` | step | Apply raw per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape. | `transport: Literal['surface', 'vertex']` |
+| `displace_points` | query | Read-only query: where `points` `(N, 3)` would move under a resolved `field`. | — |
+| `envelope_relief` | step | Transfer smooth, silhouette-preserving relief from enclosed or nearby obstacle layers onto `geometry`. | — |
+| `geodesic_weights` | query | Compute surface weights for handles named by the caller, one column per handle. | `mode: Literal['harmonic', 'voronoi']` |
+| `harmonic_pose` | step | Re-pose an unrigged surface with harmonic handle weights and dual quaternion skinning. | `mode: Literal['harmonic', 'voronoi']` |
+| `patch_sculpt` | step | Lift, slide and roll a drifting crest on a rectangular quad patch. | `edge: Optional[Literal['left', 'right']]`, `normal_mode: Literal['row', 'surface']` |
+| `rbf_warp` | step | Warp a `Geometry` or `Skeleton` with a 3D sparse-landmark RBF + affine spatial warp. | `kernel: Literal['thin_plate', 'biharmonic', 'wendland']` |
+| `resolve_clearance` | step | Push overlapping layers clear of obstacles and report remaining vertex and face crossings. | — |
+| `surface_conform` | step | Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff. | `falloff: Literal['arap', 'poisson', 'harmonic']`, `transport: Literal['surface', 'vertex']` |
+| `surface_relax` | step | Relax `geometry` along `target` with optional X=0 symmetry and 1D feature-curve locks, preserving attributes. | `mode: Literal['laplacian', 'equalize', 'isotropic']`, `boundary: Literal['fix', 'slide', 'free']`, `transport: Literal['surface', 'vertex']` |
+| `transfer_morphs` | step | Refit the mouth shapes, blinks and other morphs of one character to another shape of the same mesh. | — |
 
 ### `kata.algorithms.expression`
 
 Bake expression controls, compose named poses and audit surface motion. Import via `from kata.algorithms.expression import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `expression_bind` | step | Bake named controls from basis morphs, landmark curves and moved regions into `morph/expression.<name>`. |
-| `expression_check` | query | Audit morph motion against explicit grouped controls and compounds. Joint motion requires a rig and is excluded. |
-| `expression_mix` | step | Merge expression tables and mix named poses from morphs, joint turns and other expressions. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `expression_bind` | step | Bake named controls from basis morphs, landmark curves and moved regions into `morph/expression.<name>`. | — |
+| `expression_check` | query | Audit morph motion against explicit grouped controls and compounds. Joint motion requires a rig and is excluded. | — |
+| `expression_mix` | step | Merge expression tables and mix named poses from morphs, joint turns and other expressions. | — |
 
 ### `kata.algorithms.face`
 
 Eye, brow and mouth rigs, facial layers and measurements. Import via `from kata.algorithms.face import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `brow_rig` | step | Move the brow ridges and cheeks while holding the eye rims still. |
-| `eye_fit` | query | Read an eye off a drawing: lids traced in pixels from the inner to the outer corner, and boxes around its parts. |
-| `eye_gaze` | step | Turn the eyes by degrees or aim at a world point, blink, smile, and take the lids along. |
-| `eye_layers` | step | Build the eye behind the lids of a face from `eye_rig`: iris, pupil, highlight, cornea, white, inner lid, shadow. |
-| `eye_rig` | step | Make the eyelids of a face blink, smile and follow the gaze, and give it joints for the eyes. |
-| `face_measure` | query | Measure an explicit rig, optionally sampling expression closures and iris travel. |
-| `mouth_layers` | step | Build all-quad oral cavity, stylized upper/lower dental arches, and tongue anchored to `whole["mouth"]`. |
-| `mouth_rig` | step | Seal the resting lip profile, tag mouth curves, and author VRM 1.0 viseme and expression morphs. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `brow_rig` | step | Move the brow ridges and cheeks while holding the eye rims still. | — |
+| `eye_fit` | query | Read an eye off a drawing: lids traced in pixels from the inner to the outer corner, and boxes around its parts. | — |
+| `eye_gaze` | step | Turn the eyes by degrees or aim at a world point, blink, smile, and take the lids along. | — |
+| `eye_layers` | step | Build the eye behind the lids of a face from `eye_rig`: iris, pupil, highlight, cornea, white, inner lid, shadow. | — |
+| `eye_rig` | step | Make the eyelids of a face blink, smile and follow the gaze, and give it joints for the eyes. | — |
+| `face_measure` | query | Measure an explicit rig, optionally sampling expression closures and iris travel. | — |
+| `mouth_layers` | step | Build all-quad oral cavity, stylized upper/lower dental arches, and tongue anchored to `whole["mouth"]`. | — |
+| `mouth_rig` | step | Seal the resting lip profile, tag mouth curves, and author VRM 1.0 viseme and expression morphs. | — |
 
 ### `kata.algorithms.garment`
 
 Pattern geometry, membrane preparation and garment inspection. Import via `from kata.algorithms.garment import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `draft_from_body` | step | Draft fitted panels from face regions, stable face IDs, or face `Selector` expressions with SLIM rest patterns. |
-| `garment_align` | step | Fit a similarity to XYZ, point IDs, landmark names, or single-point `Selector` mappings. |
-| `garment_assemble` | step | Sample panel rows in XYZ against flat rest dimensions in metres. Seams pair named interfaces. |
-| `garment_fold` | step | Displace along normals by fold depth in metres around UV polylines. |
-| `garment_measure` | query | Inspect strain and self crossings. Supply the pattern for panel and sewing metrics. |
-| `garment_prepare_soft` | step | Prepare a membrane with panel-local rest metrics, grain springs, pleat hinges, and machine/elastic cords. |
-| `garment_seam_anchors` | query | Sample a seam or interface by fractional material arc length as stable face anchors. |
-| `garment_shell` | step | Add a lining and rim. The outer sheet keeps its point and face IDs. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `draft_from_body` | step | Draft fitted panels from face regions, stable face IDs, or face `Selector` expressions with SLIM rest patterns. | `offset_m: (float \| Mapping[str, float]) > 0`, `ease: (float \| Sequence[float]) > 0`, `smooth_iters: int >= 0` |
+| `garment_align` | step | Fit a similarity to XYZ, point IDs, landmark names, or single-point `Selector` mappings. | — |
+| `garment_assemble` | step | Sample panel rows in XYZ against flat rest dimensions in metres. Seams pair named interfaces. | — |
+| `garment_fold` | step | Displace along normals by fold depth in metres around UV polylines. | — |
+| `garment_measure` | query | Inspect strain and self crossings. Supply the pattern for panel and sewing metrics. | — |
+| `garment_prepare_soft` | step | Prepare a membrane with panel-local rest metrics, grain springs, pleat hinges, and machine/elastic cords. | `gravity: Sequence[float] finite`, `guide_n_m: float >= 0`, `thickness_m: float >= 0 \| None` |
+| `garment_seam_anchors` | query | Sample a seam or interface by fractional material arc length as stable face anchors. | — |
+| `garment_shell` | step | Add a lining and rim. The outer sheet keeps its point and face IDs. | `thickness_m: float >= 0` |
 
 ### `kata.algorithms.hair`
 
 Anime hair guide construction, closed-section card sweeping, continuous canopy detachment, and rail lofting. Import via `from kata.algorithms.hair import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `hair_canopy` | step | Sweep a canopy that splits into locks at `split_u` and check it against optional `body` and `cover` surfaces. |
-| `hair_cards` | step | Sweep directed-tree edge-curve `Geometry` IR into anime hair cards with manifold Y-splits and dual UV. |
-| `hair_guides` | step | Build directed-tree edge-curve `Geometry` IR with standard curve attributes and region masks. |
-| `hair_sheet` | step | Loft paired left/right directed edge-curve rails sharing the `hair_cards` section, tip, and dual UV core. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `hair_canopy` | step | Sweep a canopy that splits into locks at `split_u` and check it against optional `body` and `cover` surfaces. | `split_u: (float \| Sequence[float]) (0, 1)`, `flute_depth: (float \| Sequence[float \| Sequence[float]] \| Mapping[str \| int, float \| Sequence[float]]) [0, 1]`, `seam_depth_m: float >= 0 \| None`, `section: Literal['flat', 'crescent', 'diamond', 'blade', 'm_ridge', 'wedge']`, `grooves: int [0, 4]`, `groove_depth: float [0, 1]`, `groove_open_u: float [0, 1]`, `tip: Optional[Literal['welded_point', 'quad_chisel', 'blunt_cap']]`, `tip_width: float [0, 1] \| None`, `tip_thickness: float [0, 1] \| None`, `taper_from: float [0, 1) \| None`, `root_flatness: float [0, 1]`, `cut_tip: Literal['feathered', 'blunt']`, `max_turn_deg: float (0, 180) \| None`, `root_thickness_floor: float [0, 1]`, `uv_pad: float [0, 0.45)`, `uv_layout: Literal['single_row', 'atlas_rows', 'shared_slots']`, `uv_density: Literal['area', 'equal']`, `uv_slots: int >= 1`, `release_aspect: float > 0`, `release_rings: int [1, 64]`, `custom_section: Sequence[Sequence[float]] finite \| None`, `custom_creases: Sequence[int] >= 0 \| None` |
+| `hair_cards` | step | Sweep directed-tree edge-curve `Geometry` IR into anime hair cards with manifold Y-splits and dual UV. | `section: Literal['flat', 'crescent', 'diamond', 'blade', 'm_ridge', 'wedge']`, `grooves: int [0, 4]`, `groove_depth: float [0, 1]`, `groove_open_u: float [0, 1]`, `tip: Optional[Literal['welded_point', 'quad_chisel', 'blunt_cap']]`, `tip_width: float [0, 1] \| None`, `tip_thickness: float [0, 1] \| None`, `taper_from: float [0, 1) \| None`, `root_flatness: float [0, 1]`, `cut_tip: Literal['feathered', 'blunt']`, `max_turn_deg: float (0, 180) \| None`, `root_thickness_floor: float [0, 1]`, `uv_pad: float [0, 0.45)`, `uv_layout: Literal['single_row', 'atlas_rows', 'shared_slots']`, `uv_density: Literal['area', 'equal']`, `uv_slots: int >= 1`, `release_aspect: float > 0`, `release_rings: int [1, 64]`, `custom_section: Sequence[Sequence[float]] finite \| None`, `custom_creases: Sequence[int] >= 0 \| None` |
+| `hair_guides` | step | Build directed-tree edge-curve `Geometry` IR with standard curve attributes and region masks. | — |
+| `hair_sheet` | step | Loft paired left/right directed edge-curve rails sharing the `hair_cards` section, tip, and dual UV core. | `section: Literal['flat', 'crescent', 'diamond', 'blade', 'm_ridge', 'wedge']`, `tip: Literal['welded_point', 'quad_chisel', 'blunt_cap']`, `thickness_m: float >= 0 \| None`, `root_flatness: float [0, 1]`, `root_thickness_floor: float [0, 1]`, `samples: int >= 2 \| None`, `uv_pad: float [0, 0.45)`, `uv_layout: Literal['single_row', 'atlas_rows', 'shared_slots']`, `uv_density: Literal['area', 'equal']`, `uv_slots: int >= 1`, `custom_section: Sequence[Sequence[float]] finite \| None`, `custom_creases: Sequence[int] >= 0 \| None` |
 
 ### `kata.algorithms.layer`
 
 Draw strokes on a surface, and seat or transfer motion to layers over it. Import via `from kata.algorithms.layer import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `layer_seat` | step | Seat a rigid base region along the outward axis on a driver region. |
-| `layer_strip` | step | Draw strokes on a surface from a few points and widths: eyelash, eyeliner, eyelid crease, brow, lips, trim. |
-| `layer_transfer` | step | Take skin and morphs from a driver, at stable face anchors or at the nearest points of one of its regions. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `layer_seat` | step | Seat a rigid base region along the outward axis on a driver region. | — |
+| `layer_strip` | step | Draw strokes on a surface from a few points and widths: eyelash, eyeliner, eyelid crease, brow, lips, trim. | — |
+| `layer_transfer` | step | Take skin and morphs from a driver, at stable face anchors or at the nearest points of one of its regions. | — |
 
 ### `kata.algorithms.mesh`
 
 Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliver and others) and queries. Import via `from kata.algorithms.mesh import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `boundary_loops` | query | Ordered stable point IDs of each closed open-boundary loop. UV seams are not boundaries. |
-| `cap_holes` | step | Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding. |
-| `combine` | step | Join geometries into one mesh, optionally welding them where they meet, such as a head to a body at the neck. |
-| `cull_faces` | step | Remove faces occluded behind one or more cover geometries, such as skin hidden under layered clothes. |
-| `extract_faces` | step | Extract a face subset by face IDs, a named face region, a `Selector`, or a seam loop and kept point. |
-| `flip_caps` | step | Flip outer edges of interior three-face caps until none remain or caps repeat. |
-| `flip_faces` | step | Turn faces over, so that they look the other way: reverse their winding and flip their normals. |
-| `intersecting_faces` | query | Where a surface passes through itself, or through `b`: pairs of stable face IDs, each pair once. |
-| `intersecting_faces_diff` | query | Compare crossing and touching polygon face pairs before and after an edit by stable face ID. |
-| `intersecting_pairs` | query | Batched triangle intersection checks across named geometries, building each BVH once in parallel. |
-| `locate` | query | Tell which place of the model faces are, and how to look at it: for the IDs a report or a query gives. |
-| `mirror` | step | Make the other side: a right hand, foot, eye, ear or sleeve from the left one, with its skeleton and its names. |
-| `ray_hits` | query | Shoot rays `(origins, directions)` at a surface, or at one `face["region/<name>"]`, and say where they hit. |
-| `repetition_report` | query | Measure boundary extrema and compare ordered tracks at common arc-length stations. |
-| `seam_check` | query | Validate two open polygon geometries across an open boundary interface before welding. |
-| `seam_sync` | step | Fit the open border of `target` to that of `source`, closing the gap at a neck or wrist; no point or ID changes. |
-| `set_deliver` | step | Say whether a part is finished: `True` exports it, `False` keeps it out of every exported file. |
-| `set_landmarks` | step | Name places on the surface by point ID, existing landmark, single-point name/selector, or closest XYZ. |
-| `sheets` | step | Connect named sample grids into one triangulated Geometry with station-based stable IDs. |
-| `stitch_seam` | step | Align, blend, unify normals, skin weights and UV orientation, and weld or keep-split `part` onto `host`. |
-| `symmetry_map` | query | Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`. |
-| `tag_region` | step | Name a line of edges or a group of faces, so that later steps can take the name for point, edge or face IDs. |
-| `vertex_normals` | query | Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams. |
-| `weld` | step | Merge points with equal positions into the first of them, to close seams that only look closed. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `boundary_loops` | query | Ordered stable point IDs of each closed open-boundary loop. UV seams are not boundaries. | — |
+| `cap_holes` | step | Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding. | — |
+| `combine` | step | Join geometries into one mesh, optionally welding them where they meet, such as a head to a body at the neck. | — |
+| `cull_faces` | step | Remove faces occluded behind one or more cover geometries, such as skin hidden under layered clothes. | `mode: Literal['visibility', 'rays', 'inside']` |
+| `extract_faces` | step | Extract a face subset by face IDs, a named face region, a `Selector`, or a seam loop and kept point. | — |
+| `flip_caps` | step | Flip outer edges of interior three-face caps until none remain or caps repeat. | — |
+| `flip_faces` | step | Turn faces over, so that they look the other way: reverse their winding and flip their normals. | — |
+| `intersecting_faces` | query | Where a surface passes through itself, or through `b`: pairs of stable face IDs, each pair once. | — |
+| `intersecting_faces_diff` | query | Compare crossing and touching polygon face pairs before and after an edit by stable face ID. | — |
+| `intersecting_pairs` | query | Batched triangle intersection checks across named geometries, building each BVH once in parallel. | — |
+| `locate` | query | Tell which place of the model faces are, and how to look at it: for the IDs a report or a query gives. | — |
+| `mirror` | step | Make the other side: a right hand, foot, eye, ear or sleeve from the left one, with its skeleton and its names. | `axis: Literal['x', 'y', 'z']`, `uv_mode: Literal['flip', 'offset_u', 'keep']` |
+| `ray_hits` | query | Shoot rays `(origins, directions)` at a surface, or at one `face["region/<name>"]`, and say where they hit. | — |
+| `repetition_report` | query | Measure boundary extrema and compare ordered tracks at common arc-length stations. | — |
+| `seam_check` | query | Validate two open polygon geometries across an open boundary interface before welding. | — |
+| `seam_sync` | step | Fit the open border of `target` to that of `source`, closing the gap at a neck or wrist; no point or ID changes. | — |
+| `set_deliver` | step | Say whether a part is finished: `True` exports it, `False` keeps it out of every exported file. | — |
+| `set_landmarks` | step | Name places on the surface by point ID, existing landmark, single-point name/selector, or closest XYZ. | — |
+| `sheets` | step | Connect named sample grids into one triangulated Geometry with station-based stable IDs. | — |
+| `stitch_seam` | step | Align, blend, unify normals, skin weights and UV orientation, and weld or keep-split `part` onto `host`. | `align: Literal['similarity', 'rigid', 'none']`, `mode: Literal['weld', 'keep_split']`, `normal_mode: Literal['average', 'host', 'part']`, `skin_mode: Literal['blend', 'host', 'part']` |
+| `symmetry_map` | query | Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`. | — |
+| `tag_region` | step | Name a line of edges or a group of faces, so that later steps can take the name for point, edge or face IDs. | — |
+| `vertex_normals` | query | Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams. | — |
+| `weld` | step | Merge points with equal positions into the first of them, to close seams that only look closed. | — |
 
 ### `kata.algorithms.rig`
 
 Skeleton construction, binding and posing. Import via `from kata.algorithms.rig import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `append_chains` | step | Append chains of named model-space pivots under a common parent: bones for fingers, hair, a tail or a skirt. |
-| `attach_joints` | step | Hang a branch skeleton's joints below `joint`, or union two disjoint-root skeletons when `joint is None`. |
-| `cluster_chains` | step | Give the strands that shall move chains of joints below `parent`: locks of hair, a pony tail, ribbons, a skirt. |
-| `eval_pose_driver` | step | Evaluate a fitted pose driver at arbitrary `turns` or `pose` and scalar `controls`. |
-| `fit_colliders` | step | Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames. |
-| `fit_pose_driver` | step | Fit a pose-space RBF driver over scattered training poses and optional scalar controls. |
-| `joint_frames` | query | Solve transforms and reach targets from a skeleton or explicit joint frames. |
-| `merge_drivers` | step | Merge a branch's rotation drivers into the drivers of the assembled skeleton after `attach_joints`. |
-| `pose_rigid` | step | Move a rigid geometry from a rest frame or the joint's bind frame. |
-| `pose_skeleton` | step | Pose a skeleton with model or local turns, transforms, reach targets, a rig pose or a fitted sample. |
-| `propose_helpers` | step | Propose and append helper joints where linear blend skinning residuals exceed `min_error_m`. |
-| `prune_joints` | step | Keep named joints in hierarchy order while preserving model-space frames. |
-| `rename_joints` | step | Rename joints without changing the rows. |
-| `retarget` | step | Merge weights onto the nearest mapped ancestor and replace the skin palette. |
-| `rig_pose` | step | Sample two-axis coupling grids and apply their glide constraints. |
-| `rig_refit` | step | Resolve points, joint pivots, centers, regions, landmarks and weighted mixtures before moving any pivot. |
-| `sheet_chains` | step | Extract symmetry-paired radial/columnar spring-bone chains from a polygon garment sheet mesh. |
-| `spring_bones` | step | Make chains of joints sway, bounce and jiggle in a game engine: springs for hair, skirts, ears and tails. |
-| `twist_chain` | step | Add evenly spaced twist joints from `parent` to its child joint, with VRM-1.0-valid roll/aim drivers. |
-| `world_matrices` | query | Return model matrices in joint order. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `append_chains` | step | Append chains of named model-space pivots under a common parent: bones for fingers, hair, a tail or a skirt. | — |
+| `attach_joints` | step | Hang a branch skeleton's joints below `joint`, or union two disjoint-root skeletons when `joint is None`. | `overlap: Literal['refuse', 'merge', 'replace']` |
+| `cluster_chains` | step | Give the strands that shall move chains of joints below `parent`: locks of hair, a pony tail, ribbons, a skirt. | `symmetry_axis: Optional[Literal['x', 'y', 'z']]` |
+| `eval_pose_driver` | step | Evaluate a fitted pose driver at arbitrary `turns` or `pose` and scalar `controls`. | `space: Literal['model', 'local']` |
+| `fit_colliders` | step | Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames. | `kind: Literal['auto', 'sphere', 'capsule']` |
+| `fit_pose_driver` | step | Fit a pose-space RBF driver over scattered training poses and optional scalar controls. | `kernel: Literal['wendland', 'thin_plate', 'multiquadric']` |
+| `joint_frames` | query | Solve transforms and reach targets from a skeleton or explicit joint frames. | — |
+| `merge_drivers` | step | Merge a branch's rotation drivers into the drivers of the assembled skeleton after `attach_joints`. | `overlap: Literal['refuse', 'merge', 'replace']` |
+| `pose_rigid` | step | Move a rigid geometry from a rest frame or the joint's bind frame. | — |
+| `pose_skeleton` | step | Pose a skeleton with model or local turns, transforms, reach targets, a rig pose or a fitted sample. | `space: Literal['model', 'local']` |
+| `propose_helpers` | step | Propose and append helper joints where linear blend skinning residuals exceed `min_error_m`. | `symmetry_axis: Optional[Literal['x', 'y', 'z']]` |
+| `prune_joints` | step | Keep named joints in hierarchy order while preserving model-space frames. | — |
+| `rename_joints` | step | Rename joints without changing the rows. | — |
+| `retarget` | step | Merge weights onto the nearest mapped ancestor and replace the skin palette. | — |
+| `rig_pose` | step | Sample two-axis coupling grids and apply their glide constraints. | — |
+| `rig_refit` | step | Resolve points, joint pivots, centers, regions, landmarks and weighted mixtures before moving any pivot. | — |
+| `sheet_chains` | step | Extract symmetry-paired radial/columnar spring-bone chains from a polygon garment sheet mesh. | `symmetry_axis: Literal['x', 'y', 'z']` |
+| `spring_bones` | step | Make chains of joints sway, bounce and jiggle in a game engine: springs for hair, skirts, ears and tails. | — |
+| `twist_chain` | step | Add evenly spaced twist joints from `parent` to its child joint, with VRM-1.0-valid roll/aim drivers. | `axis: Optional[Literal['X', 'Y', 'Z']]`, `mode: Literal['distal', 'proximal']` |
+| `world_matrices` | query | Return model matrices in joint order. | — |
 
 ### `kata.algorithms.sculpt`
 
 Soft selection, sculpt brushes, curve-guided strokes and partial point holds. Import via `from kata.algorithms.sculpt import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `hold_points` | step | Hold chosen points (and their `rest` coordinates, when present) where `reference` has them. |
-| `proximity_weights` | query | Select points by distance to another surface or to a nearby fold of the same mesh. |
-| `sculpt` | step | Apply one sculpt brush (`grab`, `inflate`, `smooth`, `flatten`, `pinch`, or `crease`) over weighted vertices. |
-| `soft_select` | query | Compute soft-selection weights in `[0, 1]` on a geometry, keyed by stable point ID. |
-| `stroke` | step | Apply a curve-guided surface sculpt stroke with radius-bounded geodesic or Euclidean falloff. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `hold_points` | step | Hold chosen points (and their `rest` coordinates, when present) where `reference` has them. | — |
+| `proximity_weights` | query | Select points by distance to another surface or to a nearby fold of the same mesh. | `facing: Optional[Literal['opposing', 'any', 'same']]`, `falloff: Literal['smoothstep', 'cosine', 'linear']` |
+| `sculpt` | step | Apply one sculpt brush (`grab`, `inflate`, `smooth`, `flatten`, `pinch`, or `crease`) over weighted vertices. | `transport: Literal['surface', 'vertex']` |
+| `soft_select` | query | Compute soft-selection weights in `[0, 1]` on a geometry, keyed by stable point ID. | — |
+| `stroke` | step | Apply a curve-guided surface sculpt stroke with radius-bounded geodesic or Euclidean falloff. | `brush: Literal['crease', 'pinch', 'inflate', 'flatten', 'smooth']`, `distance: Literal['geodesic', 'euclidean']`, `transport: Literal['surface', 'vertex']` |
 
 ### `kata.algorithms.shading`
 
 Materials, per-face assignment, corner normals and outline normals. Import via `from kata.algorithms.shading import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `assign_material` | step | Assign a `material/<name>` slot path to all faces, chosen faces (stable IDs or names), or a named region. |
-| `bake_ao` | step | Bake deterministic hemisphere raycast ambient occlusion into `point["ao"]` in `[0.0, 1.0]`. |
-| `material_from_mtlx` | step | Convert an `.mtlx` XML text (typically from a Library preset asset) into a structured material Data value. |
-| `material_set` | step | Create or override fields of a structured `material/<name>` Data value (`open_pbr`, `kata_toon`, `draw`). |
-| `outline_normals` | step | Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`. |
-| `recompute_normals` | step | Recompute unit `float32` `corner["normal"]` from polygon positions using corner-angle-weighted normals. |
-| `transfer_proxy_normals` | step | Transfer smooth stylized shading normals from a proxy surface, analytic dome, or internal Laplacian proxy. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `assign_material` | step | Assign a `material/<name>` slot path to all faces, chosen faces (stable IDs or names), or a named region. | — |
+| `bake_ao` | step | Bake deterministic hemisphere raycast ambient occlusion into `point["ao"]` in `[0.0, 1.0]`. | — |
+| `material_from_mtlx` | step | Convert an `.mtlx` XML text (typically from a Library preset asset) into a structured material Data value. | — |
+| `material_set` | step | Create or override fields of a structured `material/<name>` Data value (`open_pbr`, `kata_toon`, `draw`). | — |
+| `outline_normals` | step | Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`. | — |
+| `recompute_normals` | step | Recompute unit `float32` `corner["normal"]` from polygon positions using corner-angle-weighted normals. | — |
+| `transfer_proxy_normals` | step | Transfer smooth stylized shading normals from a proxy surface, analytic dome, or internal Laplacian proxy. | — |
 
 ### `kata.algorithms.shape`
 
 Changing where points are. Import via `from kata.algorithms.shape import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `apply_relief` | step | Replay detail from `shape.capture_relief` on a deformed surface by stable point ID. |
-| `capture_offset` | query | Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors. |
-| `capture_relief` | step | Capture surface detail for replay on a reshaped mesh with the same stable point IDs. |
-| `fair` | step | Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation. |
-| `morph` | step | Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, any blendshape. |
-| `offset` | step | Move chosen points, named by stable ID, each by its own delta in meters. |
-| `place` | step | Put points where a result says: `result` holds the stable `id` and the `position` of each point it places. |
-| `set_stiffness` | step | Set point stiffness from 0 (fully compliant, the default field) to 1 (rigid). |
-| `symmetrize` | step | Symmetrize vertex positions, normals, `morph/*` deltas, and optional `rest` across `coord[axis] == center`. |
-| `transform` | step | Move every point by a 4 by 4 matrix (row-major, applied to column vectors). |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `apply_relief` | step | Replay detail from `shape.capture_relief` on a deformed surface by stable point ID. | `scale_mode: Literal['preserve', 'proportional']`, `transport: Optional[Literal['geodesic']]` |
+| `capture_offset` | query | Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors. | `match: Literal['auto', 'id', 'topology']` |
+| `capture_relief` | step | Capture surface detail for replay on a reshaped mesh with the same stable point IDs. | `boundary: Literal['fixed', 'free']`, `frame: Literal['tangent', 'normal', 'world']` |
+| `fair` | step | Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation. | `mode: Literal['cotangent', 'uniform']`, `boundary: Literal['fixed', 'free']`, `transport: Literal['surface', 'vertex']` |
+| `morph` | step | Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, any blendshape. | — |
+| `offset` | step | Move chosen points, named by stable ID, each by its own delta in meters. | `frame: Literal['surface', 'world']`, `transport: Literal['surface', 'vertex']` |
+| `place` | step | Put points where a result says: `result` holds the stable `id` and the `position` of each point it places. | — |
+| `set_stiffness` | step | Set point stiffness from 0 (fully compliant, the default field) to 1 (rigid). | `mode: Literal['replace', 'max', 'min', 'add']` |
+| `symmetrize` | step | Symmetrize vertex positions, normals, `morph/*` deltas, and optional `rest` across `coord[axis] == center`. | `axis: Literal['x', 'y', 'z']`, `source: Literal['average', 'positive', 'negative']` |
+| `transform` | step | Move every point by a 4 by 4 matrix (row-major, applied to column vectors). | — |
 
 ### `kata.algorithms.simulate`
 
 Solving for where soft bodies rest. Import via `from kata.algorithms.simulate import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `measure_rest` | query | Measure rest extent and closed volume in metres and cubic metres, or explain unmeasured volume. |
-| `oriented_hinges` | step | Build a soft body Data slot with signed dihedral hinges from the current geometry. |
-| `soft_bindings` | step | Bundle `connect.bind` outputs as fixed or sliding surface attachments for `soft_solve`. |
-| `soft_diagnostics` | query | Compute volumetric deformation, surface edge ratio, anchor drift and inversion preflight diagnostics. |
-| `soft_solve` | step | Balance soft bodies (solid, membrane, composite, and 1D cable layers) in quasi-static equilibrium with contact. |
-| `soft_state` | step | Bundle solve results or current geometry positions into one `start` for a later solve. |
-| `soft_volumes` | step | Bundle named `Volume` `Data` values into one `volumes` input for `soft_solve`. |
-| `soften` | step | Make a geometry a soft body: store its material, and its shape now as the rest shape if it has none. |
-| `spring_settle` | step | Let the springs of a posed skeleton come to rest: how hair, ribbons or a skirt hang in a pose that is held. |
-| `spring_swing` | step | One moment of a motion with its springs swinging behind: hair in the middle of a quick turn of the head. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `measure_rest` | query | Measure rest extent and closed volume in metres and cubic metres, or explain unmeasured volume. | — |
+| `oriented_hinges` | step | Build a soft body Data slot with signed dihedral hinges from the current geometry. | — |
+| `soft_bindings` | step | Bundle `connect.bind` outputs as fixed or sliding surface attachments for `soft_solve`. | — |
+| `soft_diagnostics` | query | Compute volumetric deformation, surface edge ratio, anchor drift and inversion preflight diagnostics. | — |
+| `soft_solve` | step | Balance soft bodies (solid, membrane, composite, and 1D cable layers) in quasi-static equilibrium with contact. | `cross_contact_mode: Literal['strict', 'ignore_rest_overlap']`, `backend: Literal['auto', 'uipc', 'stark']` |
+| `soft_state` | step | Bundle solve results or current geometry positions into one `start` for a later solve. | — |
+| `soft_volumes` | step | Bundle named `Volume` `Data` values into one `volumes` input for `soft_solve`. | — |
+| `soften` | step | Make a geometry a soft body: store its material, and its shape now as the rest shape if it has none. | — |
+| `spring_settle` | step | Let the springs of a posed skeleton come to rest: how hair, ribbons or a skirt hang in a pose that is held. | — |
+| `spring_swing` | step | One moment of a motion with its springs swinging behind: hair in the middle of a quick turn of the head. | — |
 
 ### `kata.algorithms.skin`
 
 Skin weights, posed samples and surface errors. Import via `from kata.algorithms.skin import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `bind_chains` | step | Bind strands to chains of joints, optionally isolating weights by region or structure. |
-| `bind_lines` | step | Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve. |
-| `bind_rigid` | step | Bind all points (or those in `region`) rigidly with weight 1.0 to a single named `joint`. |
-| `closest_points` | query | Find the nearest surface points and stable face IDs, optionally filtering by normal and distance. |
-| `extend_joints` | step | Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights. |
-| `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse skinning weights. |
-| `pose_skin` | step | Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions. |
-| `skin_compress` | step | Rank influences and measure the loss at each supplied pose. |
-| `skin_correctives` | step | Store each inverse-skinned residual as a morph named after its sample. |
-| `skin_fit` | step | Fit weights to named skin samples (setting whole["joints"]), optionally within a face region. |
-| `skin_paint` | step | Replace rows by stable ID. Use joint names with a skeleton (setting whole["joints"]) or indices without one. |
-| `skin_report` | query | Measure point errors, stretch, surface gradients and bending against a reference. |
-| `skin_sample` | step | Pair solver or posed point IDs and positions with named skin transforms. |
-| `smooth_weights` | step | Laplacian 1-ring weight smoothing on original polygon adjacency, locking unselected vertices bit-for-bit. |
-| `strand_trial` | step | Try the springs in several poses and locate the deepest penetration of each chain in world space. |
-| `transfer_weights` | step | Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `bind_chains` | step | Bind strands to chains of joints, optionally isolating weights by region or structure. | `isolate_by: Optional[Literal['structure', 'region']]`, `metric: Literal['euclidean', 'geodesic']` |
+| `bind_lines` | step | Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve. | — |
+| `bind_rigid` | step | Bind all points (or those in `region`) rigidly with weight 1.0 to a single named `joint`. | — |
+| `closest_points` | query | Find the nearest surface points and stable face IDs, optionally filtering by normal and distance. | — |
+| `extend_joints` | step | Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights. | — |
+| `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse skinning weights. | — |
+| `pose_skin` | step | Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions. | — |
+| `skin_compress` | step | Rank influences and measure the loss at each supplied pose. | — |
+| `skin_correctives` | step | Store each inverse-skinned residual as a morph named after its sample. | — |
+| `skin_fit` | step | Fit weights to named skin samples (setting whole["joints"]), optionally within a face region. | — |
+| `skin_paint` | step | Replace rows by stable ID. Use joint names with a skeleton (setting whole["joints"]) or indices without one. | — |
+| `skin_report` | query | Measure point errors, stretch, surface gradients and bending against a reference. | — |
+| `skin_sample` | step | Pair solver or posed point IDs and positions with named skin transforms. | — |
+| `smooth_weights` | step | Laplacian 1-ring weight smoothing on original polygon adjacency, locking unselected vertices bit-for-bit. | — |
+| `strand_trial` | step | Try the springs in several poses and locate the deepest penetration of each chain in world space. | — |
+| `transfer_weights` | step | Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`. | `method: Literal['robust', 'closest']` |
 
 ### `kata.algorithms.source`
 
 Bringing an asset into a character. Import via `from kata.algorithms.source import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `load` | step | Ingest an initial Library or external value into a slot at branch start; returns `value` unchanged. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `load` | step | Ingest an initial Library or external value into a slot at branch start; returns `value` unchanged. | — |
 
 ### `kata.algorithms.surface`
 
 Curve queries, surface construction and subdivision cages. Import via `from kata.algorithms.surface import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `clearance` | step | Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`. |
-| `coverage_raycast` | query | Cast outward surface rays from `base` (or one named `region`) against `cover_parts` to measure coverage. |
-| `curvature` | step | Compute discrete signed mean curvature (`1/m`) and Gaussian curvature (`1/m^2`) as point attributes. |
-| `curve_fit` | query | Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit. |
-| `curve_lift` | query | Lift 2D polylines from one or more calibrated views into a named 3D cubic curve with geometric diagnostics. |
-| `curve_sample` | query | Sample a curve by `count`, normalized parameters `t` in [0, 1], or arc distances `s_m` in metres. |
-| `curve_set` | step | Build named curves for `subd_fit`, `subd_measure` and `sculpt.stroke`, sharing positions by anchor name. |
-| `curve_trace` | query | Draw a smooth named curve on a surface through a few picked points, and say how well it lies there. |
-| `extract_strands` | step | Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh. |
-| `heat_distance` | query | Compute smooth geodesic distances from 3D `seeds` across a manifold surface via the Heat Method. |
-| `round_facets` | query | Turn a low-poly surface into the smooth shape its shading suggests, as many small triangles. |
-| `scatter_points` | step | Scatter deterministic weighted Poisson-disk / blue-noise points on a manifold triangle surface. |
-| `sheet_build` | step | Build a branching quad sheet from a JSON tree of named rows or swept sections. |
-| `subd_cage` | step | Build a quad cage from rows of XYZ points, optionally joining the last column to the first. |
-| `subd_curves` | query | Read the lines of a cage as curves, with those a pull of `start` needs to give the same surface again. |
-| `subd_evaluate` | step | Sample the subdivision limit, optionally with its Jacobian. |
-| `subd_fair` | step | Smooth selected cage vertices within a movement limit and protect limit samples along optional chains. |
-| `subd_fit` | step | Fit a subdivision cage to curves, points or a target surface. |
-| `subd_measure` | query | Compare a cage with curves, point goals or a target, or use `at` to find the controls behind a bump. |
-| `surface_basis` | query | Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count. |
-| `surface_contact_review` | query | Measure surface strain, self-crossings and contact clearance against frozen collider geometries. |
-| `surface_grid_curves` | step | Cut a surface into strips, given as directed edge curves for `hair.hair_cards` and the `curve` algorithms. |
-| `surface_loft` | step | Loft named sections at v stations with optional guides at u stations. Use cage or limit space. |
-| `surface_loft_grid` | step | Sample a tensor product grid of XYZ poles using surface_basis stations. Omit the seam for periodic u. |
-| `surface_offset` | step | Offset a polygon cage along area-weighted vertex normals by `distance_m` in metres. |
-| `surface_panels` | step | Sew named 3D panels into one surface with face regions, UV islands and optional inward lining. |
-| `surface_relief` | query | Evaluate named point [u,v,width,height] and curve ridge weights at chart coordinates. |
-| `surface_rings` | query | Measure round a finger, a toe, an arm or a neck: one ring square across it at each place picked along it. |
-| `surface_section` | query | Cut a surface with a plane, optionally keeping only the nearest outline or those within a radius. |
-| `surface_settle` | step | Project a surface sheet against frozen collider geometries with stretch, bend and tether constraints. |
-| `surface_shell` | step | Thicken a polygon cage inward by `thickness_m` into a manifold shell with front, lining and rim regions. |
-| `surface_sweep` | step | Transport a named profile along a rail. Law rows give station, two scales and twist in degrees. |
-| `surface_trace_guides` | step | Trace directed surface-hugging guide curves with lift profile, obstacle clearance and arc preservation. |
-| `tufted_fiedler` | query | Compute the normalized `[0, 1]` Fiedler scalar field via the tufted intrinsic Delaunay Laplacian. |
-| `vector_heat_field` | query | Interpolate sparse `(point_xyz, direction_xyz)` tangent constraints across a manifold surface. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `clearance` | step | Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`. | — |
+| `coverage_raycast` | query | Cast outward surface rays from `base` (or one named `region`) against `cover_parts` to measure coverage. | — |
+| `curvature` | step | Compute discrete signed mean curvature (`1/m`) and Gaussian curvature (`1/m^2`) as point attributes. | — |
+| `curve_fit` | query | Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit. | — |
+| `curve_lift` | query | Lift 2D polylines from one or more calibrated views into a named 3D cubic curve with geometric diagnostics. | `pairing: Literal['epipolar', 'paired']` |
+| `curve_sample` | query | Sample a curve by `count`, normalized parameters `t` in [0, 1], or arc distances `s_m` in metres. | — |
+| `curve_set` | step | Build named curves for `subd_fit`, `subd_measure` and `sculpt.stroke`, sharing positions by anchor name. | — |
+| `curve_trace` | query | Draw a smooth named curve on a surface through a few picked points, and say how well it lies there. | `follow: Optional[Literal['groove', 'ridge']]` |
+| `extract_strands` | step | Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh. | — |
+| `heat_distance` | query | Compute smooth geodesic distances from 3D `seeds` across a manifold surface via the Heat Method. | — |
+| `round_facets` | query | Turn a low-poly surface into the smooth shape its shading suggests, as many small triangles. | — |
+| `scatter_points` | step | Scatter deterministic weighted Poisson-disk / blue-noise points on a manifold triangle surface. | — |
+| `sheet_build` | step | Build a branching quad sheet from a JSON tree of named rows or swept sections. | — |
+| `subd_cage` | step | Build a quad cage from rows of XYZ points, optionally joining the last column to the first. | — |
+| `subd_curves` | query | Read the lines of a cage as curves, with those a pull of `start` needs to give the same surface again. | — |
+| `subd_evaluate` | step | Sample the subdivision limit, optionally with its Jacobian. | — |
+| `subd_fair` | step | Smooth selected cage vertices within a movement limit and protect limit samples along optional chains. | — |
+| `subd_fit` | step | Fit a subdivision cage to curves, points or a target surface. | — |
+| `subd_measure` | query | Compare a cage with curves, point goals or a target, or use `at` to find the controls behind a bump. | — |
+| `surface_basis` | query | Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count. | — |
+| `surface_contact_review` | query | Measure surface strain, self-crossings and contact clearance against frozen collider geometries. | — |
+| `surface_grid_curves` | step | Cut a surface into strips, given as directed edge curves for `hair.hair_cards` and the `curve` algorithms. | — |
+| `surface_loft` | step | Loft named sections at v stations with optional guides at u stations. Use cage or limit space. | `space: Literal['cage', 'limit']` |
+| `surface_loft_grid` | step | Sample a tensor product grid of XYZ poles using surface_basis stations. Omit the seam for periodic u. | — |
+| `surface_offset` | step | Offset a polygon cage along area-weighted vertex normals by `distance_m` in metres. | — |
+| `surface_panels` | step | Sew named 3D panels into one surface with face regions, UV islands and optional inward lining. | — |
+| `surface_relief` | query | Evaluate named point [u,v,width,height] and curve ridge weights at chart coordinates. | — |
+| `surface_rings` | query | Measure round a finger, a toe, an arm or a neck: one ring square across it at each place picked along it. | — |
+| `surface_section` | query | Cut a surface with a plane, optionally keeping only the nearest outline or those within a radius. | — |
+| `surface_settle` | step | Project a surface sheet against frozen collider geometries with stretch, bend and tether constraints. | — |
+| `surface_shell` | step | Thicken a polygon cage inward by `thickness_m` into a manifold shell with front, lining and rim regions. | — |
+| `surface_sweep` | step | Transport a named profile along a rail. Law rows give station, two scales and twist in degrees. | `space: Literal['cage', 'limit']` |
+| `surface_trace_guides` | step | Trace directed surface-hugging guide curves with lift profile, obstacle clearance and arc preservation. | — |
+| `tufted_fiedler` | query | Compute the normalized `[0, 1]` Fiedler scalar field via the tufted intrinsic Delaunay Laplacian. | — |
+| `vector_heat_field` | query | Interpolate sparse `(point_xyz, direction_xyz)` tangent constraints across a manifold surface. | `level: Literal['vertex', 'corner']` |
 
 ### `kata.algorithms.texture`
 
 Procedural texture authoring: solid fills, SVG rasterization, 2D noise, compositing, packing and UV tools. Import via `from kata.algorithms.texture import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `apply_uv` | step | Transfer corner UV sets (and optional edge seams) from `uv_source` onto `geometry` non-destructively. |
-| `bake_attribute` | step | Rasterize a scalar or multi-channel point, corner or face attribute onto a UV-space `Image`. |
-| `bake_maps` | step | Bake texel-space high-to-low and geometric texture maps onto a low-poly mesh's primary `[0, 1]^2` UV tile. |
-| `bake_shadow_sdf` | step | Bake a linear `[0, 1]` directional shadow threshold SDF map from 3D geometry and optional 2D keyframes. |
-| `bake_threshold_map` | step | Bake a linear `[0, 1]` exact-EDT monotonic threshold map from ordered binary sweep masks. |
-| `image_composite` | step | Composite `overlay` onto `base` in linear light and return the result in `base.colorspace`. |
-| `image_from_svg` | step | Rasterize an SVG document deterministically into a straight-alpha RGBA Image. |
-| `image_noise` | step | Generate a deterministic linear float32 `(height, width)` procedural noise Image in `[0.0, 1.0]`. |
-| `image_pack` | step | Pack single-channel images into an RGB or RGBA Image (`float32` for `linear`, `uint8` for `srgb`). |
-| `image_ramp` | step | Generate a deterministic 1D or multi-row 2D shadow ramp LUT `Image` from declarative `{at, color}` stops. |
-| `image_solid` | step | Create a constant-color Image (`uint8` for `srgb`, `float32` for `linear`). |
-| `paint` | step | Paint makeup on a face as it looks from the front: eyeshadow, blush, lip colour, freckles, a tattoo. |
-| `uv_bleed` | step | Dilate UV island boundaries into empty gutters and optionally sample across 3D welded seams. |
-| `uv_inspect` | query | Inspect a UV channel on any polygon geometry and return quantitative atlas quality metrics. |
-| `uv_mask` | step | Rasterize a geometry's UV islands (or one named face region) into a linear `uint8` `(height, width)` mask. |
-| `uv_pack` | step | Pack existing UV islands using the 64-bit concave `BitCanvas` packer with region weights, UDIM, and stacking. |
-| `uv_pack_atlas` | step | Pack multiple parts or named face regions into a shared collision-free `[0, 1]^2` or UDIM atlas. |
-| `uv_project` | step | Project deterministic coordinates onto `corner[uv_set]` or sample `point["curve_root_uv"]` from a surface. |
-| `uv_rectify` | step | Straighten curved quad strips or grids into axis-aligned UV rectangles using deterministic BFS arc length. |
-| `uv_template` | query | Render an inspection UV wireframe template over optional island fill into an sRGB RGBA8 Image. |
-| `uv_unwrap` | step | Unwrap (unfold) polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `apply_uv` | step | Transfer corner UV sets (and optional edge seams) from `uv_source` onto `geometry` non-destructively. | `match: Literal['auto', 'id', 'topology']` |
+| `bake_attribute` | step | Rasterize a scalar or multi-channel point, corner or face attribute onto a UV-space `Image`. | `width: int >= 1`, `height: int >= 1`, `level: Literal['auto', 'point', 'corner', 'face']`, `bleed_radius: int >= 0`, `background: (float \| Sequence[float]) finite`, `value_range: Sequence[float] finite \| None`, `colorspace: Literal['srgb', 'linear']`, `dtype: Literal['float32', 'uint8', 'uint16']` |
+| `bake_maps` | step | Bake texel-space high-to-low and geometric texture maps onto a low-poly mesh's primary `[0, 1]^2` UV tile. | `width: int >= 1`, `height: int >= 1`, `samples: int >= 1`, `max_distance_m: float > 0`, `ray_distance_m: float > 0`, `cage_distance_m: float > 0 \| None`, `bias_m: float >= 0 \| None`, `supersample: Literal[1, 2, 4]`, `bleed_px: int >= 0`, `seed: int [0, 18446744073709551615]`, `dtype: Literal['float32', 'uint8', 'uint16']` |
+| `bake_shadow_sdf` | step | Bake a linear `[0, 1]` directional shadow threshold SDF map from 3D geometry and optional 2D keyframes. | `width: int >= 1`, `height: int >= 1`, `angle_steps: int >= 2`, `angles: Sequence[float] [0, 180.0] \| None`, `elevation_deg: float (-90, 90)`, `normal_source: Literal['shading_normal', 'normal', 'geometric']`, `shadow_bias_m: float >= 0`, `bias: float finite`, `region_bias: Mapping[str, float] finite \| None`, `keyframe_angles: Sequence[float] [0, 180.0] \| None`, `keyframe_mode: Literal['replace', 'blend']`, `keyframe_blend: float [0, 1]`, `keyframe_cutoff: float [0, 1]`, `smooth_sigma_px: float >= 0`, `monotonic: Literal['first_shadow', 'last_lit']`, `bleed_px: int >= 0`, `dtype: Literal['float32', 'uint8', 'uint16']` |
+| `bake_threshold_map` | step | Bake a linear `[0, 1]` exact-EDT monotonic threshold map from ordered binary sweep masks. | `thresholds: Sequence[float] [0, 1] \| None`, `angles: Sequence[float] [0, 180.0] \| None`, `cutoff: float [0, 1]`, `monotonic: Literal['first_shadow', 'last_lit']`, `bleed_radius: int >= 0`, `dtype: Literal['float32', 'uint8', 'uint16']` |
+| `image_composite` | step | Composite `overlay` onto `base` in linear light and return the result in `base.colorspace`. | `mode: Literal['over', 'multiply', 'screen', 'add', 'overlay']`, `opacity: float [0, 1]` |
+| `image_from_svg` | step | Rasterize an SVG document deterministically into a straight-alpha RGBA Image. | `width: int >= 1`, `height: int >= 1`, `colorspace: Literal['srgb', 'linear']` |
+| `image_noise` | step | Generate a deterministic linear float32 `(height, width)` procedural noise Image in `[0.0, 1.0]`. | `width: int >= 1`, `height: int >= 1`, `kind: Literal['perlin', 'simplex', 'cellular', 'value']`, `seed: int [-2147483648, 2147483647]`, `frequency: float > 0`, `octaves: int >= 1`, `lacunarity: float > 0`, `gain: float >= 0`, `scale: Sequence[float] finite`, `offset: Sequence[float] finite` |
+| `image_pack` | step | Pack single-channel images into an RGB or RGBA Image (`float32` for `linear`, `uint8` for `srgb`). | `colorspace: Literal['srgb', 'linear']`, `default: Sequence[float] finite` |
+| `image_ramp` | step | Generate a deterministic 1D or multi-row 2D shadow ramp LUT `Image` from declarative `{at, color}` stops. | `width: int >= 1`, `row_height: int >= 1`, `interpolation: Literal['linear', 'smooth', 'step']`, `colorspace: Literal['srgb', 'linear']`, `dtype: Optional[Literal['float32', 'uint8', 'uint16']]` |
+| `image_solid` | step | Create a constant-color Image (`uint8` for `srgb`, `float32` for `linear`). | `width: int >= 1`, `height: int >= 1`, `colorspace: Literal['srgb', 'linear']` |
+| `paint` | step | Paint makeup on a face as it looks from the front: eyeshadow, blush, lip colour, freckles, a tattoo. | `width: int >= 1 \| None`, `height: int >= 1 \| None` |
+| `uv_bleed` | step | Dilate UV island boundaries into empty gutters and optionally sample across 3D welded seams. | `pixels: int >= 0` |
+| `uv_inspect` | query | Inspect a UV channel on any polygon geometry and return quantitative atlas quality metrics. | `resolution: int >= 1` |
+| `uv_mask` | step | Rasterize a geometry's UV islands (or one named face region) into a linear `uint8` `(height, width)` mask. | `width: int >= 1`, `height: int >= 1` |
+| `uv_pack` | step | Pack existing UV islands using the 64-bit concave `BitCanvas` packer with region weights, UDIM, and stacking. | `region_weights: Mapping[str, float] > 0 \| None`, `margin: float [0, 0.25)`, `rotation: Literal['none', 'cardinal', 'free']`, `align: Literal['upright_y', 'min_bbox', 'keep']`, `target_texel_density: float > 0 \| None`, `grid_size: int [64, 2048]`, `stack_offset_u: float integer-valued` |
+| `uv_pack_atlas` | step | Pack multiple parts or named face regions into a shared collision-free `[0, 1]^2` or UDIM atlas. | `margin: float [0, 0.25)`, `rotation: Literal['none', 'cardinal', 'free']`, `stack_offset_u: float integer-valued`, `grid_size: int [64, 2048]` |
+| `uv_project` | step | Project deterministic coordinates onto `corner[uv_set]` or sample `point["curve_root_uv"]` from a surface. | `mode: Literal['frontal_ortho', 'cylindrical', 'surface_root']` |
+| `uv_rectify` | step | Straighten curved quad strips or grids into axis-aligned UV rectangles using deterministic BFS arc length. | `axis: Literal['longest', '3d_y', 'edge_loop']`, `spacing: Literal['arc_length', 'uniform']` |
+| `uv_template` | query | Render an inspection UV wireframe template over optional island fill into an sRGB RGBA8 Image. | `width: int >= 1`, `height: int >= 1` |
+| `uv_unwrap` | step | Unwrap (unfold) polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs. | `method: Literal['slim', 'bff', 'lscm', 'cylindrical']`, `margin: float [0, 0.25)`, `rotation: Optional[Literal['none', 'cardinal', 'free']]`, `align: Literal['upright_y', 'min_bbox', 'keep']`, `iterations: int >= 0`, `grid_size: int [64, 2048]`, `uv_bounds: Sequence[float] finite \| None` |
 
 ### `kata.algorithms.topology`
 
 Polygon cage queries and edits addressed by stable point and face IDs, or by the names of lines and regions. Import via `from kata.algorithms.topology import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `bevel` | step | Bevel a line of edges into a strip of quads (`segments=1`), or lay a support loop on each side (`segments=2`). |
-| `bridge_loops` | step | Connect two open boundary loops on two geometries (or one when `b is None`) with a quad transition strip. |
-| `cage_topology` | query | Audit polygon cage topology, quality, and defects by stable ID without throwing on topology faults. |
-| `crease` | step | Keep edges or corners sharp under subdivision, or make them smooth again with a sharpness of 0. |
-| `curve_bind` | step | Bind a directed curve to an ordered point chain and refit its limit samples. |
-| `densify` | step | Add columns of edges: cut strips of quads in half, each from a seed edge, optionally ending at given faces. |
-| `edge_slide` | step | Slide a chain or loop of vertices along adjacent transverse edges without changing topology or IDs. |
-| `inset` | step | Inset or extrude faces, by name or stable ID, with a border of quads around them. |
-| `patch_replace` | step | Replace a patch of faces with prepared geometry by exact-boundary stitching or bridging. |
-| `pole_move` | step | Move a three- or five-pole to an adjacent regular interior point. |
-| `quad_patch` | step | Fill a closed loop of 2..6 ordered XYZ point chains with quads, as a mesh of its own. |
-| `reroute` | step | Turn an edge between two faces to another pair of corners, to change where the flow of edges leads. |
-| `resample` | step | Space the points of a line anew by arc length, with `count` of them, and bridge to the rows beside it. |
-| `ring_insert` | step | Insert an edge loop: cut the whole strip of quads that a seed edge crosses, at a fraction along that edge. |
-| `ring_remove` | step | Remove an edge loop: dissolve a line of points between two strips of quads. |
-| `roll_in` | step | Grow new rows of quads from an opening, through rings you draw, and close them off at the end. |
-| `subdivide_region` | step | Locally subdivide selected pure-quad faces with all-quad transition templates and zero T-junctions. |
-| `surface_layer` | step | Copy selected faces into a new region translated by offset. |
-| `trace_loop` | query | List the points of a named line in order, or trace a quad edge loop or face ring from a seed edge. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `bevel` | step | Bevel a line of edges into a strip of quads (`segments=1`), or lay a support loop on each side (`segments=2`). | — |
+| `bridge_loops` | step | Connect two open boundary loops on two geometries (or one when `b is None`) with a quad transition strip. | — |
+| `cage_topology` | query | Audit polygon cage topology, quality, and defects by stable ID without throwing on topology faults. | — |
+| `crease` | step | Keep edges or corners sharp under subdivision, or make them smooth again with a sharpness of 0. | — |
+| `curve_bind` | step | Bind a directed curve to an ordered point chain and refit its limit samples. | — |
+| `densify` | step | Add columns of edges: cut strips of quads in half, each from a seed edge, optionally ending at given faces. | — |
+| `edge_slide` | step | Slide a chain or loop of vertices along adjacent transverse edges without changing topology or IDs. | `side: Literal['auto', 'left', 'right']` |
+| `inset` | step | Inset or extrude faces, by name or stable ID, with a border of quads around them. | — |
+| `patch_replace` | step | Replace a patch of faces with prepared geometry by exact-boundary stitching or bridging. | `mode: Literal['auto', 'stitch', 'bridge']`, `uv: Literal['auto', 'fit', 'patch']` |
+| `pole_move` | step | Move a three- or five-pole to an adjacent regular interior point. | — |
+| `quad_patch` | step | Fill a closed loop of 2..6 ordered XYZ point chains with quads, as a mesh of its own. | — |
+| `reroute` | step | Turn an edge between two faces to another pair of corners, to change where the flow of edges leads. | — |
+| `resample` | step | Space the points of a line anew by arc length, with `count` of them, and bridge to the rows beside it. | — |
+| `ring_insert` | step | Insert an edge loop: cut the whole strip of quads that a seed edge crosses, at a fraction along that edge. | — |
+| `ring_remove` | step | Remove an edge loop: dissolve a line of points between two strips of quads. | — |
+| `roll_in` | step | Grow new rows of quads from an opening, through rings you draw, and close them off at the end. | — |
+| `subdivide_region` | step | Locally subdivide selected pure-quad faces with all-quad transition templates and zero T-junctions. | `mode: Literal['3x', '2x']` |
+| `surface_layer` | step | Copy selected faces into a new region translated by offset. | — |
+| `trace_loop` | query | List the points of a named line in order, or trace a quad edge loop or face ring from a seed edge. | `mode: Literal['loop', 'ring']` |
 
 ### `kata.algorithms.volume`
 
 Volumetric tetrahedral meshing, explicit volume construction, interior updates and quality queries. Import via `from kata.algorithms.volume import <fn>`.
 
-| Function | Kind | Summary |
-| --- | --- | --- |
-| `enclosing_cage` | step | Construct a watertight outward-oriented enclosing surface shell around a geometry or sub-surface. |
-| `moduli_from_pins` | step | Assign spatially varying per-tetrahedron moduli transitioning smoothly from pinned boundary nodes. |
-| `tet_mesh` | step | Generate a boundary-conforming tetrahedral `Volume` `Data` inside a closed surface `geometry`. |
-| `tet_quality` | query | Audit rest and current-pose tetrahedral quality metrics for a `Volume` `Data`. |
-| `tet_update` | step | Propagate surface rest and pose edits on `geometry` into a `Volume` `Data`'s interior nodes. |
-| `tet_volume` | step | Construct a validated `Volume` `Data` from explicit tetrahedral `cells` and optional interior nodes. |
+| Function | Kind | Summary | Ranges and choices |
+| --- | --- | --- | --- |
+| `enclosing_cage` | step | Construct a watertight outward-oriented enclosing surface shell around a geometry or sub-surface. | — |
+| `moduli_from_pins` | step | Assign spatially varying per-tetrahedron moduli transitioning smoothly from pinned boundary nodes. | — |
+| `tet_mesh` | step | Generate a boundary-conforming tetrahedral `Volume` `Data` inside a closed surface `geometry`. | — |
+| `tet_quality` | query | Audit rest and current-pose tetrahedral quality metrics for a `Volume` `Data`. | — |
+| `tet_update` | step | Propagate surface rest and pose edits on `geometry` into a `Volume` `Data`'s interior nodes. | `on_inversion: Literal['remesh', 'error', 'warn']` |
+| `tet_volume` | step | Construct a validated `Volume` `Data` from explicit tetrahedral `cells` and optional interior nodes. | — |

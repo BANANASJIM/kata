@@ -856,7 +856,7 @@ def test_trace_loop_edge_loop_and_face_ring() -> None:
         topo.trace_loop(g, (100, 100))
     with pytest.raises(ValueError, match="exactly 2"):
         topo.trace_loop(g, (100,))
-    with pytest.raises(ValueError, match="unknown mode"):
+    with pytest.raises(ValueError, match=r"'mode'.*one of .*got 'diagonal'"):
         topo.trace_loop(g, (100, 101), mode="diagonal")  # type: ignore[arg-type]
 
 

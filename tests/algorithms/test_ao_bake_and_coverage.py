@@ -109,7 +109,7 @@ def test_texture_bake_attribute_ao_outline_width_and_rgb() -> None:
 
     with pytest.raises(ValueError, match="no point, corner or face attribute"):
         texture.bake_attribute(quad, "missing_attr", width=4, height=4)
-    with pytest.raises(TypeError, match="real numbers"):
+    with pytest.raises(TypeError, match=r"background\[0\].*finite real number.*True"):
         texture.bake_attribute(quad, "color", width=4, height=4, background=[True, False, True])
 
 

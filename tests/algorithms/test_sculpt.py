@@ -1204,11 +1204,11 @@ def test_stroke_validation() -> None:
     g = _plane_mesh(5, 5, step=0.01)
     line = [[0.0, 0.0, 0.0], [0.02, 0.0, 0.0]]
 
-    with pytest.raises(ValueError, match="unknown stroke brush"):
+    with pytest.raises(ValueError, match=r"'brush'.*one of .*got 'grab'"):
         sculpt.stroke(g, curve=line, brush="grab", radius_m=0.01)
-    with pytest.raises(ValueError, match="unknown distance mode"):
+    with pytest.raises(ValueError, match=r"'distance'.*one of .*got 'manhattan'"):
         sculpt.stroke(g, curve=line, radius_m=0.01, distance="manhattan")
-    with pytest.raises(ValueError, match="unknown transport"):
+    with pytest.raises(ValueError, match=r"'transport'.*one of .*got 'magic'"):
         sculpt.stroke(g, curve=line, radius_m=0.01, transport="magic")
     with pytest.raises(ValueError, match="shape"):
         sculpt.stroke(g, curve=[[0.0, 0.0, 0.0]], radius_m=0.01)

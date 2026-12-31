@@ -32,6 +32,9 @@ def test_generated_skill_matches_live_code() -> None:
     assert expected.startswith("---\nname: kata\n")
     assert expected.endswith("\n")
     assert "transfer_proxy_normals" in expected
+    margin = kata.spec("uv_pack")["parameters"]["margin"]
+    row = next(line for line in expected.splitlines() if line.startswith("| `uv_pack` |"))
+    assert f"margin: {margin['type']} {margin['range']}" in row
     for mod_name in kata.algorithms.__all__:
         assert f"### `kata.algorithms.{mod_name}`" in expected
 

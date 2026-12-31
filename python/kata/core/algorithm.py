@@ -9,12 +9,13 @@ import sys
 import types
 import typing
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from kata.core import code, value
+from kata.core.arguments import Constraint, Range
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -38,7 +39,12 @@ _LOADED: dict[tuple[str, str, int], Algorithm] = {}
 VALUES = tuple(value.KINDS.values())
 
 
+def _plain(hint: Any) -> Any:
+    return typing.get_args(hint)[0] if typing.get_origin(hint) is typing.Annotated else hint
+
+
 def _flatten_hint(hint: Any) -> tuple[Any, ...]:
+    hint = _plain(hint)
     if isinstance(hint, typing.TypeAliasType):
         return _flatten_hint(hint.__value__)
     if isinstance(hint, types.UnionType) or typing.get_origin(hint) is typing.Union:
@@ -66,13 +72,15 @@ def _sequence_value_types(hint: Any) -> tuple[type, ...]:
 
 
 def _parameter_branches(hint: Any) -> tuple[str, ...]:
+    hint = _plain(hint)
     branches = (
         typing.get_args(hint)
         if isinstance(hint, types.UnionType) or typing.get_origin(hint) is typing.Union
         else (hint,)
     )
     found: list[str] = []
-    for branch in branches:
+    for item in branches:
+        branch = _plain(item)
         if branch is types.NoneType or branch in VALUES or _sequence_value_types(branch):
             continue
         label = format_annotation(branch)
@@ -85,22 +93,93 @@ def _direct_value_types(hint: Any) -> tuple[type, ...]:
     return tuple(dict.fromkeys(kind for kind in _flatten_hint(hint) if kind in VALUES))
 
 
-def _literal_spec(hint: Any) -> tuple[tuple[Any, ...], bool] | None:
-    branches = _flatten_hint(hint)
-    if not branches:
-        return None
-    allows_none = False
-    options: list[Any] = []
+def _ranges(hint: Any) -> Iterable[Range]:
+    if isinstance(hint, typing.TypeAliasType):
+        yield from _ranges(hint.__value__)
+        return
+    args = typing.get_args(hint)
+    if typing.get_origin(hint) is typing.Annotated:
+        base, *metadata = args
+        for item in metadata:
+            if item is Range:
+                message = "Range needs an instance, such as Range(gt=0)"
+                raise TypeError(message)
+            if isinstance(item, Range):
+                yield item
+        args = (base,)
+    for arg in args:
+        yield from _ranges(arg)
+
+
+def _bounded(branches: list[Any], bounds: Range) -> Constraint:
+    numbers: set[type] = set()
+    items: list[Any] = []
+    values: list[Any] = []
+    literals: list[Any] = []
     for branch in branches:
-        if branch is types.NoneType:
-            allows_none = True
-            continue
-        if typing.get_origin(branch) is not typing.Literal:
-            return None
-        for opt in typing.get_args(branch):
-            if not any(type(existing) is type(opt) and existing == opt for existing in options):
-                options.append(opt)
-    return (tuple(options), allows_none) if options else None
+        origin = typing.get_origin(branch)
+        args = typing.get_args(branch)
+        if branch in (int, float):
+            numbers.add(branch)
+        elif origin in (Sequence, list) and args:
+            items.extend(_flatten_hint(args[0]))
+        elif origin in (Mapping, dict) and args and not list(_ranges(args[0])):
+            values.extend(_flatten_hint(args[1]))
+        elif origin is typing.Literal and all(isinstance(x, str) for x in args):
+            literals.append(branch)
+        else:
+            message = f"Range cannot check {format_annotation(branch)}"
+            raise TypeError(message)
+    if not (numbers or items or values):
+        message = "Range needs a numeric type"
+        raise TypeError(message)
+    kind = float if float in numbers else int if int in numbers else object
+    if numbers:
+        bounds.validate(integer=kind is int)
+    return Constraint(
+        kind,
+        bounds,
+        options=Constraint.literal(*literals).options,
+        items=_bounded(items, bounds) if items else None,
+        values=_bounded(values, bounds) if values else None,
+        preserve_int=int in numbers and float in numbers,
+    )
+
+
+def _constraint(hint: Any, param: inspect.Parameter | None = None) -> Constraint | None:
+    branches = _flatten_hint(hint)
+    required = [branch for branch in branches if branch is not types.NoneType]
+    optional = types.NoneType in branches
+    ranges = tuple(dict.fromkeys(_ranges(hint)))
+    variadic = param is not None and param.kind in (param.VAR_KEYWORD, param.VAR_POSITIONAL)
+    if ranges:
+        if param is None or variadic:
+            message = "Range requires a named parameter"
+            raise TypeError(message)
+        if len(ranges) != 1:
+            message = "declare just one Range for all numbers of a parameter"
+            raise TypeError(message)
+        return replace(_bounded(required, ranges[0]), optional=optional)
+    if variadic:
+        return None
+    optional = optional or (param is not None and param.default is None)
+    if required and all(typing.get_origin(branch) is typing.Literal for branch in required):
+        return Constraint.literal(*required, optional=optional)
+    if required == [bool]:
+        return Constraint(bool, optional=optional)
+    return None
+
+
+def _range_type(hint: Any) -> str:
+    labels = []
+    for branch in _flatten_hint(hint):
+        origin = typing.get_origin(branch)
+        if origin in (Sequence, list, Mapping, dict):
+            args = ", ".join(_range_type(t) for t in typing.get_args(branch))
+            labels.append(f"{origin.__name__}[{args}]")
+        else:
+            labels.append("None" if branch is types.NoneType else format_annotation(branch))
+    return " | ".join(labels)
 
 
 def _type_hint_globals(hint: type, fallback: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -185,9 +264,8 @@ def _collect_typeddict_schemas(
                 "type": format_annotation(field_type),
                 "required": field_name in required_keys,
             }
-            lit = _literal_spec(field_type)
-            if lit is not None:
-                entry["options"] = list(lit[0])
+            if (rule := _constraint(field_type)) and rule.options:
+                entry["options"] = list(rule.options)
             fields[field_name] = entry
             _collect_typeddict_schemas(field_type, schemas, seen, globalns=globalns)
         schemas[hint.__name__] = fields
@@ -199,6 +277,7 @@ def _collect_typeddict_schemas(
 def _parameter_specs(
     signature: inspect.Signature,
     hints: Mapping[str, Any],
+    constraints: Mapping[str, Constraint],
     *,
     exclude: Iterable[str] = (),
     globalns: dict[str, Any] | None = None,
@@ -214,15 +293,21 @@ def _parameter_specs(
         entry: dict[str, Any] = {"type": format_annotation(parameter.annotation)}
         if parameter.default is not parameter.empty:
             entry["default"] = parameter.default
-        lit = _literal_spec(hint)
-        if lit is not None:
-            entry["options"] = list(lit[0])
+        if rule := constraints.get(name):
+            if rule.options:
+                entry["options"] = list(rule.options)
+            if rule.bounds is not None:
+                entry["type"] = _range_type(hint)
+                interval = str(rule.bounds)
+                if interval or rule.kind is not int:
+                    entry["range"] = interval or "finite"
         _collect_typeddict_schemas(hint, schemas, seen, globalns=globalns)
         params[name] = entry
     return params, dict(sorted(schemas.items()))
 
 
 def _collect_value_types(hint: Any) -> tuple[type, ...]:
+    hint = _plain(hint)
     if isinstance(hint, typing.TypeAliasType):
         return _collect_value_types(hint.__value__)
     if hint in VALUES:
@@ -302,10 +387,7 @@ def _check_keywords(signature: inspect.Signature, label: str, kwargs: Mapping[st
         raise TypeError(message)
 
 
-@dataclass(frozen=True)
-class Query:
-    """A read-only query function: discoverable through `kata.spec()`, not runnable as a recipe step."""
-
+class _Registered:
     id: str
     function: Callable[..., Any]
 
@@ -316,24 +398,76 @@ class Query:
 
     @cached_property
     def _type_hints(self) -> dict[str, Any]:
-        return typing.get_type_hints(self.function)
+        return typing.get_type_hints(self.function, include_extras=True)
 
     @cached_property
     def summary(self) -> str:
-        """First non-empty docstring line of the query."""
+        """First non-empty docstring line of the registered function."""
         return doc_summary(self.function)
 
     @cached_property
     def input_types(self) -> frozenset[type]:
-        """Value types accepted by any parameter of the query."""
+        """Value types accepted by any parameter of the registered function."""
         hints = self._type_hints
         return frozenset(kind for name in self.signature.parameters for kind in _collect_value_types(hints.get(name)))
+
+    def __post_init__(self) -> None:
+        for name, rule in self._constraints.items():
+            param = self.signature.parameters[name]
+            if param.default is not param.empty:
+                rule.check(f"default for parameter {name!r} of {self.id!r}", param.default)
+
+    @cached_property
+    def _constraints(self) -> dict[str, Constraint]:
+        rules = {}
+        for name, param in self.signature.parameters.items():
+            try:
+                rule = _constraint(self._type_hints.get(name), param)
+            except (TypeError, ValueError) as error:
+                message = f"parameter {name!r} of {self.id!r}: {error}"
+                raise type(error)(message) from error
+            if rule:
+                rules[name] = rule
+        return rules
+
+    def check_argument(self, name: str, given: Any) -> Any:
+        if rule := self._constraints.get(name):
+            return rule.check(name, given, owner=self.id)
+        return given
+
+    def invoke(self, /, *args: Any, **kwargs: Any) -> Any:
+        try:
+            bound = self.signature.bind_partial(*args, **kwargs)
+        except TypeError as error:
+            message = f"{self.id}() {error}"
+            raise TypeError(message) from error
+        missing = [
+            name
+            for name, param in self.signature.parameters.items()
+            if param.default is param.empty
+            and param.kind not in (param.VAR_KEYWORD, param.VAR_POSITIONAL)
+            and name not in bound.arguments
+        ]
+        if missing:
+            message = f"{self.id}() missing required arguments: {', '.join(missing)}"
+            raise TypeError(message)
+        for name, given in bound.arguments.items():
+            bound.arguments[name] = self.check_argument(name, given)
+        return self.function(*bound.args, **bound.kwargs)
+
+
+@dataclass(frozen=True)
+class Query(_Registered):
+    """A read-only query function: discoverable through `kata.spec()`, not runnable as a recipe step."""
+
+    id: str
+    function: Callable[..., Any]
 
     @property
     def spec(self) -> dict[str, Any]:
         signature = self.signature
         params, schemas = _parameter_specs(
-            signature, self._type_hints, globalns=getattr(self.function, "__globals__", None)
+            signature, self._type_hints, self._constraints, globalns=getattr(self.function, "__globals__", None)
         )
         out: dict[str, Any] = {
             "id": self.id,
@@ -351,7 +485,7 @@ class Query:
 
 
 @dataclass(frozen=True)
-class Algorithm:
+class Algorithm(_Registered):
     """A registered function. Parameters annotated with a value type are data inputs; the rest are JSON parameters.
 
     It returns a value, or a mapping of output name to value, or either of those with a report (plain data) in a
@@ -371,6 +505,7 @@ class Algorithm:
     point_sources: PointSources | None = None
 
     def __post_init__(self) -> None:
+        super().__post_init__()
         # What `help` and `inspect` read. The signature leads the text because `help` prints none for an object.
         function = self.function
         doc = f"{function.__name__}{self.signature}\n\n{inspect.getdoc(function) or ''}"
@@ -386,7 +521,7 @@ class Algorithm:
                     "`result, report = step(...)`"
                 )
                 raise TypeError(message)
-        return self.slot_results(self.function(*args, **kwargs), arguments, {})
+        return self.slot_results(self.invoke(*args, **kwargs), arguments, {})
 
     def slot_results(self, result: Any, arguments: Mapping[str, Any], edits: Mapping[str, str]) -> Any:
         """Match direct and grouped values to the input names used by the recipe."""
@@ -409,15 +544,6 @@ class Algorithm:
 
     def __repr__(self) -> str:
         return f"<step algorithm {self.id!r} version {self.version}>"
-
-    @cached_property
-    def signature(self) -> inspect.Signature:
-        """Cached signature of the underlying function."""
-        return inspect.signature(self.function)
-
-    @cached_property
-    def _type_hints(self) -> dict[str, Any]:
-        return typing.get_type_hints(self.function)
 
     @cached_property
     def _var_keyword(self) -> str | None:
@@ -443,7 +569,7 @@ class Algorithm:
                 if (
                     typing.get_origin(branch) in (Mapping, dict)
                     and (args := typing.get_args(branch))
-                    and args[0] is str
+                    and _plain(args[0]) is str
                     and (kinds := _direct_value_types(args[1]))
                 ):
                     found[name] = kinds
@@ -499,17 +625,6 @@ class Algorithm:
         """Sorted list of explicit keyword parameter names accepted by this algorithm."""
         return _valid_keywords(self.signature)
 
-    def literal_options(self, name: str) -> tuple[tuple[Any, ...], bool] | None:
-        """For `Literal[...]` (optionally `| None`) parameters, return `(options, allows_none)`."""
-        parameter = self.signature.parameters.get(name)
-        if parameter is None or parameter.kind is inspect.Parameter.VAR_KEYWORD:
-            return None
-        spec = _literal_spec(self._type_hints.get(name))
-        if spec is None:
-            return None
-        options, allows_none = spec
-        return options, (allows_none or parameter.default is None)
-
     def allows_none(self, name: str) -> bool:
         """Whether a parameter accepts None (by annotation or default)."""
         key = self._parameter_name(name)
@@ -534,24 +649,17 @@ class Algorithm:
             return True
         return False
 
-    @cached_property
-    def summary(self) -> str:
-        """First non-empty docstring line of the algorithm."""
-        return doc_summary(self.function)
-
-    @cached_property
-    def input_types(self) -> frozenset[type]:
-        """Value types accepted by any parameter of the algorithm."""
-        hints = self._type_hints
-        return frozenset(kind for name in self.signature.parameters for kind in _collect_value_types(hints.get(name)))
-
     @property
     def spec(self) -> dict[str, Any]:
         """Everything an agent needs to call it, read from the function itself."""
         signature = self.signature
         inputs = self.inputs
         params, schemas = _parameter_specs(
-            signature, self._type_hints, exclude=inputs, globalns=getattr(self.function, "__globals__", None)
+            signature,
+            self._type_hints,
+            self._constraints,
+            exclude=inputs,
+            globalns=getattr(self.function, "__globals__", None),
         )
         for name, read in self.fields.items():
             params[name]["fields"] = dict(read())
@@ -660,7 +768,7 @@ def query[F: Callable[..., Any]](*, id: str) -> Callable[[F], F]:
         @functools.wraps(function)
         def checked(*args: Any, **kwargs: Any) -> Any:
             _check_keywords(meta.signature, id, kwargs)
-            return function(*args, **kwargs)
+            return meta.invoke(*args, **kwargs)
 
         return typing.cast("F", checked)
 

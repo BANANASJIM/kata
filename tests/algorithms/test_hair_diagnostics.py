@@ -272,19 +272,16 @@ def test_steps_and_turns_of_a_known_guide() -> None:
 @pytest.mark.parametrize("sweep", [hair.hair_cards, hair.hair_canopy])
 def test_release_parameters_are_validated(sweep: Callable[..., tuple[Geometry, Report]]) -> None:
     guides = hair_fixtures.fork((-0.04, 0.04), 0.0, 0.0)
-    for bad in (0.0, -1.0):
-        with pytest.raises(ValueError, match="release_aspect must be finite and positive"):
+    for bad in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match=r"release_aspect.*finite real number > 0"):
             sweep(guides, release_aspect=bad)
-    for not_finite in (float("nan"), float("inf")):
-        with pytest.raises(ValueError, match="Out of range float values"):
-            sweep(guides, release_aspect=not_finite)
     for bad_count in (0, -4, 65):
-        with pytest.raises(ValueError, match="release_rings must be"):
+        with pytest.raises(ValueError, match=r"release_rings.*integer in \[1, 64\]"):
             sweep(guides, release_rings=bad_count)
     for bad_type in (True, 4.0, "4"):
-        with pytest.raises(TypeError, match="release_rings must be an integer"):
+        with pytest.raises(TypeError, match=r"release_rings.*must be an integer"):
             sweep(guides, release_rings=bad_type)
-    with pytest.raises(TypeError, match="release_aspect must be a real number"):
+    with pytest.raises(TypeError, match=r"release_aspect.*finite real number"):
         sweep(guides, release_aspect=True)
 
 

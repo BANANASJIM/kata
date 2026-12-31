@@ -443,5 +443,5 @@ def test_rbf_warp_rejects_degenerate_and_invalid_inputs() -> None:
         deform.rbf_warp(g, src, src, kernel="thin_plate", support_radius=1.0)
 
     # Unknown kernel.
-    with pytest.raises(ValueError, match="unknown kernel"):
+    with pytest.raises(ValueError, match=r"'kernel'.*one of .*got 'gaussian'"):
         deform.rbf_warp(g, src, src, kernel="gaussian")
