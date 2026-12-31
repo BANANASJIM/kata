@@ -11,6 +11,7 @@ import kata
 from kata.core.store import make_cache
 from kata.kernels import native
 from kata.kernels.camera import CameraPlane
+from kata.sheets import changes
 from kata.sheets.pictures import SETTINGS
 
 if TYPE_CHECKING:
@@ -525,3 +526,43 @@ def test_since_uses_only_the_depth_of_the_row_that_changed(height: float | None)
     both = kata.sheet(models, views, rows=rows, since={"near": old, "far": old}, size=one.size)
     assert both.report.value["changed"] == one.report.value["changed"]
     np.testing.assert_allclose(both.report.value["changed"]["#1"]["at"], [0.06, 0.04, 0], atol=0.01)
+
+
+@pytest.mark.gpu
+def test_since_counts_the_shared_part_of_two_coplanar_changes_once() -> None:
+    def strip(end: float) -> kata.Geometry:
+        return kata.Geometry.polygons(
+            [[-0.3, -0.03, 0], [end, -0.03, 0], [end, 0.03, 0], [-0.3, 0.03, 0]], [0, 1, 2, 3], 4
+        )
+
+    old = strip(0)
+    models = {"A": strip(0.28), "B": strip(0.14)}
+
+    def compare(*names: str) -> kata.Sheet:
+        return kata.sheet(models, {"front": (0, 0)}, size=(400, 240), height_m=0.6, since=dict.fromkeys(names, old))
+
+    one = compare("A")
+    np.testing.assert_allclose(one.report.value["changed"]["#1"]["at"], [0.14, 0, 0])
+    for both in (compare("A", "B"), compare("B", "A")):
+        assert both.report.value["changed"] == one.report.value["changed"]
+        assert both.views == one.views
+        assert both.png == one.png
+
+
+def test_since_keeps_the_strongest_change_per_pixel_at_each_depth() -> None:
+    size = (32, 8)
+    camera = kata.orbit_camera([0, 0, 0], height_m=0.25)
+    plane = CameraPlane(camera, size)
+
+    def change(depth: float, left: int, right: int) -> tuple[changes.Shot, changes.Shot]:
+        color = np.zeros((*size[::-1], 3), np.uint8)
+        z = np.full(size[::-1], depth, np.float32)
+        before = changes.Shot(color, z, np.zeros((*size[::-1], 2), np.int32), ["mesh"], camera, {}, cached=False)
+        after = color.copy()
+        after[4, [4, 28], 0] = [left, right]
+        return before, before._replace(color=after)
+
+    pairs = [change(1, 180, 90), change(1.5, 100, 0), change(1, 80, 200)]
+    places, total = changes.places({"front": (plane, pairs)}, SETTINGS["change"])
+    assert total == 180 + 100 + 200
+    assert sorted(p.amount for p in places) == [100, 180, 200]
