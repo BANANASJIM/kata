@@ -699,7 +699,7 @@ def test_taper_from_says_where_a_lock_starts_to_narrow() -> None:
         np.testing.assert_allclose(width[:-1], (0.03 * (1 - below**2))[:-1], rtol=1e-3)
         np.testing.assert_allclose(height[:-1], 0.25 * width[:-1], rtol=1e-3)
         assert np.count_nonzero(u > start) >= 4
-    with pytest.raises(ValueError, match="taper_from is a share"):
+    with pytest.raises(ValueError, match=r"'taper_from' of .* must be a finite real number in"):
         hair.hair_cards(lock(width=0.03), taper_from=1.0)
 
 
@@ -788,7 +788,7 @@ def test_a_guide_says_how_its_own_tip_narrows() -> None:
         low = own & (np.abs(card.point["curve_u"] - 0.95) < 0.03)
         assert np.ptp(card.point["position"][low, 0]) == pytest.approx(width, rel=0.4) if low.any() else own is beside
     for key, share in (("taper_from", 1.0), ("tip_width", 1.5), ("taper_from", -0.1)):
-        with pytest.raises(ValueError, match=f"own: {key} is a share from 0"):
+        with pytest.raises(ValueError, match=rf"own.{key} must be a finite real number in"):
             hair.hair_guides(guides={"own": given | {key: share}})
         with pytest.raises(ValueError, match=f"strip lock: `{key}` is a share"):
             surface.surface_grid_curves(arc_shell(), strips={"lock": {"across": [0, 1], key: share}})
@@ -1109,7 +1109,7 @@ def test_grooves_open_towards_the_tip() -> None:
         assert (dips(grooves, 0.8) > 0.003).all()
         assert (dips(grooves, 0) < 0.001).all()
     for section, grooves in (("diamond", 1), ("crescent", 5)):
-        with pytest.raises(ValueError, match="at most 4"):
+        with pytest.raises(ValueError, match=r"at most 4|must be an integer in .0, 4"):
             hair.hair_cards(lock(width=0.03), section=section, grooves=grooves)
 
 

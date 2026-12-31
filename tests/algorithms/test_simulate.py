@@ -2473,7 +2473,7 @@ def test_soft_solve_backend_param_ignores_env_and_enters_fingerprint(
     assert rep["solver"]["name"] == "stark"
     assert rep["solver"]["requested_backend"] == "stark"
 
-    with pytest.raises(ValueError, match="backend must be"):
+    with pytest.raises(ValueError, match=r"'backend' of .* must be one of"):
         simulate.soft_solve(
             bodies={"film": {"fixed": [0, 1]}},
             iterations=10,
