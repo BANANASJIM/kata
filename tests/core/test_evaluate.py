@@ -1,6 +1,7 @@
 """The one recompute rule: previous, at and live reads, fingerprints and the cache."""
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,7 @@ import pytest
 
 import kata
 from kata.algorithms.source import load
+from kata.core import recipe
 from tests.core import toy
 
 AGENT = '''
@@ -73,6 +75,30 @@ def test_revision_only_reads_old_outputs_for_the_requested_differences(tmp_path:
     assert list(new.receipt.changed) == ["A", "B"]
     assert new.receipt.changed == kata.compare(c, new).changed
     assert toy.CALLS == ["shift", "scale", "scale"]
+
+
+@kata.algorithm.register(id="toy.pick")
+def pick(geometry: kata.Geometry, *, n: int) -> kata.Geometry:
+    if n > 1:
+        message = "n too large"
+        raise ValueError(message)
+    return geometry
+
+
+def test_repairing_a_step_that_could_not_run_says_its_earlier_value_cannot_be_rebuilt(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    part = lib.add("part", toy.points(1), kind="geometry", **toy.ABOUT)
+    c = kata.Character(lib).apply(load, "A", id="source", value=part).apply(pick, "B", id="pick", geometry="A", n=1)
+    step = c.recipe.get("pick")
+    assert isinstance(step, recipe.Step)
+    broken = kata.Character(lib, c.recipe.replace("pick", replace(step, parameters={"n": 5})), cache=False)
+
+    fixed = broken.revise("pick", n=1)
+    assert toy.xs(fixed["B"]) == [1]
+    assert "B (earlier value cannot be rebuilt: step 'pick'" in str(fixed.receipt)
+    assert "n too large" in repr(fixed)
+    assert list(fixed.receipt.changed) == ["B"]
+    assert "n too large" in fixed.receipt.changed["B"]["earlier value"]["error"]
 
 
 def test_removing_a_cold_output_does_not_build_it(character: kata.Character) -> None:

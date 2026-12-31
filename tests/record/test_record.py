@@ -73,6 +73,47 @@ kata.note("finished", done=True)
     assert list(tmp_path.glob(f"record/v1/*/images/{ask['images'][0]}"))
 
 
+def test_recording_runs_no_step_for_values_nobody_read(tmp_path: Path) -> None:
+    (tmp_path / "shifts.py").write_text(
+        """
+import kata
+
+CALLS = []
+
+@kata.algorithm.register(id="test.shift")
+def shift(geometry: kata.Geometry, *, delta: float) -> kata.Geometry:
+    CALLS.append(delta)
+    return geometry.replace(point={"position": geometry.point["position"] + delta})
+"""
+    )
+    events = session(
+        tmp_path,
+        """
+from shifts import CALLS, shift
+c = c.apply(shift, "body/mesh", id="draw", delta=1).apply(shift, "fit", id="fit", geometry="body/mesh", delta=2)
+kata.save(c, "model", cache="none")
+CALLS.clear()
+old = kata.open("model", lib, cache=False)
+kata.save(old, "copy")
+assert CALLS == []
+new = old.revise("draw", delta=3)
+assert CALLS == [3, 2]
+new.revise("fit", delta=4)
+assert CALLS == [3, 2, 4]
+""",
+    )
+    ops = [item["op"] for item in events["op.started"]]
+    assert ops == ["apply", "apply", "apply", "save", "open", "save", "revise", "revise"]
+    slots = ["body/mesh", "fit"]
+    assert [item["args"].get("uncomputed") for item in events["op.started"]] == [None] * 4 + [slots] * 3 + [None]
+    opened, saved, first, second = events["op.ended"][-4:]
+    assert "output" not in opened
+    assert "model" not in saved
+    assert "inputs" not in events["op.started"][-2]
+    assert first["changed"] == slots
+    assert second["changed"] == ["fit"]
+
+
 @pytest.mark.gpu
 def test_a_sheet_is_one_call_on_all_its_models(tmp_path: Path) -> None:
     events = session(tmp_path, "kata.sheet({'whole': c, 'part': g}, {'front': (0, 0), 'side': (30, 0)}, size=(64, 64))")

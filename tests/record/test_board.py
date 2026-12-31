@@ -6,6 +6,8 @@ import errno
 import http.client
 import json
 import runpy
+import shutil
+import subprocess
 import sys
 import threading
 from contextlib import contextmanager
@@ -301,3 +303,25 @@ def test_main_cli_reports_missing_frontend_deps_and_bind_errors(
         board_server.main()
     assert busy_exc.value.code == 2
     assert "--port" in capsys.readouterr().err
+
+
+def test_a_call_on_values_never_computed_is_shown_without_a_model() -> None:
+    schema = json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
+    args = {"folder": "model", "uncomputed": ["body", "fit"]}
+    events = [
+        {"type": "op.started", "time": 1000, "data": {"call": 0, "op": "open", "args": args}},
+        {"type": "op.ended", "time": 1010, "data": {"call": 0}},
+    ]
+    for event in events:
+        jsonschema.validate(event, schema)
+    script = f"""
+import {{ derive, explain }} from {json.dumps((board_server.WEB / "fold.js").as_uri())};
+const task = derive("one", new Map([["writer", {json.dumps(events)}]]));
+console.log(JSON.stringify({{ model: task.model, said: task.open.map((call) => explain(call).values) }}));
+"""
+    node = shutil.which("node")
+    assert node
+    done = subprocess.run(  # noqa: S603
+        [node, "--input-type=module", "-e", script], check=True, capture_output=True, text=True, timeout=60
+    )
+    assert json.loads(done.stdout) == {"model": None, "said": ["folder model  uncomputed body, fit"]}

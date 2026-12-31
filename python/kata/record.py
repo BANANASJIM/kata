@@ -41,8 +41,16 @@ def _model(values: Mapping[str, Any]) -> dict[str, native.Part]:
     return parts
 
 
-def _finish(handle: int, kind: str, payload: Mapping[str, Any]) -> None:
-    output = None
+def _known(character: Any) -> tuple[dict[str, native.Part] | None, dict[str, list[str]]]:
+    """The model, when no step has to run for it, and otherwise the slots that lack a value, to add to the arguments."""
+    evaluation = character._evaluation  # noqa: SLF001
+    values = evaluation.known_values()
+    if missing := sorted(evaluation.finals.keys() - values.keys()):
+        return None, {"uncomputed": missing}
+    return _model(values), {}
+
+
+def _finish(handle: int, kind: str, payload: Mapping[str, Any], output: dict[str, native.Part] | None = None) -> None:
     changed: list[str] = []
     warnings: list[str] = []
     error = None
@@ -50,15 +58,12 @@ def _finish(handle: int, kind: str, payload: Mapping[str, Any]) -> None:
     try:
         if kind in ("view.rendered", "view.sheet"):
             png = payload["png"]
-        elif kind in ("native.saved", "native.opened"):
-            output = _model(payload["character"].values)
         elif "error" in payload:
             error = str(payload["error"])
-        else:
+        elif kind == "change.ended":
             after = payload["after"]
-            receipt = after.receipt
-            changed = [*receipt.created, *receipt.changed, *receipt.removed]
-            warnings = list(receipt.warnings)
+            changed = list(after.receipt.touched)
+            warnings = list(after.receipt.warnings)
             output = _model(after.values)
     finally:
         native.record_ended(
@@ -77,11 +82,14 @@ def _listen(kind: str, payload: Mapping[str, Any]) -> None:
     if not native.record_active():
         return
     if kind == "change.started":
-        handle = native.record_began(payload["op"], [_model(payload["before"].values)], payload["args"])
+        before, uncomputed = _known(payload["before"])
+        inputs = [] if before is None else [before]
+        handle = native.record_began(payload["op"], inputs, {**payload["args"], **uncomputed})
         if handle is not None:
             with _lock:
                 _calls[payload["token"]] = handle
         return
+    output = None
     if kind == "change.ended":
         with _lock:
             handle = _calls.pop(payload["token"], None)
@@ -92,11 +100,12 @@ def _listen(kind: str, payload: Mapping[str, Any]) -> None:
         handle = native.record_began("sheet", [_model(values) for values in payload["models"]], payload["args"])
     elif kind in ("native.saved", "native.opened"):
         op = "save" if kind == "native.saved" else "open"
-        handle = native.record_began(op, [], {"folder": payload["folder"]})
+        output, uncomputed = _known(payload["character"])
+        handle = native.record_began(op, [], {"folder": payload["folder"], **uncomputed})
     else:
         return
     if handle is not None:
-        _finish(handle, kind, payload)
+        _finish(handle, kind, payload, output)
 
 
 def install() -> None:

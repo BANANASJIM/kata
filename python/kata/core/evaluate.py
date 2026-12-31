@@ -16,6 +16,7 @@ import time
 from bisect import bisect_right
 from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -1286,14 +1287,28 @@ class Evaluation(_MarkGraph):
     def _output(self, read: Read) -> Value:
         return self.result((read.step, read.horizon)).outputs[read.output]
 
+    def _known(self, read: Read) -> Value | None:
+        node = read.step, read.horizon
+        entry = self._entries.get(node)
+        if entry is None:
+            with suppress(Refused):
+                entry = self._lookup_entry(read.step, self._marks["step", *node].fingerprint)
+        return None if entry is None else entry.outputs[read.output]
+
+    def known_values(self) -> dict[str, Value]:
+        """The slots whose value is held or cached, so that no step has to run."""
+        return {slot: known for slot, read in self.finals.items() if (known := self._known(read)) is not None}
+
     def prior_values(self, now: Evaluation) -> dict[str, Value | Callable[[], Value]]:
-        """Use known outputs for a comparison and defer missing ones until their differences are read."""
+        """Known outputs for a comparison; the ones a step would have to run for wait until their difference is read."""
         prior: dict[str, Value | Callable[[], Value]] = {}
         for slot, read in self.finals.items():
             if (read.step, read.horizon) in self._entries:
                 prior[slot] = self._output(read)
             elif slot in now.finals and read.fingerprint == now.finals[slot].fingerprint:
                 prior[slot] = now._output(now.finals[slot])
+            elif (known := self._known(read)) is not None:
+                prior[slot] = known
             else:
                 prior[slot] = functools.partial(self._output, read)
         return prior

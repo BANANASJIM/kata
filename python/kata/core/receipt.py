@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.core import value
+from kata.core.error import Failed, Refused
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterator, Sequence
@@ -23,6 +24,7 @@ class Receipt:
     """`changed` maps a slot to its attributes that differ: the rows that differ and the largest difference.
 
     Reading a difference can run an earlier step whose result was never needed. Printing the receipt reads them all.
+    When that step fails, the slot has only `"earlier value"`, with the `"error"`.
 
     `warnings` are those on the steps whose result changed and on every pending step, each led by its step ID;
     `warnings_added` are the ones that were not there before, `warnings_removed` the ones no longer there, and
@@ -45,6 +47,12 @@ class Receipt:
     cached: int = field(default=0, compare=False)
     sources: Mapping[str, tuple[str, ...]] = field(default_factory=dict, compare=False)
     note: str = field(default="", compare=False)
+
+    @property
+    def touched(self) -> tuple[str, ...]:
+        """The slots created, changed and removed, and those that may differ from a value not computed; runs nothing."""
+        changed = self.changed.slots() if isinstance(self.changed, _Changes) else self.changed
+        return (*self.created, *changed, *self.removed)
 
     def news(self) -> list[str]:
         """The warnings the change brought, and those it may have, in outline."""
@@ -95,6 +103,8 @@ def _told(found: Mapping[str, Any]) -> list[str]:
     for name, how in sorted(found.items(), key=lambda item: (item[0] != "point/position", item[0])):
         if how is True:
             told.append(name)
+        elif "error" in how:
+            told.append(f"{name} cannot be rebuilt: {how['error']}")
         elif "largest" in how:
             told.append(f"{name} by up to {how['largest']:.3g}")
         else:
@@ -189,13 +199,20 @@ class _Changes(Mapping[str, Mapping[str, Any]]):
     def __getitem__(self, slot: str) -> Mapping[str, Any]:
         if slot in self._pending:
             read, now = self._pending[slot]
-            if found := _difference(read(), now):
+            try:
+                found = _difference(read(), now)
+            except (Failed, Refused) as error:
+                found = {"earlier value": {"error": str(error)}}
+            if found:
                 self._found[slot] = found
             del self._pending[slot]
         return self._found[slot]
 
+    def slots(self) -> list[str]:
+        return sorted(self._found.keys() | self._pending.keys())
+
     def __iter__(self) -> Iterator[str]:
-        return (slot for slot in sorted(self._found.keys() | self._pending.keys()) if slot in self)
+        return (slot for slot in self.slots() if slot in self)
 
     def __len__(self) -> int:
         return sum(1 for _ in self) if self._pending else len(self._found)
