@@ -17,6 +17,8 @@ from tests.algorithms.test_strips import fullness
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from numpy.typing import NDArray
+
 
 def _dome_geometry(rings: int = 12, sectors: int = 24, radius: float = 0.12) -> Geometry:
     pts: list[list[float]] = [[0.0, radius, 0.0]]
@@ -255,6 +257,50 @@ def test_surface_trace_guides_lift_boundary_obstacle_clearance_and_arc_length() 
             length_m=0.1,
             step_m=0.05,
         )
+
+
+def _over_an_edge(step_m: float, **more: float | list[float]) -> NDArray[np.float64]:
+    """The points of a 24 cm guide that leaves a table 10 cm from its root and hangs down from the edge."""
+    points = [[x * 0.02, 0.4, y * 0.02] for y in range(21) for x in range(21)]
+    faces = [[y * 21 + x, (y + 1) * 21 + x, (y + 1) * 21 + x + 1, y * 21 + x + 1] for y in range(20) for x in range(20)]
+    guide, _ = surface.surface_trace_guides(
+        Geometry.polygons(points, faces, 4),
+        roots=[[0.3, 0.4, 0.2]],
+        field_constraints=[([0.2, 0.4, 0.2], [1, 0, 0])],
+        length_m=0.24,
+        step_m=step_m,
+        **more,
+    )
+    return np.asarray(guide.point["position"], np.float64)
+
+
+def test_step_sets_the_resolution_of_a_guide_and_not_its_shape() -> None:
+    fine = _over_an_edge(0.0025)
+    for step, near in ((0.04, 0.004), (0.02, 0.001), (0.01, 0.001), (0.005, 0.001)):
+        points = _over_an_edge(step)
+        assert np.linalg.norm(points - fine[:: round(step / 0.0025)], axis=1).max() < near
+    # A tilt that is held to the closed form of the turn, in a direction that is not an axis of the table.
+    down = np.array([0.0, -0.8, 0.6])
+    tilted = _over_an_edge(0.005, free_dir=down.tolist(), free_turn_m=0.05)
+    last = tilted[-1] - tilted[-2]
+    turned = np.degrees(np.arccos(last @ down / np.linalg.norm(last)))
+    assert turned == pytest.approx(np.degrees(2 * np.arctan(np.exp(-(0.14 - 0.0025) / 0.05))), abs=0.1)
+
+
+@pytest.mark.parametrize("detach_u", [0.1, 0.27, 0.35])
+def test_a_guide_lets_go_at_its_own_length_and_not_at_the_next_step(detach_u: float) -> None:
+    up = [0.0, 1.0, 0.0]
+    fine = _over_an_edge(0.0005, detach_u=detach_u, free_dir=up)
+    for step, near in ((0.04, 0.003), (0.02, 0.001), (0.01, 0.001)):
+        points = _over_an_edge(step, detach_u=detach_u, free_dir=up)
+        assert np.linalg.norm(points - fine[:: round(step / 0.0005)], axis=1).max() < near
+
+
+def test_free_turn_sets_how_wide_a_guide_arcs() -> None:
+    reach = [_over_an_edge(0.01, free_turn_m=turn)[-1, 0] - 0.4 for turn in (0.01, 0.035, 0.1)]
+    assert reach[0] < 0.02 < reach[1] < 0.06 < reach[2]
+    with pytest.raises(ValueError, match="free_turn_m must be finite and positive"):
+        _over_an_edge(0.01, free_turn_m=0.0)
 
 
 def test_surface_trace_guides_pole_and_part_line_flush_tangent_launch() -> None:

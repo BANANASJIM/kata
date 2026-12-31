@@ -64,6 +64,14 @@ pub struct CutConfig {
     pub felt_depths: f64,
     pub taper_u: f64,
     pub blade_bias: f64,
+    /// Share of its thickness that a strand still has where the feathered edge begins.
+    pub edge_thickness: f64,
+    /// Where the row of vertices between the last ring and the edge lies, as a share of the way down.
+    pub collar_place: f64,
+    /// Share of the thickness at the last ring that is left at that row.
+    pub collar_thickness: f64,
+    /// The least share of the whole thickness there, which keeps the two walls apart.
+    pub collar_least: f64,
 }
 
 /// Shared hair section, groove, taper, and cut configuration loaded once from `assets/hair.json`.
