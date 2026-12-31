@@ -126,7 +126,8 @@ class Step(_Entry):
     `writes` maps each output name to a slot. Data inputs are read three ways, each by parameter name:
     `previous` is a written slot as it was just before this step; `at` is [slot, step id], the slot as it was
     after that step, or just before this one when the step id is None; `live` is a slot as it is now.
-    `freeze` is the content check of the kept value that stands in for this step.
+    `freeze` is the content check of the kept value that stands in for this step, and `freeze_names` says what the
+    slots that this value names are called here.
     """
 
     id: str
@@ -141,11 +142,12 @@ class Step(_Entry):
     live: Mapping[str, str] = field(default_factory=dict)
     sequences: Mapping[str, tuple[tuple[str, Any], ...]] = field(default_factory=dict)
     freeze: str | None = None
+    freeze_names: Mapping[str, str] = field(default_factory=dict)
     note: Any = None
     source: tuple[str, ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
-        for name in ("writes", "previous", "at", "live", "source"):
+        for name in ("writes", "previous", "at", "live", "freeze_names", "source"):
             object.__setattr__(self, name, _freeze(getattr(self, name)))
 
     def wanted_reads(self, index: Mapping[str, int], horizon: int) -> dict[str, tuple[str, int, int]]:
@@ -180,6 +182,13 @@ class Step(_Entry):
         inputs = self.latest_reads(index)
         return {out: inputs[slot][1] for out, slot in self.writes.items() if slot in inputs}
 
+    def kept_fingerprint(self) -> str:
+        """The cache key of a frozen step: the kept value, and the names its slots go by here when they differ."""
+        if not self.freeze_names:
+            return self.freeze or ""
+        text = json.dumps([self.freeze, dict(self.freeze_names)], sort_keys=True)
+        return hashlib.sha256(text.encode()).hexdigest()
+
     def fingerprint(self, code: str, reads: Mapping[str, str], index: Mapping[str, int]) -> tuple[str, str]:
         """The cache key and the exact text it describes, shared by evaluation and cache collection."""
         described: list[Any] = [
@@ -210,13 +219,14 @@ class Step(_Entry):
 class Use(_Entry):
     """A shared recipe brought in whole: one version of a recipe asset, expanded into steps before evaluating.
 
-    `outer` points the shared recipe's outer slots at paths out here; its other slots get `prefix`.
-    `changes` edit the shared recipe by its own step ids before it expands: each is {"revise": id, "parameters":
-    {...}}, {"remove": id}, {"replace": id, "step": {...}}, {"add": {...}, "after": id} or {"freeze": id, "kept":
-    name, "note": note}, which sets the `freeze`, and the `note` when it has one, of a step at any depth once all is
-    expanded. Shared parameters apply to the original entries first. A revision overrides the fields it sets,
-    with a warning for each explicit parameter it overrides. Removing or replacing a target of an explicit
-    parameter is refused.
+    `outer` points the shared recipe's outer slots at paths out here; its other slots get `prefix`. The materials and
+    images that a loaded or a kept value names follow them.
+    `changes` edit the shared recipe by its own step ids before it expands: each is {"revise": id, "parameters": {...}},
+    {"remove": id}, {"replace": id, "step": {...}}, {"add": {...}, "after": id} or {"freeze": id, "kept": name, "names":
+    {...}, "note": note}, which sets the `freeze`, and the `note` when it has one, of a step at any depth once all is
+    expanded. `names` says what the slots that the kept value names are called inside. Shared parameters apply to the
+    original entries first. A revision overrides the fields it sets, with a warning for each explicit parameter it
+    overrides. Removing or replacing a target of an explicit parameter is refused.
     """
 
     id: str
@@ -305,6 +315,7 @@ def entry(data: Mapping[str, Any], *, algorithms: Mapping[str, str] | None = Non
         live=data.get("live", {}),
         sequences={name: _sequence_from_json(items) for name, items in data.get("sequences", {}).items()},
         freeze=data.get("freeze"),
+        freeze_names=data.get("freeze_names", {}),
         note=data.get("note"),
         source=_source_from_json(data.get("source")),
     )
@@ -403,6 +414,7 @@ def _step_to_json(item: Step, algorithms: Mapping[str, str], *, include_source: 
             {name: _sequence_to_json(items) for name, items in item.sequences.items()} if item.sequences else None,
         ),
         ("freeze", item.freeze),
+        ("freeze_names", dict(item.freeze_names) if item.freeze_names else None),
         ("note", thaw(item.note) if item.note is not None else None),
         ("source", list(item.source) if include_source and item.source else None),
     )

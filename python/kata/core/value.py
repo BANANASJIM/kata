@@ -787,6 +787,30 @@ def unpack(meta: Mapping[str, Any], arrays: Arrays) -> Value:
     return KINDS[meta["kind"]]._unpack(meta, arrays)  # noqa: SLF001
 
 
+def named_slots(plain: Any) -> frozenset[str]:
+    """Every material or image slot that plain data names, such as the `materials` in what `pack` tells of a part."""
+    if isinstance(plain, str):
+        return frozenset({plain} if plain.startswith(standard.SLOT_NAMESPACES) else ())
+    held = plain.values() if isinstance(plain, Mapping) else plain if isinstance(plain, (list, tuple)) else ()
+    return frozenset().union(*map(named_slots, held))
+
+
+def _renamed(plain: Any, names: Mapping[str, str]) -> Any:
+    if isinstance(plain, str):
+        return names.get(plain, plain)
+    if isinstance(plain, Mapping):
+        return {key: _renamed(item, names) for key, item in plain.items()}
+    if isinstance(plain, (list, tuple)):
+        return [_renamed(item, names) for item in plain]
+    return plain
+
+
+def rename_slots(value: Value, names: Mapping[str, str]) -> Value:
+    """The value with the slots it names called otherwise; `names` maps what `named_slots` finds."""
+    meta, arrays = pack(value)
+    return unpack(_renamed(meta, names), arrays)
+
+
 def _unchanged(part: Geometry, source: Geometry) -> bool:
     if part is source:
         return True

@@ -1286,7 +1286,7 @@ class Character:
             entry = Entry(dict(evaluate.check_outputs(step, value, source="freeze received")))
         name = evaluate.kept_name(id, entry, source=step.source)
         return self._commit(
-            self._with_freeze(id, name, note),
+            self._with_freeze(id, name, note, entry),
             store=replace(self.store, kept={**self.store.kept, name: entry}),
             op="freeze",
             summary={"id": id},
@@ -1298,9 +1298,14 @@ class Character:
         self._step(id)
         return self.changed(self._with_freeze(id, None), op="unfreeze", id=id)
 
-    def _with_freeze(self, id: str, name: str | None, note: Any = None) -> Recipe:
-        """The recipe with one step's `freeze` set, and its note if given; inside a use that is a change of the use."""
+    def _with_freeze(self, id: str, name: str | None, note: Any = None, given: Entry | None = None) -> Recipe:
+        """The recipe with one step's `freeze` set, and its note if given; inside a use that is a change of the use.
+
+        A use remembers which of its slots each name in the value `given` is, so that the names follow when its prefix
+        or its outer slots change.
+        """
         noted = {} if note is None else {"note": note}
+        slots = value.named_slots([value.pack(held)[0] for held in given.outputs.values()] if given else ())
         entries: list[Step | Use] = []
         for entry in self.recipe.entries:
             inner = id.removeprefix(f"{entry.id}/")
@@ -1315,7 +1320,9 @@ class Character:
                 alone = replace(self.recipe, entries=(replace(entry, changes=changes),))
                 own = {step.id: step.freeze for step in evaluate.expand(alone, self.library)}
                 if id in own and name:
-                    changes = (*changes, {**before, **noted})
+                    names = evaluate.names_inside(entry, self.library, slots)
+                    kept = {key: item for key, item in before.items() if key != "names"}
+                    changes = (*changes, {**kept, **({"names": names} if names else {}), **noted})
                 elif own.get(id):
                     changes = (*changes, {"freeze": inner, "kept": None})
                 entries.append(replace(entry, changes=changes))
