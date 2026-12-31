@@ -6,9 +6,9 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.kernels.geometry import area_normals, closest_rotation
-
 if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
+
     from numpy.typing import NDArray
 
 _XYZ = 3
@@ -36,56 +36,21 @@ def tangents_by_matrix(tangents: NDArray[Any], linear: NDArray[Any], *, reflecte
     return out.astype(np.float32)
 
 
-def _edge_covariance(
-    before: NDArray[np.float64],
-    after: NDArray[np.float64],
-    tris: NDArray[np.uint32],
-) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_]]:
-    n = len(before)
-    cov = np.zeros((n, 3, 3), dtype=np.float64)
-    edge_scale = np.zeros(n, dtype=np.float64)
-    touched = np.zeros(n, dtype=bool)
-    for col_a, col_b in ((0, 1), (1, 2), (2, 0)):
-        u = tris[:, col_a]
-        v = tris[:, col_b]
-        e_old = before[v] - before[u]
-        e_new = after[v] - after[u]
-        diff = np.any(e_new != e_old, axis=1)
-        touched[u[diff]] = True
-        touched[v[diff]] = True
-        outer = e_new[:, :, None] * e_old[:, None, :]
-        scale = np.linalg.norm(e_old, axis=1) * np.linalg.norm(e_new, axis=1)
-        np.add.at(cov, u, outer)
-        np.add.at(cov, v, outer)
-        np.add.at(edge_scale, u, scale)
-        np.add.at(edge_scale, v, scale)
-    return cov, edge_scale, touched
-
-
-def on_surface(
-    before: NDArray[Any], after: NDArray[Any], tris: NDArray[np.uint32]
-) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """Rotation of each point from its triangles' edges and area normals, and which points have a moved edge."""
-    before, after = before.astype(np.float64), after.astype(np.float64)
-    n = len(before)
-    rot = np.broadcast_to(np.eye(3, dtype=np.float64), (n, 3, 3)).copy()
-    if len(tris) == 0:
-        return rot, np.zeros(n, dtype=bool)
-    cov, edge_scale, touched = _edge_covariance(before, after, tris)
-    old_n = area_normals(before, tris, np.arange(n), n)
-    new_n = area_normals(after, tris, np.arange(n), n)
-    old_len = np.linalg.norm(old_n, axis=1, keepdims=True)
-    new_len = np.linalg.norm(new_n, axis=1, keepdims=True)
-    idx = np.flatnonzero((old_len[:, 0] > 0.0) & (new_len[:, 0] > 0.0))
-    if len(idx) > 0:
-        unit_old = old_n[idx] / old_len[idx]
-        unit_new = new_n[idx] / new_len[idx]
-        weight = np.where(edge_scale[idx] > 0.0, edge_scale[idx], 1.0)
-        cov[idx] += (unit_new[:, :, None] * unit_old[:, None, :]) * weight[:, None, None]
-    active = np.flatnonzero(touched & np.any(cov != 0.0, axis=(1, 2)))
-    if len(active) > 0:
-        rot[active] = closest_rotation(cov[active])
-    return rot, touched
+def columns_by_matrix(
+    columns: Mapping[str, NDArray[Any]], rule: Callable[[str], Mapping[str, Any]], linear: NDArray[Any]
+) -> dict[str, NDArray[np.float32]]:
+    """The normals, tangents and offsets among the columns of one element, as `rule` tells them, under a linear map."""
+    linear = linear.astype(np.float64)
+    out = {}
+    for name, values in columns.items():
+        kind = rule(name)
+        if kind.get("transform") == "normal":
+            out[name] = normals_by_matrix(values, np.linalg.inv(linear).T)
+        elif kind.get("transform") == "tangent":
+            out[name] = tangents_by_matrix(values, linear, reflected=bool(np.linalg.det(linear) < 0.0))
+        elif kind.get("space") == "vector":
+            out[name] = (values.astype(np.float64) @ linear.T).astype(np.float32)
+    return out
 
 
 def _rotation_arcs(old_dirs: NDArray[np.float64], new_dirs: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -110,10 +75,8 @@ def _rotation_arcs(old_dirs: NDArray[np.float64], new_dirs: NDArray[np.float64])
     return mats
 
 
-def on_lines(
-    before: NDArray[Any], after: NDArray[Any], edges: NDArray[np.uint32]
-) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """Smallest rotation of each point between the line directions through it, and which points turned."""
+def on_lines(before: NDArray[Any], after: NDArray[Any], edges: NDArray[np.uint32]) -> NDArray[np.float64]:
+    """Smallest rotation of each point between the line directions through it."""
     before, after = before.astype(np.float64), after.astype(np.float64)
     n = len(before)
     rot = np.broadcast_to(np.eye(3, dtype=np.float64), (n, 3, 3)).copy()
@@ -132,14 +95,12 @@ def on_lines(
     active = np.flatnonzero(
         (norm_old > _ROTATION_EPS) & (norm_new > _ROTATION_EPS) & np.any(old_sum != new_sum, axis=1)
     )
-    touched = np.zeros(n, dtype=bool)
     if len(active) > 0:
         rot[active] = _rotation_arcs(
             old_sum[active] / norm_old[active, None],
             new_sum[active] / norm_new[active, None],
         )
-        touched[active] = True
-    return rot, touched
+    return rot
 
 
 def rows(values: NDArray[Any], rotations: NDArray[np.float64], mask: NDArray[np.bool_]) -> NDArray[np.float32]:

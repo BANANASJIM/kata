@@ -444,6 +444,7 @@ def kernel_folds(
 def kernel_geodesic_weights(
     mesh: Part, seeds: Sequence[tuple[str, list[int]]], *, weld: bool, geodesic_band_m: float | None = None
 ) -> tuple[_Floats, list[str]]: ...
+def kernel_ring_rotations(before: ArrayLike, after: ArrayLike, triangles: ArrayLike) -> NDArray[np.float64]: ...
 def kernel_dqs_deform(
     positions: ArrayLike, transforms: Sequence[Mapping[str, Any]], weights: ArrayLike, *, update_normals: bool
 ) -> tuple[_Floats, _Floats, float]: ...
@@ -507,7 +508,7 @@ def kernel_cage_deform(
     cage_curr: ArrayLike,
     *,
     exterior: str = "rigid",
-    transport: str = "surface",
+    carry: bool = True,
     update_rest: bool = False,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,

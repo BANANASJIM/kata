@@ -2,7 +2,7 @@
 use super::{Sections, bell, check_rest, unit_scale};
 use glam::{DVec2, DVec3, Vec3};
 use kata_connections::{components, labels};
-use kata_kernel::{field::displace_mesh, field::radial_kernel as kernel, least_squares};
+use kata_kernel::{field::Centres, field::displace_mesh, field::radial_kernel as kernel, least_squares};
 use kata_model::Mesh;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -143,7 +143,7 @@ impl Profile {
                     .into(),
             );
         }
-        let out = displace_mesh(mesh, &|i, _| shifts[twins[i] as usize]).unwrap_or_else(|| mesh.clone());
+        let out = displace_mesh(mesh, Centres::Stay, &|i, _| shifts[twins[i] as usize]).unwrap_or_else(|| mesh.clone());
         let mut moved = 0;
         let mut peak = 0_f64;
         for &i in shells.iter().flatten() {

@@ -2,7 +2,7 @@
 mod profile;
 mod sections;
 use glam::{DVec2, DVec3, Vec3};
-use kata_kernel::field::{displace_mesh, geodesic};
+use kata_kernel::field::{Centres, displace_mesh, geodesic};
 use kata_lib::mesh::position_remap;
 use kata_model::Mesh;
 pub use profile::Profile;
@@ -102,7 +102,7 @@ impl TwoEnds {
                 return Err("non-finite muscle displacement. Reduce the scales or guide_m".into());
             }
         }
-        let out = displace_mesh(mesh, &|i, _| taper.local[i].as_vec3()).unwrap_or_else(|| mesh.clone());
+        let out = displace_mesh(mesh, Centres::Stay, &|i, _| taper.local[i].as_vec3()).unwrap_or_else(|| mesh.clone());
         Ok((
             out,
             json!({"width_axis":taper.across.to_array(), "depth_axis":taper.normal.to_array(),

@@ -4,7 +4,7 @@ use crate::{
     labels, meet::Meet,
 };
 use glam::{DMat3, Vec3};
-use kata_kernel::field::{displace_mesh, morph_target, referenced};
+use kata_kernel::field::{Centres, displace_mesh, morph_target, referenced};
 use kata_model::{Column, Mesh, Morph, Values, VectorTransform, standard::core_standard};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -146,7 +146,7 @@ impl Policy {
             active.extend(&self.fixed);
             let stiffness = mesh.stiffness();
             if let Some((target, sites)) = cover
-                && let Some(moved) = displace_mesh(&out, &|i, p| {
+                && let Some(moved) = displace_mesh(&out, Centres::Stay, &|i, p| {
                     if sites.contains(&keys[i]) && !active.contains(&keys[i]) {
                         (Vec3::from(target[i]) - p) * stiffness.as_deref().map_or(1., |s| 1. - s[i])
                     } else {
@@ -540,6 +540,18 @@ fn transport_rigid_vector_attributes<'a>(
                 }
                 *vals = next.into();
             }
+            VectorTransform::Offset if attr.width == 3 && vals.len() == n * 3 => {
+                let mut next = vals.to_vec();
+                for (v, chunk) in next.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    if used[v]
+                        && let Some(fit) = fit_for(v)
+                    {
+                        let offset = Vec3::from(*chunk).as_dvec3();
+                        *chunk = (fit.rotation * (offset * fit.scale)).as_vec3().to_array();
+                    }
+                }
+                *vals = next.into();
+            }
             _ => {}
         }
     }
@@ -578,7 +590,7 @@ fn close(mesh: &mut Mesh, rows: &Rows, meet: &Meet) -> Result<Value, String> {
             .map(|(&d, s)| (Vec3::from(d) + *s).to_array())
             .collect();
         mesh.morphs[k].1 = morph_target(mesh, deltas);
-    } else if let Some(moved) = displace_mesh(mesh, &|i, _| solved.shifts[i]) {
+    } else if let Some(moved) = displace_mesh(mesh, Centres::Stay, &|i, _| solved.shifts[i]) {
         *mesh = moved;
     }
     Ok(solved.notes)

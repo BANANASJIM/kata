@@ -117,20 +117,20 @@ def test_surface_binding_rejects_changed_topology_ids_and_invalid_coordinates() 
         deform.cage_bind(fine.replace(point={"position": np.full((6, 3), np.inf)}), cage, method="surface")
 
 
-@pytest.mark.parametrize("transport", ["surface", "vertex", "none"])
-def test_cage_fold_audit_distinguishes_half_turn_from_inversion(transport: str) -> None:
+@pytest.mark.parametrize("carry", [True, False])
+def test_cage_fold_audit_distinguishes_half_turn_from_inversion(*, carry: bool) -> None:
     fine, cage = _patch(), _cage()
     binding, _ = deform.cage_bind(fine, cage, method="surface")
     rotation = np.diag([1.0, -1.0, -1.0])
     shift = np.array([0.15, 0.1, 0.0])
     turned = cage.replace(point={"position": cage.point["position"] @ rotation + shift})
-    out, report = deform.cage_deform(fine, binding, turned, transport=transport)
+    out, report = deform.cage_deform(fine, binding, turned, carry=carry)
     np.testing.assert_allclose(out.point["position"], fine.point["position"] @ rotation + shift, atol=1e-6, rtol=0)
     assert report["folds"]["triangles"] == 8
     assert report["folds"]["inverted"] == 0
     assert not report["warnings"]
     folded = cage.replace(point={"position": cage.point["position"] + np.array([0.08, 0.0, 0.0])})
-    _, report = deform.cage_deform(fine, binding, folded, weights=[1, 0, 0, 0, 0, 0], transport=transport)
+    _, report = deform.cage_deform(fine, binding, folded, weights=[1, 0, 0, 0, 0, 0], carry=carry)
     assert report["folds"]["faces"] == {"rest": [0], "up": [0]}
     assert report["folds"]["inverted"] == 2
 

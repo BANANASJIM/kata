@@ -8,7 +8,7 @@ use std::sync::Arc;
 pub use profile::{Profile, Scale};
 
 use glam::{DMat3, DVec3};
-use kata_kernel::field::displace_mesh;
+use kata_kernel::field::{Centres, displace_mesh, pose_mesh};
 use kata_lib::linalg::polar_rotation;
 use kata_model::{Level, Mesh, Skeleton};
 use serde::{Deserialize, Serialize};
@@ -149,7 +149,7 @@ impl Solution {
             }
             (moved - point).as_vec3()
         };
-        let mut out = displace_mesh(mesh, &displace).unwrap_or_else(|| mesh.clone());
+        let mut out = displace_mesh(mesh, Centres::Move, &displace).unwrap_or_else(|| mesh.clone());
         if out.column(Level::Point, "rest").is_some() {
             let used = kata_kernel::field::referenced(&out);
             kata_kernel::field::carry_rest_with(&mut out, &used, &displace);
@@ -315,7 +315,7 @@ impl Solution {
 
         let deltas: Vec<glam::Vec3> = moved.iter().zip(&rest).map(|(m, r)| (*m - *r).as_vec3()).collect();
         let displace = |i: usize, _p: glam::Vec3| deltas[i];
-        let mut out = displace_mesh(skin, &displace).unwrap_or_else(|| skin.clone());
+        let mut out = pose_mesh(skin, &deltas).unwrap_or_else(|| skin.clone());
         if out.column(Level::Point, "rest").is_some() {
             let used = kata_kernel::field::referenced(&out);
             kata_kernel::field::carry_rest_with(&mut out, &used, &displace);

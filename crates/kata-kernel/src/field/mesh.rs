@@ -2,12 +2,14 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use glam::{DMat3, DVec3, Mat3, Vec3};
-use kata_lib::{linalg::polar_rotation, mesh::position_remap, project::Projector};
-use kata_model::{Column, Level, Mesh, Morph, Values, area_sums_f64};
+use glam::{DMat3, Mat3, Vec3};
+use kata_lib::{mesh::position_remap, project::Projector};
+use kata_model::standard::core_standard;
+use kata_model::{Column, Level, Mesh, Morph, Values, VectorTransform};
 use serde::{Deserialize, Serialize};
 
-use super::carry::{displace_mesh, referenced, transport};
+use super::carry::{Centres, Field, displace_mesh, displace_with_field, referenced, transport, turn_directions};
+use super::rings::ring_rotations;
 use super::similarity::Similarity;
 use super::{Axes, FieldError, Local, Term, geodesic};
 use crate::fold::{MeshFolds, Policy, Reference};
@@ -43,7 +45,6 @@ pub enum Transport {
     #[default]
     Surface,
     Vertex,
-    None,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -278,15 +279,9 @@ fn build_report(
     })
 }
 
-fn apply_shift(mesh: &Mesh, used: &[bool], shift: &dyn Fn(usize, Vec3) -> Vec3) -> Mesh {
-    let mut out = displace_mesh(mesh, shift).unwrap_or_else(|| mesh.clone());
+fn apply_shift(mesh: &Mesh, used: &[bool], centres: Centres, shift: &dyn Fn(usize, Vec3) -> Vec3) -> Mesh {
+    let mut out = displace_mesh(mesh, centres, shift).unwrap_or_else(|| mesh.clone());
     carry_rest_with(&mut out, used, shift);
-    if out.positions == mesh.positions
-        && out.morphs == mesh.morphs
-        && out.column(Level::Point, "rest") == mesh.column(Level::Point, "rest")
-    {
-        return mesh.clone();
-    }
     out
 }
 
@@ -317,14 +312,19 @@ pub fn apply_mesh(
     let used = referenced(mesh);
     let (edited, rigid_matrix) = match rigid_faces {
         None => (
-            apply_shift(mesh, &used, &|v, p| local.displace(Some(v), p)),
+            apply_shift(mesh, &used, Centres::Move, &|v, p| local.displace(Some(v), p)),
             DMat3::IDENTITY,
         ),
         Some(faces) => {
             let subset = rigid_vertices(mesh, faces)?;
             let motion = fit_rigid(mesh, &local, subset.as_ref())?;
             subset.map_or_else(
-                || (apply_shift(mesh, &used, &|_, p| motion.shift(p)), motion.matrix()),
+                || {
+                    (
+                        apply_shift(mesh, &used, Centres::Move, &|_, p| motion.shift(p)),
+                        motion.matrix(),
+                    )
+                },
                 |verts| {
                     let shift = |v: usize, p: Vec3| {
                         let row = u32::try_from(v).expect("vertex index");
@@ -334,7 +334,7 @@ pub fn apply_mesh(
                             local.displace(Some(v), p)
                         }
                     };
-                    (apply_shift(mesh, &used, &shift), DMat3::IDENTITY)
+                    (apply_shift(mesh, &used, Centres::Move, &shift), DMat3::IDENTITY)
                 },
             )
         }
@@ -376,41 +376,43 @@ fn positions_only(mesh: &Mesh, used: &[bool], shifts: &[Vec3]) -> Mesh {
     }
 }
 
-/// Carry positions, authored directions and morph offsets by a field of local rigid frames.
-pub fn displace_mesh_frames(
+/// Move a mesh by a motion of space with all that is stored on it. Its vertices go by `displacements` and other places by
+/// `field`. `frames` turn the directions, where the motion has its own.
+pub fn displace_mesh_field(
     mesh: &Mesh,
     displacements: &[[f32; 3]],
-    frames: &[DMat3],
-    transport: Transport,
+    field: &Field<'_>,
+    frames: Option<&[DMat3]>,
     folds_policy: Policy,
     gap: f32,
 ) -> Result<(Mesh, MeshReport), FieldError> {
-    if frames.len() != mesh.positions.len()
-        || displacements.len() != frames.len()
-        || frames.iter().any(|f| !f.is_finite())
-        || displacements.iter().flatten().any(|v| !v.is_finite())
-    {
-        return Err(FieldError(
-            "expected a finite rotation and displacement per vertex".into(),
-        ));
-    }
-    let shift = |i: usize, point: Vec3| {
-        let delta = point - Vec3::from(mesh.positions[i]);
-        Vec3::from(displacements[i]) + (frames[i] * delta.as_dvec3()).as_vec3() - delta
-    };
-    let used = referenced(mesh);
-    let out = if transport == Transport::None {
-        let shifts: Vec<_> = displacements.iter().copied().map(Vec3::from).collect();
-        positions_only(mesh, &used, &shifts)
-    } else {
-        let mut out =
-            super::displace_mesh_with_jacobian(mesh, &shift, &|i, _| frames[i]).unwrap_or_else(|| mesh.clone());
-        carry_rest_with(&mut out, &used, &shift);
-        out
-    };
-    let reference = Reference::Surface(frames);
-    let report = build_report(mesh, &out, reference, folds_policy, gap, Vec::new())?;
+    let shifts: Vec<_> = displacements.iter().copied().map(Vec3::from).collect();
+    let mut out = displace_with_field(mesh, &shifts, field, field, frames).unwrap_or_else(|| mesh.clone());
+    carry_rest_with(&mut out, &referenced(mesh), &|v, rest| {
+        let arm = rest - Vec3::from(mesh.positions[v]);
+        let turned = frames.map_or(arm, |frames| (frames[v] * arm.as_dvec3()).as_vec3());
+        shifts[v] + turned - arm
+    });
+    let report = build_report(mesh, &out, reference(frames), folds_policy, gap, Vec::new())?;
     Ok((out, report))
+}
+
+/// Move the points and any `rest` shape alone, and leave directions, morphs and offsets as they are.
+pub fn place_mesh(
+    mesh: &Mesh,
+    displacements: &[[f32; 3]],
+    frames: Option<&[DMat3]>,
+    folds_policy: Policy,
+    gap: f32,
+) -> Result<(Mesh, MeshReport), FieldError> {
+    let shifts: Vec<_> = displacements.iter().copied().map(Vec3::from).collect();
+    let out = positions_only(mesh, &referenced(mesh), &shifts);
+    let report = build_report(mesh, &out, reference(frames), folds_policy, gap, Vec::new())?;
+    Ok((out, report))
+}
+
+fn reference(frames: Option<&[DMat3]>) -> Reference<'_> {
+    frames.map_or(Reference::Rigid(DMat3::IDENTITY), Reference::Surface)
 }
 
 /// Apply per-vertex displacements to a single mesh with surface or vertex morph transport.
@@ -434,8 +436,7 @@ pub fn displace_mesh_arrays(
     }
     let used = referenced(mesh);
     let edited = match transport_policy {
-        Transport::None => positions_only(mesh, &used, &shifts),
-        Transport::Vertex => apply_shift(mesh, &used, &|v, _| shifts[v]),
+        Transport::Vertex => apply_shift(mesh, &used, Centres::Stay, &|v, _| shifts[v]),
         Transport::Surface => {
             let projector: OnceCell<Result<Projector, String>> = OnceCell::new();
             let shift = |vertex: usize, p: Vec3| {
@@ -452,7 +453,7 @@ pub fn displace_mesh_arrays(
                     .map(|(&corner, weight)| shifts[corner as usize] * weight)
                     .sum()
             };
-            let out = apply_shift(mesh, &used, &shift);
+            let out = apply_shift(mesh, &used, Centres::Stay, &shift);
             if let Some(Err(error)) = projector.into_inner() {
                 return Err(FieldError(error));
             }
@@ -470,93 +471,78 @@ pub fn displace_mesh_arrays(
     Ok((edited, report))
 }
 
-fn rest_slice(mesh: &Mesh) -> Option<&[[f32; 3]]> {
-    let attr = mesh.column(Level::Point, "rest").filter(|attr| attr.width == 3)?;
+fn point_rows<'a>(mesh: &'a Mesh, name: &str) -> Option<&'a [[f32; 3]]> {
+    let attr = mesh.column(Level::Point, name).filter(|attr| attr.width == 3)?;
     Some(attr.as_floats()?.as_chunks::<3>().0)
 }
 
-fn rest_by_id(mesh: &Mesh) -> Option<BTreeMap<u64, Vec3>> {
-    let slice = rest_slice(mesh)?;
-    let ids = mesh.point_keys();
-    Some(
-        ids.iter()
-            .copied()
-            .zip(slice)
-            .map(|(id, &c)| (id, Vec3::from(c)))
-            .collect(),
-    )
+fn by_id(mesh: &Mesh, rows: &[[f32; 3]]) -> BTreeMap<u64, Vec3> {
+    mesh.point_keys()
+        .iter()
+        .copied()
+        .zip(rows.iter().copied().map(Vec3::from))
+        .collect()
 }
 
-fn local_rotations_for(
-    now_ids: &[u64],
-    now_positions: &[[f32; 3]],
-    now_indices: &[[u32; 3]],
-    cur_ids: &[u64],
-    cur_positions: &[[f32; 3]],
-    cur_indices: &[[u32; 3]],
-) -> BTreeMap<u64, DMat3> {
-    let now_pos: BTreeMap<u64, DVec3> = now_ids
+/// How the faces of `now` around each point turned on the way to `current`, by point ID.
+fn turns_since(now: &Mesh, now_rows: &[[f32; 3]], current: &Mesh, rows: &[[f32; 3]]) -> BTreeMap<u64, DMat3> {
+    let keys = now.point_keys();
+    let current = by_id(current, rows);
+    let after: Vec<Option<Vec3>> = keys.iter().map(|id| current.get(id).copied()).collect();
+    let faces: Vec<_> = now
+        .indices
         .iter()
         .copied()
-        .zip(now_positions.iter())
-        .map(|(id, &p)| (id, Vec3::from(p).as_dvec3()))
+        .filter(|face| face.iter().all(|&v| after[v as usize].is_some()))
         .collect();
-    let cur_pos: BTreeMap<u64, DVec3> = cur_ids
-        .iter()
+    let after: Vec<[f32; 3]> = after.iter().map(|p| p.unwrap_or_default().to_array()).collect();
+    keys.iter()
         .copied()
-        .zip(cur_positions.iter())
-        .map(|(id, &p)| (id, Vec3::from(p).as_dvec3()))
-        .collect();
+        .zip(ring_rotations(&faces, &keys, now_rows, &after))
+        .filter_map(|(id, turn)| Some((id, turn?)))
+        .collect()
+}
 
-    let mut now_normals: BTreeMap<u64, DVec3> = BTreeMap::new();
-    for (&id, sum) in now_ids.iter().zip(area_sums_f64(now_indices, now_positions)) {
-        *now_normals.entry(id).or_insert(DVec3::ZERO) += sum;
-    }
-    let mut cur_normals: BTreeMap<u64, DVec3> = BTreeMap::new();
-    for (&id, sum) in cur_ids.iter().zip(area_sums_f64(cur_indices, cur_positions)) {
-        *cur_normals.entry(id).or_insert(DVec3::ZERO) += sum;
-    }
+/// What an edit asks of each point beyond what it got, by ID, and how the frame of each point has turned since.
+struct Residual<'a> {
+    ids: &'a [u64],
+    used: &'a [bool],
+    rotations: &'a BTreeMap<u64, DMat3>,
+}
 
-    let mut cov: BTreeMap<u64, DMat3> = BTreeMap::new();
-    let mut edge_scale: BTreeMap<u64, f64> = BTreeMap::new();
-    for &face in now_indices {
-        let corners = face.map(|v| now_ids[v as usize]);
-        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-            let (u, v) = (corners[a], corners[b]);
-            let (Some(&na), Some(&nb), Some(&ca), Some(&cb)) =
-                (now_pos.get(&u), now_pos.get(&v), cur_pos.get(&u), cur_pos.get(&v))
-            else {
-                continue;
+impl Residual<'_> {
+    fn add(
+        &self,
+        rows: &[[f32; 3]],
+        now: &BTreeMap<u64, Vec3>,
+        wanted: &BTreeMap<u64, Vec3>,
+    ) -> impl Iterator<Item = [f32; 3]> {
+        rows.iter().enumerate().map(|(v, &row)| {
+            let id = self.ids[v];
+            let (true, Some(&now), Some(&wanted)) = (self.used[v], now.get(&id), wanted.get(&id)) else {
+                return row;
             };
-            let e_now = nb - na;
-            let e_cur = cb - ca;
-            let outer = DMat3::from_cols(e_cur * e_now.x, e_cur * e_now.y, e_cur * e_now.z);
-            let scale = e_now.length() * e_cur.length();
-            *cov.entry(u).or_insert(DMat3::ZERO) += outer;
-            *cov.entry(v).or_insert(DMat3::ZERO) += outer;
-            *edge_scale.entry(u).or_insert(0.0) += scale;
-            *edge_scale.entry(v).or_insert(0.0) += scale;
-        }
+            let residual = wanted - now;
+            if residual == Vec3::ZERO {
+                return row;
+            }
+            let turn = self.rotations.get(&id).copied().unwrap_or(DMat3::IDENTITY);
+            (Vec3::from(row) + (turn * residual.as_dvec3()).as_vec3()).to_array()
+        })
     }
 
-    let mut rotations = BTreeMap::new();
-    for &id in cur_pos.keys() {
-        let mut matrix = cov.get(&id).copied().unwrap_or(DMat3::ZERO);
-        if let (Some(n_now), Some(n_cur)) = (
-            now_normals.get(&id).and_then(|v| v.try_normalize()),
-            cur_normals.get(&id).and_then(|v| v.try_normalize()),
-        ) {
-            let weight = edge_scale.get(&id).copied().filter(|&s| s > 0.0).unwrap_or(1.0);
-            matrix += DMat3::from_cols(n_cur * n_now.x, n_cur * n_now.y, n_cur * n_now.z) * weight;
-        }
-        let rot = if matrix.as_ref().iter().all(|&x| x == 0.0) {
-            DMat3::IDENTITY
-        } else {
-            polar_rotation(matrix)
+    fn add_to_column(&self, out: &mut Mesh, name: &str, now: &Mesh, wanted: &Mesh) {
+        let (Some(now_rows), Some(wanted_rows)) = (point_rows(now, name), point_rows(wanted, name)) else {
+            return;
         };
-        rotations.insert(id, rot);
+        let (now, wanted) = (by_id(now, now_rows), by_id(wanted, wanted_rows));
+        if let Some(rows) = point_rows(out, name) {
+            let next: Vec<f32> = self.add(rows, &now, &wanted).flatten().collect();
+            if let Some(attr) = out.column_mut(Level::Point, name) {
+                attr.values = Values::F32(next.into());
+            }
+        }
     }
-    rotations
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -566,13 +552,9 @@ fn residual_morphs(
     wanted: &Mesh,
     positions: &Column<[f32; 3]>,
     normals: Option<&Column<[f32; 3]>>,
-    rotations: &BTreeMap<u64, DMat3>,
-    used: &[bool],
+    residual: &Residual<'_>,
     moved: bool,
 ) -> Vec<(String, Morph)> {
-    let cur_ids = current.point_keys();
-    let now_ids = now.point_keys();
-    let wanted_ids = wanted.point_keys();
     let now_morphs: BTreeMap<&str, &Morph> = now.morphs.iter().map(|(k, v)| (k.as_str(), v)).collect();
     let wanted_morphs: BTreeMap<&str, &Morph> = wanted.morphs.iter().map(|(k, v)| (k.as_str(), v)).collect();
     current
@@ -582,38 +564,8 @@ fn residual_morphs(
             let (Some(nm), Some(wm)) = (now_morphs.get(name.as_str()), wanted_morphs.get(name.as_str())) else {
                 return (name.clone(), morph.clone());
             };
-            let now_m: BTreeMap<u64, Vec3> = now_ids
-                .iter()
-                .copied()
-                .zip(nm.positions.iter())
-                .map(|(id, &d)| (id, Vec3::from(d)))
-                .collect();
-            let wanted_m: BTreeMap<u64, Vec3> = wanted_ids
-                .iter()
-                .copied()
-                .zip(wm.positions.iter())
-                .map(|(id, &d)| (id, Vec3::from(d)))
-                .collect();
-            let deltas: Column<[f32; 3]> = morph
-                .positions
-                .iter()
-                .enumerate()
-                .map(|(v, &row)| {
-                    if !used[v] {
-                        return row;
-                    }
-                    let id = cur_ids[v];
-                    let (Some(&nd), Some(&wd)) = (now_m.get(&id), wanted_m.get(&id)) else {
-                        return row;
-                    };
-                    let residual = wd - nd;
-                    if residual == Vec3::ZERO {
-                        return row;
-                    }
-                    let rot = rotations.get(&id).copied().unwrap_or(DMat3::IDENTITY);
-                    (Vec3::from(row) + (rot * residual.as_dvec3()).as_vec3()).to_array()
-                })
-                .collect();
+            let (now_m, wanted_m) = (by_id(now, &nm.positions), by_id(wanted, &wm.positions));
+            let deltas: Column<[f32; 3]> = residual.add(&morph.positions, &now_m, &wanted_m).collect();
             let changed = moved || deltas != morph.positions;
             let target_normals = morph.normals.as_ref().map(|old| {
                 if !changed {
@@ -623,7 +575,7 @@ fn residual_morphs(
                     shifted(rest, delta).map(|p| p.to_array()).collect()
                 };
                 transport(
-                    &current.indices,
+                    current,
                     &targets(&current.positions, &morph.positions),
                     &targets(positions, &deltas),
                     old,
@@ -639,42 +591,6 @@ fn residual_morphs(
             )
         })
         .collect()
-}
-
-fn residual_rest(out: &mut Mesh, cur_ids: &[u64], now: &Mesh, wanted: &Mesh, used: &[bool]) {
-    let (Some(now_rest), Some(wanted_rest)) = (rest_by_id(now), rest_by_id(wanted)) else {
-        return;
-    };
-    let rest_rotations = match (rest_slice(now), rest_slice(out)) {
-        (Some(now_slice), Some(cur_slice)) if now_slice != cur_slice => {
-            let now_ids = now.point_keys();
-            local_rotations_for(&now_ids, now_slice, &now.indices, cur_ids, cur_slice, &out.indices)
-        }
-        _ => BTreeMap::new(),
-    };
-    let Some(attr) = out.column_mut(Level::Point, "rest") else {
-        return;
-    };
-    if attr.width != 3 {
-        return;
-    }
-    if let Values::F32(values) = &mut attr.values {
-        let mut next: Vec<f32> = values.to_vec();
-        for (v, chunk) in next.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            if !used.get(v).copied().unwrap_or(false) {
-                continue;
-            }
-            let id = cur_ids[v];
-            if let (Some(&nr), Some(&wr)) = (now_rest.get(&id), wanted_rest.get(&id)) {
-                let residual = wr - nr;
-                if residual != Vec3::ZERO {
-                    let rot = rest_rotations.get(&id).copied().unwrap_or(DMat3::IDENTITY);
-                    *chunk = (Vec3::from(*chunk) + (rot * residual.as_dvec3()).as_vec3()).to_array();
-                }
-            }
-        }
-        *values = next.into();
-    }
 }
 
 /// Apply only what following its supports did not already give a driven mesh.
@@ -704,79 +620,54 @@ pub fn carry_residual(
     }
     let (wanted, wanted_report) = apply_mesh(before, terms, rigid_faces, folds_policy, gap)?;
     let cur_ids = current.point_keys();
-    let now_ids = now.point_keys();
-    let now_pos: BTreeMap<u64, Vec3> = now_ids
-        .iter()
-        .copied()
-        .zip(now.positions.iter())
-        .map(|(id, &p)| (id, Vec3::from(p)))
-        .collect();
-    let wanted_pos: BTreeMap<u64, Vec3> = wanted
-        .point_keys()
-        .iter()
-        .copied()
-        .zip(wanted.positions.iter())
-        .map(|(id, &p)| (id, Vec3::from(p)))
-        .collect();
     let rotations = if current.positions == now.positions && current.indices == now.indices {
         BTreeMap::new()
     } else {
-        local_rotations_for(
-            &now_ids,
-            &now.positions,
-            &now.indices,
-            &cur_ids,
-            &current.positions,
-            &current.indices,
-        )
+        turns_since(now, &now.positions, current, &current.positions)
     };
     let used = referenced(current);
 
-    let positions: Column<[f32; 3]> = current
-        .positions
-        .iter()
-        .enumerate()
-        .map(|(v, &p)| {
-            if !used[v] {
-                return p;
-            }
-            let id = cur_ids[v];
-            let (Some(&np), Some(&wp)) = (now_pos.get(&id), wanted_pos.get(&id)) else {
-                return p;
-            };
-            let delta = wp - np;
-            if delta == Vec3::ZERO {
-                return p;
-            }
-            let rot = rotations.get(&id).copied().unwrap_or(DMat3::IDENTITY);
-            (Vec3::from(p) + (rot * delta.as_dvec3()).as_vec3()).to_array()
-        })
+    let residual = Residual {
+        ids: &cur_ids,
+        used: &used,
+        rotations: &rotations,
+    };
+    let positions: Column<[f32; 3]> = residual
+        .add(
+            &current.positions,
+            &by_id(now, &now.positions),
+            &by_id(&wanted, &wanted.positions),
+        )
         .collect();
     let moved = positions != current.positions;
-    let normals = current.normals.as_ref().map(|old| {
-        if moved {
-            transport(&current.indices, &current.positions, &positions, old, None)
-        } else {
-            old.clone()
-        }
-    });
-    let morphs = residual_morphs(
+    let mut out = Mesh {
+        positions,
+        ..current.clone()
+    };
+    turn_directions(current, &mut out, &used, None);
+    out.morphs = residual_morphs(
         current,
         now,
         &wanted,
-        &positions,
-        normals.as_ref(),
-        &rotations,
-        &used,
+        &out.positions,
+        out.normals.as_ref(),
+        &residual,
         moved,
     );
-    let mut out = Mesh {
-        positions,
-        normals,
-        morphs,
-        ..current.clone()
+    for (name, attr) in &current.attributes {
+        if core_standard().vector_transform(attr.level, name) == Some(VectorTransform::Offset) {
+            residual.add_to_column(&mut out, name, now, &wanted);
+        }
+    }
+    let rest_rotations = match (point_rows(now, "rest"), point_rows(current, "rest")) {
+        (Some(now_rest), Some(rest)) if now_rest != rest => turns_since(now, now_rest, current, rest),
+        _ => BTreeMap::new(),
     };
-    residual_rest(&mut out, &cur_ids, now, &wanted, &used);
+    Residual {
+        rotations: &rest_rotations,
+        ..residual
+    }
+    .add_to_column(&mut out, "rest", now, &wanted);
 
     let report = build_report(
         current,
@@ -880,7 +771,7 @@ pub fn displace_points_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::Quat;
+    use glam::{DVec3, Quat};
 
     #[test]
     fn local_frames_preserve_half_turns_and_expose_reversed_winding() {
@@ -899,15 +790,16 @@ mod tests {
         let frames = [DMat3::from_diagonal(DVec3::new(1., -1., -1.)); 3];
         for (dy, inverted) in [(-2., 0), (1., 2)] {
             let shifts = [[0.5, 0., 0.], [0.5, 0., 0.], [0.5, dy, 0.]];
-            let (_, report) = displace_mesh_frames(
-                &mesh,
-                &shifts,
-                &frames,
-                Transport::Surface,
-                Policy::default(),
-                DEFAULT_GAP,
-            )
-            .expect("finite");
+            let around = |places: &[(usize, Vec3)]| {
+                let turned = |v: usize, p: Vec3| {
+                    let arm = p - Vec3::from(mesh.positions[v]);
+                    Vec3::from(shifts[v]) + (frames[v] * arm.as_dvec3()).as_vec3() - arm
+                };
+                places.iter().map(|&(v, p)| turned(v, p)).collect()
+            };
+            let (_, report) =
+                displace_mesh_field(&mesh, &shifts, &around, Some(&frames), Policy::default(), DEFAULT_GAP)
+                    .expect("finite");
             assert_eq!(report.folds.triangles, 2);
             assert_eq!(report.folds.inverted, inverted);
         }

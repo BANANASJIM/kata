@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -113,25 +114,20 @@ def transform_changes(
     tables: SeamMesh,
     matrix: NDArray[np.float64],
 ) -> dict[str, dict[str, Any]]:
-    """Apply a proper rigid or similarity 4x4 matrix to positions, rest, morphs, normals, and tangents."""
+    """The columns that a proper rigid or similarity 4x4 matrix moves or turns."""
     if np.array_equal(matrix, np.eye(_MAT4_DIM, dtype=np.float64)):
         return {}
     linear = matrix[:3, :3].astype(np.float64)
     trans = matrix[:3, 3].astype(np.float64)
-    normal_mat = np.linalg.inv(linear).T
-
-    changes: dict[str, dict[str, Any]] = {"point": {}, "corner": {}}
-    for element, updates in changes.items():
-        for name, column in getattr(tables, element).items():
-            rule = tables.rule(element, name)
-            if rule.get("transform") == "normal":
-                updates[name] = turn.normals_by_matrix(column, normal_mat)
-            elif rule.get("transform") == "tangent":
-                updates[name] = turn.tangents_by_matrix(column, linear, reflected=False)
-            elif "space" in rule:
-                moved = np.asarray(column, dtype=np.float64) @ linear.T
-                updates[name] = (moved + trans if rule["space"] == "position" else moved).astype(np.float32)
-    return changes
+    places = {
+        name: (np.asarray(column, dtype=np.float64) @ linear.T + trans).astype(np.float32)
+        for name, column in tables.point.items()
+        if tables.rule("point", name).get("space") == "position"
+    }
+    return {
+        "point": places | turn.columns_by_matrix(tables.point, partial(tables.rule, "point"), linear),
+        "corner": turn.columns_by_matrix(tables.corner, partial(tables.rule, "corner"), linear),
+    }
 
 
 def _uv_rotation(host: NDArray[np.float64], part: NDArray[np.float64]) -> NDArray[np.float64]:

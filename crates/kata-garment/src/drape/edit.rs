@@ -1,5 +1,5 @@
 use super::{Fold, Mesh, Named, Point, Vec3};
-use kata_kernel::field::{Similarity, displace_mesh};
+use kata_kernel::field::{Centres, Similarity, displace_mesh};
 use kata_model::area_sums;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +26,7 @@ pub fn align(mesh: &Mesh, pairs: &[[Point; 2]]) -> Result<(Mesh, Value), String>
         "residual_m": residual
     });
     Ok((
-        displace_mesh(mesh, &|_, p| fit.shift(p)).unwrap_or_else(|| mesh.clone()),
+        displace_mesh(mesh, Centres::Move, &|_, p| fit.shift(p)).unwrap_or_else(|| mesh.clone()),
         report,
     ))
 }
@@ -59,5 +59,5 @@ pub fn apply_folds(mesh: &Mesh, folds: &Named<Fold>, pinned: &BTreeSet<u64>) -> 
             }
         }
     }
-    Ok(displace_mesh(mesh, &|i, _| shifts[rows[&ids[i]]]).unwrap_or_else(|| mesh.clone()))
+    Ok(displace_mesh(mesh, Centres::Stay, &|i, _| shifts[rows[&ids[i]]]).unwrap_or_else(|| mesh.clone()))
 }

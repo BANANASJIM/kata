@@ -1,21 +1,26 @@
+mod around;
 mod carry;
 pub mod geodesic;
 mod joints;
 mod mesh;
+mod rings;
 pub mod sculpt;
 mod similarity;
 pub mod stroke;
 
 pub(crate) use carry::moved_to;
-pub use carry::{curve_edges, displace_mesh, displace_mesh_with_jacobian, morph_target, referenced};
+pub use carry::{
+    Centres, Field, curve_edges, displace_mesh, displace_mesh_with_jacobian, morph_target, pose_mesh, referenced,
+};
 use glam::{Mat3, Vec3};
 pub use joints::{SkeletonReport, follow_skeleton, move_joints, rebind, worlds as rest_worlds};
 use kata_lib::project::Projector;
 use kata_model::{Anchor, FORWARD, LEFT, Mesh, Skeleton, UP};
 pub use mesh::{
     DEFAULT_GAP, MeshReport, MeshTerm, Transport, Unclosed, apply_mesh, carry_residual, carry_rest_with,
-    displace_mesh_arrays, displace_mesh_frames, displace_points_mesh,
+    displace_mesh_arrays, displace_mesh_field, displace_points_mesh, place_mesh,
 };
+pub use rings::ring_rotations;
 pub use similarity::Similarity;
 
 #[derive(Debug, thiserror::Error)]

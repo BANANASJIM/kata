@@ -1,7 +1,7 @@
 //! Follow independent support patches, grouped by connected shell.
 use crate::{Rows, anchors::Sample, components, harmonic, labels};
 use glam::{DMat3, DQuat, DVec3, Vec3};
-use kata_kernel::field::{Similarity, displace_mesh};
+use kata_kernel::field::{Similarity, pose_mesh};
 use kata_lib::linalg::{polar_rotation, principal_axes};
 use kata_model::Mesh;
 use serde_json::{Value, json};
@@ -157,7 +157,8 @@ impl<'a> Motion<'a> {
                 peak = peak.max(target.distance(point));
             }
         }
-        let out = displace_mesh(self.mesh, &|i, _| shifts[self.twins[i] as usize]).unwrap_or_else(|| self.mesh.clone());
+        let shifts: Vec<Vec3> = self.twins.iter().map(|&twin| shifts[twin as usize]).collect();
+        let out = pose_mesh(self.mesh, &shifts).unwrap_or_else(|| self.mesh.clone());
         notes["components"] = json!(self.shells.len());
         notes["unbound_component_ids"] = json!(unbound);
         notes["underconstrained_component_ids"] = json!(underconstrained);

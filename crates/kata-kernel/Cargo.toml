@@ -16,6 +16,7 @@ kata-gpu.workspace = true
 kata-lib.workspace = true
 glam.workspace = true
 nalgebra = { version = "0.34", default-features = false, features = ["std"] }
+rayon.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

@@ -321,6 +321,8 @@ pub enum VectorTransform {
     Normal,
     /// Unit tangent vector (width 3 or width 4 xyz + handedness w): rotates by linear tangent frame.
     Tangent,
+    /// The way from a point to a place off the surface, such as the centre of an eyeball. Keeps its length.
+    Offset,
 }
 
 /// How a built-in column of a part carries, derived from `python/kata/core/attributes.json`.

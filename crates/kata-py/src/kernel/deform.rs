@@ -10,7 +10,7 @@ use kata_connections::relief::{
 };
 use kata_kernel::field::{
     DEFAULT_GAP, MeshTerm, Transport, apply_mesh, carry_residual, displace_mesh_arrays, displace_points_mesh,
-    follow_skeleton,
+    follow_skeleton, ring_rotations,
 };
 use kata_kernel::fold::{MeshFolds, Policy, Reference};
 use kata_kernel::rbf::{RbfKernel, RbfOptions, RbfWarp, warp_mesh, warp_skeleton};
@@ -46,9 +46,8 @@ fn parse_transport(transport: &str) -> PyResult<Transport> {
     match transport {
         "surface" => Ok(Transport::Surface),
         "vertex" => Ok(Transport::Vertex),
-        "none" => Ok(Transport::None),
         other => Err(input(format!(
-            "unknown transport {other}; expected 'surface', 'vertex' or 'none'"
+            "unknown transport {other}; expected 'surface' or 'vertex'"
         ))),
     }
 }
@@ -306,6 +305,7 @@ pub(super) fn kernel_cage_bind<'py>(
             let binding = py
                 .detach(|| bind_tet(&targets, &cage_rest, &tets, ext_mode))
                 .map_err(input)?;
+            arrays.set_item("cells", owned(py, tets.as_flattened(), &[tets.len(), 4])?)?;
             arrays.set_item("tet_verts", owned(py, binding.tet_verts.as_flattened(), &[n, 4])?)?;
             arrays.set_item("weights", owned(py, binding.weights.as_flattened(), &[n, 4])?)?;
             arrays.set_item("exterior", owned(py, &binding.exterior, &[n])?)?;
@@ -343,6 +343,11 @@ pub(super) fn kernel_cage_bind<'py>(
             let tris = column::<u32, 3>(&cage_array(raw_tris, "cage_tris")?, "cage_tris", "uint32")?;
             let binding = py.detach(|| bind_mvc(&targets, &cage_rest, &tris)).map_err(input)?;
             arrays.set_item("weights", owned(py, &binding.weights, &[n, cage_rest.len()])?)?;
+            arrays.set_item("cage_tris", owned(py, tris.as_flattened(), &[tris.len(), 3])?)?;
+            arrays.set_item(
+                "cage_rest_pos",
+                owned(py, cage_rest.as_flattened(), &[cage_rest.len(), 3])?,
+            )?;
             binding.stats
         }
         "green" => {
@@ -395,6 +400,7 @@ enum ExtractedCageBinding {
     },
     Tet {
         rest: Column<[f64; 3]>,
+        cells: Column<[u32; 4]>,
         tet_verts: Column<[u32; 4]>,
         weights: Column<[f64; 4]>,
         exterior: Vec<u8>,
@@ -402,6 +408,8 @@ enum ExtractedCageBinding {
         mode: ExteriorMode,
     },
     Mvc {
+        rest: Column<[f64; 3]>,
+        tris: Column<[u32; 3]>,
         weights: Vec<f32>,
     },
     Green {
@@ -421,6 +429,7 @@ impl ExtractedCageBinding {
         match self {
             Self::Tet {
                 rest,
+                cells,
                 tet_verts,
                 weights,
                 exterior,
@@ -428,6 +437,7 @@ impl ExtractedCageBinding {
                 mode,
             } => CageBinding::Tet {
                 rest,
+                cells,
                 tet_verts,
                 weights,
                 exterior,
@@ -447,7 +457,7 @@ impl ExtractedCageBinding {
                 bary,
                 offsets,
             }),
-            Self::Mvc { weights } => CageBinding::Mvc { weights },
+            Self::Mvc { rest, tris, weights } => CageBinding::Mvc { rest, tris, weights },
             Self::Green {
                 rest,
                 tris,
@@ -480,6 +490,7 @@ fn extract_cage_binding(
     match method {
         "tet" => Ok(ExtractedCageBinding::Tet {
             rest: column::<f64, 3>(&require_item(arrays, "cage_rest_pos")?, "cage_rest_pos", "float64")?,
+            cells: column::<u32, 4>(&require_item(arrays, "cells")?, "cells", "uint32")?,
             tet_verts: column::<u32, 4>(&require_item(arrays, "tet_verts")?, "tet_verts", "uint32")?,
             weights: column::<f64, 4>(&require_item(arrays, "weights")?, "weights", "float64")?,
             exterior: array::<u8>(&require_item(arrays, "exterior")?, "exterior", "uint8", &[])?,
@@ -494,6 +505,8 @@ fn extract_cage_binding(
             offsets: column::<f64, 3>(&require_item(arrays, "offset")?, "offset", "float64")?,
         }),
         "mvc" => Ok(ExtractedCageBinding::Mvc {
+            rest: column::<f64, 3>(&require_item(arrays, "cage_rest_pos")?, "cage_rest_pos", "float64")?,
+            tris: column::<u32, 3>(&require_item(arrays, "cage_tris")?, "cage_tris", "uint32")?,
             weights: array::<f32>(&require_item(arrays, "weights")?, "weights", "float32", &[cage_len])?,
         }),
         "green" => {
@@ -524,7 +537,7 @@ fn optional_weights(weights: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Vec<f
         .transpose()
 }
 
-#[pyfunction(signature=(mesh, method, binding_arrays, cage_curr, *, exterior="rigid", transport="surface", update_rest=false, folds=None, gap=None, weights=None, allow_unbound=false))]
+#[pyfunction(signature=(mesh, method, binding_arrays, cage_curr, *, exterior="rigid", carry=true, update_rest=false, folds=None, gap=None, weights=None, allow_unbound=false))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_cage_deform<'py>(
     py: Python<'py>,
@@ -533,7 +546,7 @@ pub(super) fn kernel_cage_deform<'py>(
     binding_arrays: &Bound<'py, PyDict>,
     cage_curr: &Bound<'py, PyAny>,
     exterior: &str,
-    transport: &str,
+    carry: bool,
     update_rest: bool,
     folds: Option<&Bound<'py, PyAny>>,
     gap: Option<f32>,
@@ -559,7 +572,7 @@ pub(super) fn kernel_cage_deform<'py>(
     let weights = weights.map(|v| cage_array(v, "weights")).transpose()?;
     let blend_weights = optional_weights(weights.as_ref())?;
     let opts = CageDeformOptions {
-        transport: parse_transport(transport)?,
+        carry,
         update_rest,
         folds: from_python_opt(folds, "folds")?.unwrap_or_default(),
         gap: gap.unwrap_or(DEFAULT_GAP),
@@ -904,6 +917,29 @@ pub(super) fn kernel_geodesic_weights(
         })
         .map_err(input)?;
     Ok((owned(py, &weights, &[mesh.0.positions.len(), seeds.len()])?, warnings))
+}
+
+#[pyfunction]
+pub(super) fn kernel_ring_rotations<'py>(
+    py: Python<'py>,
+    before: &Bound<'py, PyAny>,
+    after: &Bound<'py, PyAny>,
+    triangles: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let before = column::<f32, 3>(before, "before", "float32")?;
+    let after = column::<f32, 3>(after, "after", "float32")?;
+    let faces = column::<u32, 3>(triangles, "triangles", "uint32")?;
+    let points: Vec<u64> = (0..before.len() as u64).collect();
+    if after.len() != before.len() || faces.iter().flatten().any(|&v| v as usize >= before.len()) {
+        return Err(input("before and after need the same points, and triangles their rows"));
+    }
+    let rows: Vec<[[f64; 3]; 3]> = py.detach(|| {
+        ring_rotations(&faces, &points, &before, &after)
+            .iter()
+            .map(|turn| turn.unwrap_or(DMat3::IDENTITY).transpose().to_cols_array_2d())
+            .collect()
+    });
+    owned(py, rows.as_flattened().as_flattened(), &[rows.len(), 3, 3])
 }
 
 #[pyfunction(signature=(positions, transforms, weights, *, update_normals))]

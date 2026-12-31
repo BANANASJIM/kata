@@ -113,7 +113,7 @@ def cage_deform(  # noqa: PLR0913
     cage_curr: ArrayLike,
     *,
     exterior: str = "rigid",
-    transport: str = "surface",
+    carry: bool = True,
     update_rest: bool = False,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
@@ -127,7 +127,7 @@ def cage_deform(  # noqa: PLR0913
         dict(binding_arrays),
         cage_curr,
         exterior=exterior,
-        transport=transport,
+        carry=carry,
         update_rest=update_rest,
         folds=folds,
         gap=gap,
@@ -423,6 +423,11 @@ def geodesic_weights(
 ) -> tuple[NDArray[np.float32], list[str]]:
     """Harmonic weights for named point rows on the unsplit surface."""
     return _kata.kernel_geodesic_weights(_part(mesh), seeds, weld=weld, geodesic_band_m=geodesic_band_m)
+
+
+def ring_rotations(before: ArrayLike, after: ArrayLike, triangles: ArrayLike) -> NDArray[np.float64]:
+    """How the triangles around each point turned: a rotation for each, the identity where none of them did."""
+    return _kata.kernel_ring_rotations(before, after, triangles)
 
 
 def dqs_deform(
