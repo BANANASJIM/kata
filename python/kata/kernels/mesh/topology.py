@@ -175,6 +175,32 @@ def polygon_faces(corner: Mapping[str, Any], face: Mapping[str, Any]) -> list[li
     return faces
 
 
+def connected_rows(
+    n_points: int, elements: Sequence[Sequence[int]], joined: NDArray[np.uint32] | None = None
+) -> dict[int, list[int]]:
+    """Group faces or edges sharing point rows, keyed by the least point row, in order of first element."""
+    parent = list(range(n_points)) if joined is None else joined.tolist()
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for element in elements:
+        root = find(element[0])
+        for point in element[1:]:
+            other = find(point)
+            if root != other:
+                root, child = sorted((root, other))
+                parent[child] = root
+
+    groups: dict[int, list[int]] = {}
+    for row, element in enumerate(elements):
+        groups.setdefault(find(element[0]), []).append(row)
+    return groups
+
+
 def count_directed_edges(
     faces: Sequence[Sequence[int]],
 ) -> tuple[dict[tuple[int, int], int], list[tuple[int, int]]]:

@@ -307,7 +307,7 @@ Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliv
 | `cap_holes` | step | Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding. | — |
 | `combine` | step | Join geometries into one mesh, optionally welding them where they meet, such as a head to a body at the neck. | `weld_tolerance_m: float >= 0 \| None` |
 | `cull_faces` | step | Remove faces occluded behind one or more cover geometries, such as skin hidden under layered clothes. | `mode: Literal['visibility', 'rays', 'inside']`, `clearance_m: float finite`, `max_distance_m: float >= 0 \| None`, `cone_deg: float [0, 90) \| None`, `coverage: float (0, 1]`, `margin_rings: int >= 0` |
-| `extract_faces` | step | Extract a face subset by face IDs, a named face region, a `Selector`, or a seam loop and kept point. | — |
+| `extract_faces` | step | Keep loose pieces, face IDs, a named region, a `Selector`, or one side of a seam. | `pieces: (int \| Sequence[int]) >= 0 \| None` |
 | `flip_caps` | step | Flip outer edges of interior three-face caps until none remain or caps repeat. | — |
 | `flip_faces` | step | Turn faces over, so that they look the other way: reverse their winding and flip their normals. | — |
 | `intersecting_faces` | query | Where a surface passes through itself, or through `b`: pairs of stable face IDs, each pair once. | `touch: float finite \| None` |
@@ -315,6 +315,7 @@ Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliv
 | `intersecting_pairs` | query | Batched triangle intersection checks across named geometries, building each BVH once in parallel. | `touch: float >= 0 \| None`, `max_pairs: int >= 0` |
 | `locate` | query | Tell which place of the model faces are, and how to look at it: for the IDs a report or a query gives. | — |
 | `mirror` | step | Make the other side: a right hand, foot, eye, ear or sleeve from the left one, with its skeleton and its names. | `axis: Literal['x', 'y', 'z']`, `uv_mode: Literal['flip', 'offset_u', 'keep']` |
+| `pieces` | query | List loose pieces of a polygon mesh (connected components), largest face count first. | — |
 | `ray_hits` | query | Shoot rays `(origins, directions)` at a surface, or at one `face["region/<name>"]`, and say where they hit. | — |
 | `repetition_report` | query | Measure boundary extrema and compare ordered tracks at common arc-length stations. | `flat_eps: float >= 0`, `samples: int >= 2` |
 | `seam_check` | query | Validate two open polygon geometries across an open boundary interface before welding. | `tolerance_m: float finite`, `expected_open_loops: int >= 0 \| None` |

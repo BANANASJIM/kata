@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from kata.kernels.mesh.topology import connected_rows
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -130,27 +132,7 @@ def split_components(
 ) -> list[tuple[NDArray[np.intp], NDArray[np.uint32]]]:
     """Split a triangle mesh into connected components in deterministic vertex order."""
     tris = np.asarray(triangles, dtype=np.intp).reshape(-1, _TRI)
-    parent = list(range(n_verts))
-
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    for a, b, c in tris.tolist():
-        ra, rb, rc = find(a), find(b), find(c)
-        if ra != rb:
-            parent[rb] = ra
-        ra = find(a)
-        if ra != rc:
-            parent[rc] = ra
-
-    groups: dict[int, list[int]] = {}
-    for f_idx, tri in enumerate(tris.tolist()):
-        root = find(tri[0])
-        groups.setdefault(root, []).append(f_idx)
-
+    groups = connected_rows(n_verts, tris.tolist())
     components: list[tuple[NDArray[np.intp], NDArray[np.uint32]]] = []
     for f_indices in groups.values():
         comp_tris = tris[f_indices]
