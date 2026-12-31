@@ -83,6 +83,7 @@ pub(super) struct Look<'a> {
     view: OnceCell<View<'a>>,
     against: OnceCell<Against>,
     off_target: OnceCell<Vec<OffTargetCurve>>,
+    cage_crossings: OnceCell<Vec<Crossing>>,
     pub(super) tracks: Vec<Track<'a>>,
     /// The tracks, and where a place of a curve is further from the surface than the surface there is from the curve.
     full: Vec<Track<'a>>,
@@ -97,6 +98,7 @@ impl<'a> Look<'a> {
             view: OnceCell::new(),
             against: OnceCell::new(),
             off_target: OnceCell::new(),
+            cage_crossings: OnceCell::new(),
             tracks: goal.tracks(sites, x),
             full: Vec::new(),
         };
@@ -118,6 +120,14 @@ impl<'a> Look<'a> {
         }
         let against = goal.against(self.grid, self.x)?;
         Ok(self.against.get_or_init(|| against))
+    }
+
+    pub(super) fn cage_crossings(&self, goal: &Goal) -> Result<&[Crossing], String> {
+        if let Some(found) = self.cage_crossings.get() {
+            return Ok(found);
+        }
+        let found = goal.cage_crossings(self)?;
+        Ok(self.cage_crossings.get_or_init(|| found))
     }
 
     pub(super) fn off_target_curves(&self, goal: &Goal) -> Result<&[OffTargetCurve], String> {
@@ -320,7 +330,7 @@ impl Goal<'_> {
         let positions = look.grid.surface.positions(x);
         let bends = self.bends(look, &positions)?;
         let crossings = self.crossings(look, &positions)?;
-        let cage_crossings = self.cage_crossings(look)?;
+        let cage_crossings = look.cage_crossings(self)?;
         let (folded, word) = self.folded(look, &crossings);
         let mut warnings = self.guesses(sites, near);
         if let Some(word) = self.units(tracks) {
@@ -353,7 +363,7 @@ impl Goal<'_> {
         }
         let broken = crossings
             .iter()
-            .chain(&cage_crossings)
+            .chain(cage_crossings)
             .filter(|c| !c.on_start)
             .flat_map(|c| &c.faces)
             .chain(&folded);
@@ -370,7 +380,7 @@ impl Goal<'_> {
         report["waves"] = self.waved(look, &self.waves(&bends));
         warnings.extend(self.through(&crossings));
         report["crossings"] = crossings.iter().map(|c| c.json(&self.cage.face_ids)).collect();
-        warnings.extend(self.cage_through(&cage_crossings));
+        warnings.extend(self.cage_through(cage_crossings));
         report["cage_crossings"] = cage_crossings.iter().map(|c| c.json(&self.cage.face_ids)).collect();
         warnings.extend(word);
         report["folded_face_ids"] = folded.iter().map(|&f| self.cage.face_ids[f]).collect();
@@ -625,7 +635,7 @@ impl Goal<'_> {
         }
     }
 
-    fn crossings(&self, look: &Look, positions: &[DVec3]) -> Result<Vec<Crossing>, String> {
+    pub(super) fn crossings(&self, look: &Look, positions: &[DVec3]) -> Result<Vec<Crossing>, String> {
         let surface = &look.grid.surface;
         let start = look.grid.source_positions(&self.cage.positions);
         let part = |face| self.part(face, look);
@@ -1367,11 +1377,7 @@ impl Goal<'_> {
                 let meet = &sampled.get_or_init(|| self.build_meets(look.grid))[i];
                 meet.pairs.iter().any(|pair| {
                     let diff = apply(&pair.row_diff, look.x);
-                    let miss = match meet.mode {
-                        Mode::Seal => (diff - pair.normal * meet.gap_m).length(),
-                        Mode::Clear => meet.gap_m - diff.dot(pair.normal),
-                    };
-                    miss > pair.tolerance
+                    meet.violation(pair, diff) > pair.tolerance
                 })
             };
             if crossings > 0 || tolerance.map_or_else(outside_local_tolerance, |m| violation > m) {

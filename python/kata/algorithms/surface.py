@@ -1539,7 +1539,10 @@ def subd_fit(  # noqa: PLR0913
 
     When the target pulls two walls close together away from guides and hard constraints, a step that would
     make their cage faces cross is shortened locally. Where separate pieces of the target intersect, the target
-    can instead let go of a small patch. Check `crossings` and `cage_crossings` for any remaining intersections.
+    can instead let go of a small patch. If cage faces still cross after a curve or target fit, the controls there
+    can move towards their own limit points to clear the gap. Rows drawn to the same curve can stay in contact.
+    A move that would break a satisfied `seal` or `clear` is left out. Check `crossings` and `cage_crossings`
+    for any remaining intersections.
 
     `settings["regions"]` maps a face region of the cage to a rule. "unmarked" stands for the faces without a region, of
     the cage and of the target:

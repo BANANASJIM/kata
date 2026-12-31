@@ -2062,11 +2062,15 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
     }
     // Report the actual saved f32 control mesh, including quantization.
     rounded(&mut x);
+    let mut look = Look::new(&goal, &grid, &sites, &x)?;
+    if let Some(clear) = goal.clear_cage(&look)? {
+        x = clear;
+        look = Look::new(&goal, &grid, &sites, &x)?;
+    }
     let mut result = mesh.clone();
     super::set_level(&mut result, level)?;
     result.positions = cage.column.iter().map(|&i| float(x[i])).collect();
     result.normals = Some(crate::mesh::vertex_normals(&result.positions, &result.indices));
-    let look = Look::new(&goal, &grid, &sites, &x)?;
     let mut report = goal.audit(&look, target)?;
     goal.review(&look, &near, &course, &mut report)?;
     goal.report_locks(&x, &mut report);

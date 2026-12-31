@@ -120,6 +120,70 @@ const fn opposite(face: &[usize]) -> [usize; 4] {
 }
 
 impl Goal<'_> {
+    /// A curve or partial stiffness can leave controls through the opposite wall while their limit surface
+    /// stays clear. Move only those controls towards their own limit points, as little as clears the cage.
+    pub(super) fn clear_cage(&self, look: &report::Look) -> Result<Option<Vec<DVec3>>, String> {
+        if self.targets.is_empty() && self.lines.is_empty() {
+            return Ok(None);
+        }
+        let crossed = look.cage_crossings(self)?;
+        if crossed.iter().all(|c| c.on_start) {
+            return Ok(None);
+        }
+        let (grid, x) = (look.grid, look.x);
+        let positions = grid.surface.positions(x);
+        let mut moves = vec![DVec3::ZERO; x.len()];
+        for &face in crossed.iter().filter(|c| !c.on_start).flat_map(|c| &c.faces) {
+            for &i in &self.cage.faces[face] {
+                moves[i] = self.free[i] * (positions[i] - x[i]) * self.compliance[i];
+                if let Some(twins) = &self.twins {
+                    moves[twins.of(i)] = super::twins::flip(moves[i]);
+                }
+            }
+        }
+        for (i, sites) in look.tracks.iter().enumerate() {
+            let moves_line = sites
+                .iter()
+                .any(|(_, _, site)| site.row.iter().any(|&(j, _)| moves[j] != DVec3::ZERO));
+            if moves_line
+                && self
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .any(|(j, line)| i != j && self.lines[i].coincides(line))
+            {
+                return Ok(None);
+            }
+        }
+        let guard = Guard::new(self, grid, grid, true);
+        let folded = self.turned_back(&grid.surface, x);
+        let walls = super::crossings::Triangles::new(&self.cage.faces, |i| i, |_, _| true)?;
+        for halves in (0..=HALVINGS).rev() {
+            let dx: Vec<_> = moves.iter().map(|d| *d / f64::from(1_u32 << halves)).collect();
+            let mut step = guard.careful(x, &positions, &dx, StepLimit::Settle(&folded));
+            rounded(&mut step.x);
+            if walls.pairs(&step.x).is_empty() {
+                for meet in &guard.meets {
+                    for pair in &meet.pairs {
+                        let miss = |p| meet.violation(pair, apply(&pair.row_diff, p));
+                        if miss(&step.x) > pair.tolerance.max(miss(x)) {
+                            return Ok(None);
+                        }
+                    }
+                }
+                let next = report::Look::new(self, grid, look.sites, &step.x)?;
+                if self
+                    .crossings(&next, &grid.surface.positions(&step.x))?
+                    .iter()
+                    .all(|c| c.on_start)
+                {
+                    return Ok(Some(step.x));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Cage faces beside a hard constraint, where a pull without room turns triangles over. Elsewhere narrow rows, as of
     /// lids and lips, fold on the way to their curves and open again, or roll through more than a right angle.
     pub(super) fn beside_constraints(&self, sites: &[Site], steps: usize) -> Vec<bool> {

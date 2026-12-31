@@ -445,6 +445,15 @@ impl<'a> Line<'a> {
         (mark(one, t), mark(two, u))
     }
 
+    /// Two rows drawn to the same line are meant to touch, even if drawn in opposite directions.
+    pub(super) fn coincides(&self, other: &Self) -> bool {
+        let near = FINE * self.extent;
+        let same = |(a, b): (&DVec3, &DVec3)| a.distance(*b) <= near;
+        self.points.len() == other.points.len()
+            && (self.points.iter().zip(&other.points).all(same)
+                || self.points.iter().zip(other.points.iter().rev()).all(same))
+    }
+
     /// Places all along the curve.
     pub(super) fn marks(&self) -> impl Iterator<Item = Mark> {
         let marks = self.points.iter().zip(&self.arc.t);
