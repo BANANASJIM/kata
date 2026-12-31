@@ -21,6 +21,8 @@ from kata.core.error import Refused
 
 MARK = "asset"
 REF_KEYS = frozenset({MARK, "version", "sha256"})
+# In a reference: what the slots that the content names are called where the reference stands.
+NAMES = "names"
 FILES = {"value": "content.npz", "recipe": "content.json", "code": "content.txt", "text": "content.txt"}
 DEFAULT_CACHE_MAX_BYTES = 512 * 1024 * 1024
 _DIGEST_CACHE_SIZE = 4096
@@ -42,6 +44,11 @@ def _file_sig(path: Path) -> _FileSig | None:
 @functools.lru_cache(maxsize=_DIGEST_CACHE_SIZE)
 def _inspect_value(path: Path, _sig: _FileSig) -> tuple[str, dict[str, Any]]:
     return value.file_digest(path), value.metadata(path)[""]
+
+
+@functools.lru_cache(maxsize=_DIGEST_CACHE_SIZE)
+def _named_slots(path: Path, sig: _FileSig) -> frozenset[str]:
+    return value.named_slots(_inspect_value(path, sig)[1])
 
 
 @functools.lru_cache(maxsize=_DIGEST_CACHE_SIZE)
@@ -169,7 +176,7 @@ def is_ref(item: Any) -> bool:
     """Whether `item` is an asset reference produced by `Asset.ref`."""
     return (
         isinstance(item, Mapping)
-        and item.keys() == REF_KEYS
+        and item.keys() - {NAMES} == REF_KEYS
         and isinstance(item[MARK], str)
         and isinstance(item["version"], int)
         and not isinstance(item["version"], bool)
@@ -565,6 +572,15 @@ class Library:
         digest, meta = _checked_archive(info, folders[0])
         return info, digest, copy.deepcopy(meta)
 
+    def named_slots(self, ref: Mapping[str, Any]) -> frozenset[str]:
+        """The material and image slots that an asset's content names; none when the Library cannot give it."""
+        if self.lacking(ref):
+            return frozenset()
+        _, folders = self._resolve_folders(ref[MARK], ref["version"])
+        path = folders[0] / FILES["value"]
+        sig = _file_sig(path)
+        return frozenset() if sig is None else _named_slots(path, sig)
+
     def _load_asset(self, id: str, version: int, folders: tuple[Path, ...]) -> Asset:
         info = self._read_meta(id, version, folders)
         folder, form = folders[0], info.form
@@ -641,7 +657,7 @@ class Library:
         return "; ".join(told)
 
     def resolve(self, parameter: Any) -> Any:
-        """The parameter with each asset reference replaced by that asset's content."""
+        """The parameter with each asset reference replaced by that asset's content, under the names it gives."""
         if isinstance(parameter, Mapping):
             if is_ref(parameter):
                 loaded = self.get(parameter[MARK], parameter["version"])
@@ -651,7 +667,8 @@ class Library:
                         f"not {parameter['sha256']} recorded in the recipe"
                     )
                     raise Refused(message)
-                return loaded.content
+                names = parameter.get(NAMES)
+                return value.rename_slots(loaded.content, names) if names else loaded.content
             return {key: self.resolve(item) for key, item in parameter.items()}
         if isinstance(parameter, (list, tuple)):
             return [self.resolve(item) for item in parameter]

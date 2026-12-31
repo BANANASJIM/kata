@@ -883,11 +883,35 @@ def test_an_outer_material_follows_where_the_use_puts_it(tmp_path: Path) -> None
     assert isinstance(default, Geometry)
     assert isinstance(given, Geometry)
     assert (default.whole["materials"], given.whole["materials"]) == (("material/skin",), ("material/red",))
-    # A name inside a loaded value stays as it is, and the error says so.
-    loaded = _start(tmp_path / "own", part=_quad().replace(whole={"materials": ("material/skin",)}))
-    loaded = loaded.apply(shading.material_set, "material/skin", open_pbr={"base_color": [1.0, 0.0, 0.0]})
-    used = kata.Character(loaded.library).use(loaded.share("own", **about), prefix="q")
-    with pytest.raises(ValueError, match=r"'material/skin'; available: \['material/q/skin'\].*prefix"):
+
+
+def test_a_part_that_arrives_with_its_look_exports_under_a_prefix(tmp_path: Path) -> None:
+    part = _quad().replace(
+        corner={"uv": [[0, 0], [1, 0], [1, 1], [0, 1]]},
+        face={"material": np.zeros(1, np.uint16)},
+        whole={"materials": ("material/skin",)},
+    )
+    look = Data({"open_pbr": {"base_color": {"image": "image/skin"}}})
+    pixels = Image(np.full((2, 2, 3), 200, np.uint8))
+    piece = _start(tmp_path, part=part, material__skin=look, image__skin=pixels)
+    shared = piece.share("own", source="t", author="t", license="MIT")
+    used = kata.Character(piece.library).use(shared, prefix="left")
+    (tmp_path / "out.glb").write_bytes(kata.export_glb(used)[0])
+    back = kata.io.external.read(tmp_path / "out.glb")[0]
+    assert [slot for slot, held in back.items() if isinstance(held, Image)]
+    assert kata.export_usd(used)[1]["exported"]
+
+
+def test_a_material_that_only_the_code_of_a_step_names_is_told(tmp_path: Path) -> None:
+    @kata.algorithm.register(id="deliver.painted")
+    def painted(geometry: Geometry) -> Geometry:
+        return geometry.replace(whole={"materials": ("material/skin",)})
+
+    piece = _start(tmp_path, part=_quad()).apply(painted, "part")
+    piece = piece.apply(shading.material_set, "material/skin", open_pbr={"base_color": [1.0, 0.0, 0.0]})
+    shared = piece.share("own", source="t", author="t", license="MIT")
+    used = kata.Character(piece.library).use(shared, prefix="q")
+    with pytest.raises(ValueError, match=r"'material/skin'; available: \['material/q/skin'\].*prefix.*slot_parameters"):
         kata.export_glb(used)
 
 

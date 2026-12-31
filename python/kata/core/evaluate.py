@@ -107,6 +107,7 @@ class Kept:
     file_sha256: str
     warnings: tuple[str, ...]
     outputs: frozenset[str]
+    slots: frozenset[str]
 
     def checks(self) -> dict[str, Any]:
         return {"file_sha256": self.file_sha256, "warnings": list(self.warnings)}
@@ -137,7 +138,7 @@ def kept_asset(library: Library, sha: str, ref: Mapping[str, Any]) -> Kept:
     ):
         message = f"kept asset {info.id} version {info.version} has invalid metadata"
         raise Refused(message)
-    return Kept(info.ref, file_sha256, tuple(warnings), frozenset(outputs))
+    return Kept(info.ref, file_sha256, tuple(warnings), frozenset(outputs), value.named_slots(outputs))
 
 
 def _shared_kept(
@@ -307,6 +308,7 @@ def _rewrite_sequence_reads(
     entries: tuple[tuple[str, Any], ...],
     use_id: str,
     slot_fn: Callable[[str], str],
+    library: Library,
 ) -> tuple[tuple[str, Any], ...]:
     out: list[tuple[str, Any]] = []
     for kind, target in entries:
@@ -316,7 +318,7 @@ def _rewrite_sequence_reads(
         elif kind == "live":
             out.append(("live", slot_fn(target)))
         else:
-            out.append((kind, target))
+            out.append((kind, _rename_loaded(target, slot_fn, library)))
     return tuple(out)
 
 
@@ -347,14 +349,57 @@ def _rewrite_paths(given: Any, slot: Callable[[str], str], nested_key: str | Non
 
 def _rewrite_slot_parameters(step: recipe.Step, slot: Callable[[str], str], library: Library) -> Mapping[str, Any]:
     found = resolve_step(step, library)
+    given = _rename_loaded(step.parameters, slot, library) if asset.refs(step.parameters) else step.parameters
     if found is None or not found.slot_parameters:
-        return step.parameters
+        return given
     rewritten = {
-        name: _rewrite_paths(step.parameters[name], slot, key)
-        for name, key in found.slot_parameters.items()
-        if name in step.parameters
+        name: _rewrite_paths(given[name], slot, key) for name, key in found.slot_parameters.items() if name in given
     }
-    return {**step.parameters, **rewritten}
+    return {**given, **rewritten}
+
+
+def _names(found: Iterable[str], so_far: Mapping[str, str], slot: Callable[[str], str]) -> dict[str, str]:
+    """What the slots a value names are called outside a use, from what they are called inside it."""
+    outside = {name: slot(so_far.get(name, name)) for name in sorted(found)}
+    return {name: path for name, path in outside.items() if path != name}
+
+
+def _rename_loaded(given: Any, slot: Callable[[str], str], library: Library) -> Any:
+    """The parameter with the slots that its assets name called as they are outside the use."""
+    if asset.is_ref(given):
+        plain = {key: item for key, item in given.items() if key != asset.NAMES}
+        names = _names(library.named_slots(given), given.get(asset.NAMES, {}), slot)
+        return {**plain, asset.NAMES: names} if names else plain
+    if isinstance(given, Mapping):
+        return {key: _rename_loaded(item, slot, library) for key, item in given.items()}
+    if isinstance(given, (list, tuple)):
+        return [_rename_loaded(item, slot, library) for item in given]
+    return given
+
+
+def _slot_outside(item: recipe.Use, outer: Mapping[str, Any], written: Collection[str]) -> Callable[[str], str]:
+    """What a slot of a shared recipe is called where the use stands."""
+
+    def slot(path: str) -> str:
+        if path not in outer:
+            return _prefixed(path, item.prefix) if path in written else path
+        target = item.outer.get(path, outer[path].get("default"))
+        if target is None:
+            message = f"{_use_ref(item)} of {item.recipe} must say where its outer slot {path!r} points"
+            raise Refused(message)
+        return str(target)
+
+    return slot
+
+
+def names_inside(item: recipe.Use, library: Library, found: Collection[str]) -> dict[str, str]:
+    """What slots named out here are called in the shared recipe of a use, for those that are its own or outer ones."""
+    shared = library.get(item.recipe, item.version).content
+    outer = shared.get("outer", {})
+    written = {path for step in inside(shared, library, item) for path in step.writes.values()}
+    slot = _slot_outside(item, outer, written)
+    pointed = {path for path, about in outer.items() if path in item.outer or about.get("default")}
+    return {slot(path): path for path in sorted((written - outer.keys()) | pointed) if slot(path) in found}
 
 
 def _expand_use(
@@ -387,17 +432,8 @@ def _expand_use(
         shared, library, item, (*trail, (item.recipe, item.version))
     )
     arrays |= inner_arrays
-    written = {path for step in inner_steps for path in step.writes.values()}
-
-    def slot(path: str) -> str:
-        if path not in outer:
-            return _prefixed(path, item.prefix) if path in written else path
-        target = item.outer.get(path, outer[path].get("default"))
-        if target is None:
-            message = f"{_use_ref(item)} of {item.recipe} must say where its outer slot {path!r} points"
-            raise Refused(message)
-        return str(target)
-
+    slot = _slot_outside(item, outer, {path for step in inner_steps for path in step.writes.values()})
+    kept_here = recipe.local_freezes((item,))
     rewritten = [
         replace(
             step,
@@ -408,8 +444,17 @@ def _expand_use(
             at={name: (slot(path), at and f"{item.id}/{at}") for name, (path, at) in step.at.items()},
             live={name: slot(path) for name, path in step.live.items()},
             sequences={
-                name: _rewrite_sequence_reads(entries, item.id, slot) for name, entries in step.sequences.items()
+                name: _rewrite_sequence_reads(entries, item.id, slot, library)
+                for name, entries in step.sequences.items()
             },
+            # A value that the use itself keeps was made or given out here: only the names it was kept with are inside.
+            freeze_names=_names(
+                step.freeze_names
+                if not step.freeze or f"{item.id}/{step.id}" in kept_here
+                else inner_kept[step.freeze].slots,
+                step.freeze_names,
+                slot,
+            ),
             source=step.source or item.source,
         )
         for step in inner_steps
@@ -481,7 +526,7 @@ def _frozen(steps: tuple[recipe.Step, ...], use: recipe.Use) -> tuple[recipe.Ste
         )
         raise Refused(message)
     return tuple(
-        replace(step, freeze=change["kept"], note=change.get("note", step.note))
+        replace(step, freeze=change["kept"], freeze_names=change.get("names", {}), note=change.get("note", step.note))
         if (change := kept.get(step.id))
         else step
         for step in steps
@@ -756,7 +801,7 @@ class _MarkGraph:
     def _step(self, index: int, horizon: int) -> Generator[Any, Read | None, Mark]:
         step = self.steps[index]
         if step.freeze:
-            return Mark(step.freeze, pending="", reads={})
+            return Mark(step.kept_fingerprint(), pending="", reads={})
         wanted = step.wanted_reads(self.index, horizon)
         reads: dict[str, Read] = {}
         empty = []
@@ -1013,7 +1058,11 @@ class Evaluation(_MarkGraph):
         """Resolve a frozen step's kept value or a cached step's entry."""
         step = self.steps[index]
         if step.freeze:
-            return self._kept_entry(step.id, step.freeze)
+            kept = self._kept_entry(step.id, step.freeze)
+            if not step.freeze_names:
+                return kept
+            outputs = {name: value.rename_slots(held, step.freeze_names) for name, held in kept.outputs.items()}
+            return replace(kept, outputs=outputs)
         entry = self.store.cached(fingerprint, step.writes.keys())
         if entry is not None:
             self.store.remember(fingerprint, entry)

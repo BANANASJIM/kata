@@ -13,7 +13,7 @@ The terms used everywhere in Kata, and the rule that turns a recipe into a chara
 
 A **character** is a **recipe**, which is an ordered list of steps, together with a **store** and a `Library`. The store holds what is too large for the recipe's text, the values that were frozen, and the cache.
 
-A **slot** is a named place in a character that holds one value. A slot that holds a `Geometry` is a **part**. A recipe can also **use** a **shared recipe** from the `Library`, which expands into steps before anything is computed.
+A **slot** is a named place in a character that holds one value. A slot that holds a `Geometry` is a **part**. A recipe can also **use** a **shared recipe** from the `Library`, which expands into steps before anything is computed. A use can put its slots under a **prefix**. Materials and images named inside a value that the recipe loads or keeps follow it, if the recipe itself writes that slot or declares it as an outer one. Other names stay, and so do the keys of a mapping.
 
 ```mermaid
 flowchart LR

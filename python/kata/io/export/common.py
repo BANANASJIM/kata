@@ -148,5 +148,6 @@ def _material_name(slot: str) -> str:
 def _missing_look(kind: str, slot: str, known: Iterable[str]) -> str:
     return (
         f"{kind} slot {slot!r}; available: {sorted(known)}. Under the prefix of a use these slots are "
-        "<kind>/<prefix>/<name>: names in the parameters of its steps follow, names inside a loaded value do not"
+        "<kind>/<prefix>/<name>: names in what its steps load and in the parameters an algorithm lists as "
+        "`slot_parameters` follow, a name that only the code of a step holds does not"
     )
