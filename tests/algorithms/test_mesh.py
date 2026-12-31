@@ -122,12 +122,19 @@ def test_weld_merges_equal_positions_keeps_corner_uvs_and_reports_point_diffs(tm
         "vertices": [6, 4],
         "differing": {"id": 2, "tag": 1},
         "degenerate_faces": 0,
+        "degenerate_face_ids": [],
     }
 
     empty = kata.Geometry.polygons(np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.uint32), 3)
     welded_empty, empty_report = mesh.weld(empty)
     assert len(welded_empty.point["position"]) == 0
-    assert empty_report == {"warnings": [], "vertices": [0, 0], "differing": {}, "degenerate_faces": 0}
+    assert empty_report == {
+        "warnings": [],
+        "vertices": [0, 0],
+        "differing": {},
+        "degenerate_faces": 0,
+        "degenerate_face_ids": [],
+    }
 
     lib = kata.Library(tmp_path / "lib")
     asset = lib.add("quad", g, kind="geometry", source="test", author="test", license="MIT")

@@ -62,13 +62,19 @@ def _eval_subd_boundary(geometry: Geometry, level: int) -> tuple[NDArray[Any], l
 
 
 @register(id="weld")
-def weld(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
-    """Merge points with equal positions into the first of them, to close seams that only look closed.
+def weld(geometry: Geometry, *, grid_m: Positive | None = None) -> tuple[Geometry, dict[str, Any]]:
+    """Weld split seams by merging points at equal positions or in the same grid cell into the first of them.
+
+    If a file left tiny gaps, give `grid_m` to compare positions rounded to the nearest multiple of that
+    spacing on each axis. Points across a cell boundary stay separate, however close. Each group keeps
+    its first original position. Weld before taking `pieces` to count across these gaps.
 
     Returns the welded geometry and a report with `vertices` `[before, after]`, `differing` (point attributes
-    whose merged rows differed from the kept row) and `degenerate_faces`. Corner attributes stay on corners;
-    `edge["point"]`, when present, is remapped to the welded point rows. Welded points keep the maximum
-    of each material field, `stiffness` and `bending_scale`.
+    whose merged rows differed from the kept row), `degenerate_faces` and their stable `degenerate_face_ids`.
+    These polygons have a triangle with a repeated point. They stay in the mesh for the caller to inspect or
+    remove with `extract_faces`. Corner attributes stay on corners. When present, `edge["point"]` is remapped
+    to the welded point rows. Welded points keep the maximum of each material field, `stiffness` and
+    `bending_scale`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(
@@ -79,12 +85,19 @@ def weld(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
     >>> report["vertices"]
     [6, 4]
     """
-    first = native.position_remap(geometry.point["position"])
+    points = geometry.point["position"]
+    first = native.position_remap(points) if grid_m is None else mesh_topology.grid_remap(points, grid_m)
     changes, differing, n_kept = mesh_topology.weld_tables(transfer.tables(geometry), first)
     out = geometry.replace(**changes)
     tri = packing.triangles(out)
-    degenerate = int(((tri[:, 0] == tri[:, 1]) | (tri[:, 1] == tri[:, 2]) | (tri[:, 2] == tri[:, 0])).sum())
-    return out, {"vertices": [len(first), n_kept], "differing": differing, "degenerate_faces": degenerate}
+    collapsed = (tri[:, 0] == tri[:, 1]) | (tri[:, 1] == tri[:, 2]) | (tri[:, 2] == tri[:, 0])
+    ids = np.unique(_triangle_face_ids(out)[collapsed]).tolist() if collapsed.any() else []
+    return out, {
+        "vertices": [len(first), n_kept],
+        "differing": differing,
+        "degenerate_faces": len(ids),
+        "degenerate_face_ids": ids,
+    }
 
 
 @register(id="flip_caps")

@@ -70,6 +70,15 @@ def welded_maximum(values: NDArray[Any], first: NDArray[np.uint32]) -> NDArray[A
     return peaks[first]
 
 
+def grid_remap(positions: NDArray[Any], grid_m: float) -> NDArray[np.uint32]:
+    """First row at each grid address. Float32 loses adjacent addresses on fine grids."""
+    # A finer grid cannot distinguish any more positions in a float32 mesh.
+    spacing = max(grid_m, float(np.finfo(np.float32).smallest_subnormal))
+    keys = np.rint(positions.astype(np.float64) / spacing)
+    _, first, group = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+    return first[group].astype(np.uint32)
+
+
 def weld_tables(
     tables: MeshTables,
     first: NDArray[np.uint32],

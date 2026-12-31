@@ -331,7 +331,7 @@ Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliv
 | `symmetry_map` | query | Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`. | `axis: Literal['x', 'y', 'z']`, `center: float finite`, `tolerance_m: float > 0` |
 | `tag_region` | step | Name a line of edges or a group of faces, so that later steps can take the name for point, edge or face IDs. | — |
 | `vertex_normals` | query | Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams. | — |
-| `weld` | step | Merge points with equal positions into the first of them, to close seams that only look closed. | — |
+| `weld` | step | Weld split seams by merging points at equal positions or in the same grid cell into the first of them. | `grid_m: float > 0 \| None` |
 
 ### `kata.algorithms.rig`
 
