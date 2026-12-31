@@ -2878,7 +2878,7 @@ def surface_trace_guides(  # noqa: PLR0913
     clearance_m: float = 0.002,
     obstacles: Sequence[Geometry] = (),
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Trace directed surface-hugging guide curves with lift profile, obstacle clearance and arc preservation.
+    """Trace directed surface-hugging guide curves with lift profile and obstacle clearance.
 
     Accepts `roots` either as an `(M, 3)` array or as a faceless point-cloud `Geometry` (such as the output
     of `surface.scatter_points`). When `roots` is a `Geometry`, carries per-root `region`, `curve_root_uv`,
@@ -2891,11 +2891,23 @@ def surface_trace_guides(  # noqa: PLR0913
     `surface` meshes explicitly. A guide follows the field until it reaches the end of `surface` or the share `detach_u`
     of its length, and turns towards `free_dir` from there. `free_turn_m` is the length in which the angle between them
     falls to about 40%: short for hair that drops at once, long for a wide arc. A guide that points straight away from
-    `free_dir` does not turn, as no side is nearer. `step_m` does not change the turn. Close to `obstacles` or with a
-    lift, a long step is still coarse, so use one well below the size of what the guide has to pass. Pins each root on
-    `surface`, fades non-surface `obstacles` clearance smoothly from `0` to `1` away from the root, enforces `surface`
-    lift clearance separately, and runs iterative root-to-tip arc-length preservation. Outputs a directed edge-curve
-    `Geometry` (`whole["deliver"] == False`) with `curve_width`, `curve_thickness`, `curve_twist` and `curve_normal`.
+    `free_dir` does not turn, as no side is nearer.
+
+    A guide starts on `surface`, rises above it by `lift_profile` and keeps `clearance_m` from `obstacles`. From one
+    that is nearer than that at the root it gets away within the first 15% of the length. Where a guide comes to an
+    obstacle, or back to `surface`, it bends aside and goes on along it. It does so in an arc of half `free_turn_m`,
+    or in a tighter one if there is no room for that. All of this goes by length, so `step_m` does not change the
+    shape of a guide. It only says how far apart its points are. The lines between points far apart cut through what
+    it goes around.
+
+    A guide passes under an obstacle that leaves it room. It goes over a low and wide one, such as a hair band, and
+    around one that is narrow or high, such as an ear or a horn. Low is what it gets over within the arc in which it
+    bends aside. Where there is no way around, as with the brim of a hat, it goes over that too. Where it finds no way
+    at all, `stuck` in the report lists it, and `through` lists the guides that went through an obstacle, as they do
+    through an open sheet that they meet from behind. `warnings` names both. `max_clearance_push_m` is the furthest
+    that `obstacles` moved a point. Past an obstacle the whole rest of a guide moves along, so it can be much more
+    than the size of the obstacle. Outputs a directed edge-curve `Geometry` (`whole["deliver"] == False`) with
+    `curve_width`, `curve_thickness`, `curve_twist` and `curve_normal`.
 
     >>> from kata import Geometry
     >>> pts = [[x * 0.1, y * 0.1, 0.0] for y in range(4) for x in range(4)]
@@ -2961,6 +2973,12 @@ def surface_trace_guides(  # noqa: PLR0913
     packed_surface["point_ids"] = surface.point["id"]
     obs_meshes = [packing.surface(obs) for obs in obstacles] if obstacles else None
     mesh, report = native.surface_trace_guides(packed_surface, spec, obstacles=obs_meshes)
+    told = {"stuck": "run on the spot, as they find no way past an obstacle", "through": "go through an obstacle"}
+    report["warnings"] = [
+        f"{len(report[key])} of {report['curves']} guides {what}, the first from root {report[key][0]}"
+        for key, what in told.items()
+        if report[key]
+    ]
     traced = packing.to_geometry(mesh, {"deliver": False})
     if isinstance(roots, Geometry):
         traced = _carry_root_attributes(traced, roots)

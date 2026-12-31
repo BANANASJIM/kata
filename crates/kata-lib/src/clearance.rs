@@ -62,7 +62,9 @@ fn insert_top_k(best: &mut [f64; MAX_SMOOTH_MIN_TOP_K], count: &mut usize, cap: 
     best[pos] = value;
 }
 
-fn open_back_depth(clearance_m: f64) -> f64 {
+/// How far behind an open sheet a point still counts as inside.
+#[must_use]
+pub fn open_back_depth(clearance_m: f64) -> f64 {
     (clearance_m * OPEN_BACK_DEPTH_FACTOR).max(OPEN_BACK_DEPTH_MIN)
 }
 
@@ -168,6 +170,31 @@ impl ObstacleSet {
             n_smooth
         };
         Some((signed, dir))
+    }
+
+    /// Returns `(signed_distance, outward_unit_dir)` for `point` relative to obstacle `idx`. The distance is the one to the
+    /// nearest point, also beside an edge, where the one along the smooth normal can be near zero. A point further than
+    /// `behind_m` behind an open obstacle is not inside, but on its other side, and gets `None`.
+    #[must_use]
+    pub fn side(&self, idx: usize, point: DVec3, behind_m: f64) -> Option<(f64, DVec3)> {
+        let obstacle = &self.obstacles[idx];
+        let (signed, foot, n_smooth) = obstacle.signed_clearance(point)?;
+        let far = point.distance(foot);
+        // This near to the foot, the way from it is a rounding error.
+        let outward = if signed > PENETRATION_EPS {
+            (point - foot) / far
+        } else {
+            n_smooth
+        };
+        (signed > 0.0 || obstacle.is_closed() || far <= behind_m).then_some((far.copysign(signed), outward))
+    }
+
+    /// Obstacles whose bounds come within `reach_m` of `point`.
+    #[must_use]
+    pub fn near(&self, point: DVec3, reach_m: f64) -> Vec<usize> {
+        let mut found = Vec::new();
+        self.bvh.query(point, reach_m, &mut found);
+        found
     }
 
     /// Counts `(penetrating, below_clearance)` across active points in parallel.

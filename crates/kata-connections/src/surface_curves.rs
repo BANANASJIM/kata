@@ -4,10 +4,11 @@
 //! layers (`kata-py`, domain crates) never depend on `kata-geodesic` directly.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
 
-use glam::{DQuat, DVec3, Vec3};
+use glam::{DQuat, DVec3, FloatExt, Vec3};
 use kata_geodesic::Surface as GeodesicSurface;
-use kata_lib::clearance::ObstacleSet;
+use kata_lib::clearance::{ObstacleSet, open_back_depth};
 use kata_lib::curve::{CUT, CUT_CORNERS, OUTSIDE, TAPER_FROM, TIP_WIDTH, UNTAPERED, natural_thickness};
 use kata_lib::mesh::vertex_normals;
 use kata_lib::project::Projector;
@@ -25,15 +26,35 @@ const DEFAULT_STEP_M: f64 = 0.02;
 const DEFAULT_SPACING_M: f64 = 0.02;
 const DEFAULT_STRIP_STEPS: usize = 17;
 const OBSTACLE_RAMP_END_U: f64 = 0.15;
-const MAX_CLEARANCE_ITERS: usize = 48;
-const CLEARANCE_POLISH_ITERS: usize = 6;
-// How far each pass draws a pushed stretch towards a smooth line. The passes that follow settle where the guide lies.
-const CLEARANCE_SMOOTH_ALPHA: f64 = 0.35;
-const CLEARANCE_SMOOTH_HALO: usize = 3;
-const CLEARANCE_CONVERGE_EPS: f64 = 1e-5;
 const MAX_TRACE_STEPS: usize = 4096;
-// A share of a step. What is left before a guide lets go can be a rounding error, too short for a direction.
+// How far a guide goes before it looks around again. Anything much smaller can slip between two looks.
+const WALK_M: f64 = 1e-3;
+// A share of a walk. What is left before a guide lets go can be a rounding error, too short for a direction.
 const LEAST_WALK: f64 = 1e-6;
+// Where a guide stands still while its foot moves, in the middle of a hollow, the foot does not run away.
+const MAX_STRETCH: f64 = 2.0;
+// How far a guide can get through an open sheet before it is held. What it is further behind, it came around.
+const SLIP_M: f64 = 2.0 * WALK_M;
+// A guide that slides along an obstacle is too near by less than this, as the obstacle is made of flat faces.
+const FACETS_M: f64 = 1e-4;
+// How wide a way beside an obstacle has to be, in clearances.
+const WIDER: f64 = 1.5;
+const LIMIT_EPS: f64 = 1e-9;
+// Distances to a mesh are in single precision.
+const TOUCH_M: f64 = 1e-5;
+// How far a guide climbs or turns aside to get past an obstacle, in lengths of what it sees.
+const HIGHEST: f64 = 8.0;
+// A guide steeper than this follows the course that it had before.
+const STILL_ON_COURSE: f64 = 0.3;
+// A guide is stuck that stays within the first for as many times that as the second says.
+const STUCK_M: f64 = 3.0 * WALK_M;
+const STUCK_LENGTHS: f64 = 4.0;
+// Below this sine to the normal of a side, the way past it would come from rounding.
+const HEAD_ON: f64 = 1e-4;
+// Below this one, a guide that goes around an obstacle keeps to the side that it chose.
+const NEARLY_HEAD_ON: f64 = 0.1;
+// The arc in which a guide bends aside, in lengths of its free turn. In a wider one it would shy at what it only passes.
+const ASIDE_ARC: f64 = 0.5;
 const DEFAULT_FREE_TURN_M: f64 = 0.035;
 const MIN_POLYLINE_LEN_M: f64 = 1e-6;
 
@@ -952,8 +973,12 @@ pub struct TraceGuidesReport {
     pub points: usize,
     pub edges: usize,
     pub hit_boundary_count: usize,
+    /// The furthest that obstacles moved a point of a guide. What comes after an obstacle moves along with it.
     pub max_clearance_push_m: f64,
-    pub max_root_error_m: f64,
+    /// Guides that ran on without getting anywhere.
+    pub stuck: Vec<usize>,
+    /// Guides that went through an obstacle.
+    pub through: Vec<usize>,
 }
 
 fn sample_profile(profile: &[f64], u: f64) -> f64 {
@@ -1194,305 +1219,691 @@ struct TraceContext<'a> {
     ds: f64,
 }
 
-fn project_point_clearance(ctx: &TraceContext<'_>, pt: &mut DVec3, u: f64) -> (f64, Option<DVec3>) {
-    let mut push_mag = 0.0_f64;
-    let mut push_dir = None;
-    let w_obs = smoothstep(0.0, OBSTACLE_RAMP_END_U, u);
-    if !ctx.obstacle_set.is_empty() && w_obs > 0.0 {
-        let push = ctx
-            .obstacle_set
-            .resolve_point_with_hints(*pt, ctx.spec.clearance_m, &[]);
-        let applied = push * w_obs;
-        let mag = applied.length();
-        if mag > 0.0 {
-            *pt += applied;
-            push_mag = push_mag.max(mag);
-            push_dir = Some(applied / mag);
-        }
+impl TraceContext<'_> {
+    fn lift_at(&self, along: f64) -> f64 {
+        sample_profile(self.lift_profile, along / self.spec.length_m)
     }
-    let req_lift = sample_profile(ctx.lift_profile, u);
-    if let Some((sd, foot, n_s)) = ctx.signed_surface.signed_clearance(*pt)
-        && sd < req_lift
-    {
-        let lifted = foot + n_s * req_lift;
-        let delta = lifted - *pt;
-        *pt = lifted;
-        if let Some(dir) = delta.try_normalize() {
-            push_dir = Some(dir);
-        }
-    }
-    (push_mag, push_dir)
-}
 
-fn project_segment_tangential(
-    p_prev: DVec3,
-    pt: DVec3,
-    ds: f64,
-    fwd: DVec3,
-    lift_hint: DVec3,
-    normal_opt: Option<DVec3>,
-) -> DVec3 {
-    let seg = pt - p_prev;
-    if let Some(n_c) = normal_opt {
-        let v_n = seg.dot(n_c);
-        let mut tang = seg - n_c * v_n;
-        // Prevent backward hairpin folds when obstacle push opposes incoming curve flow.
-        if tang.dot(fwd) <= 0.0 || tang.length_squared() < 1e-12 {
-            let fwd_tang = fwd - n_c * fwd.dot(n_c);
-            let lift_tang = lift_hint - n_c * lift_hint.dot(n_c);
-            tang = if fwd_tang.length_squared() > 1e-8 {
-                fwd_tang
-            } else {
-                lift_tang
-            };
-        }
-        if v_n.abs() < ds
-            && let Some(t_dir) = tang.try_normalize()
-        {
-            let rem = v_n.mul_add(-v_n, ds * ds).max(0.0).sqrt();
-            return p_prev + n_c * v_n + t_dir * rem;
-        }
+    fn field_at(&self, face: u32, bary: [f64; 3]) -> Option<DVec3> {
+        let [a, b, c] = self.corner_field[face as usize];
+        (a * bary[0] + b * bary[1] + c * bary[2]).try_normalize()
     }
-    let dir = seg.try_normalize().filter(|d| d.dot(fwd) > 0.0).unwrap_or(fwd);
-    p_prev + dir * ds
-}
 
-fn smooth_pushed_neighborhood(pts: &mut [DVec3], pushed: &[bool]) {
-    let n = pts.len();
-    if n < 3 {
-        return;
-    }
-    let mut active = vec![false; n];
-    for (i, &hit) in pushed.iter().enumerate() {
-        if hit {
-            let lo = i.saturating_sub(CLEARANCE_SMOOTH_HALO).max(1);
-            let hi = (i + CLEARANCE_SMOOTH_HALO).min(n - 2);
-            for slot in &mut active[lo..=hi] {
-                *slot = true;
-            }
-        }
-    }
-    let prev = pts.to_vec();
-    for i in 1..(n - 1) {
-        if active[i] {
-            let mid = (prev[i - 1] + prev[i + 1]) * 0.5;
-            pts[i] = prev[i].lerp(mid, CLEARANCE_SMOOTH_ALPHA);
-        }
+    /// The arc in which a guide bends aside. What is further off than the rest of the guide is out of its reach.
+    fn radius_at(&self, along: f64) -> f64 {
+        (ASIDE_ARC * self.spec.free_turn_m).min(self.spec.length_m - along)
     }
 }
 
-fn apply_clearance_and_normals(
-    ctx: &TraceContext<'_>,
-    pts: &mut [DVec3],
-    normals: &mut [DVec3],
-    p_root: DVec3,
-    n0: DVec3,
-) -> f64 {
-    let mut max_push = 0.0_f64;
-    let init_dirs: Vec<DVec3> = pts
-        .windows(2)
-        .map(|w| (w[1] - w[0]).try_normalize().unwrap_or(DVec3::NEG_Y))
-        .collect();
-    let mut obs_hit = vec![false; pts.len()];
-
-    for iter in 0..MAX_CLEARANCE_ITERS {
-        pts[0] = p_root;
-        let mut max_delta = 0.0_f64;
-        let allow_smooth = iter + CLEARANCE_POLISH_ITERS < MAX_CLEARANCE_ITERS;
-
-        if allow_smooth && obs_hit.iter().any(|&h| h) {
-            smooth_pushed_neighborhood(pts, &obs_hit);
-        }
-
-        for i in 1..pts.len() {
-            let before = pts[i];
-            #[allow(clippy::cast_precision_loss)]
-            let u = (i as f64) / (ctx.n_steps as f64);
-            let p_prev = pts[i - 1];
-            let fwd = init_dirs[i - 1];
-            let lift_hint = normals[i];
-            let mut cur = project_segment_tangential(p_prev, pts[i], ctx.ds, fwd, lift_hint, None);
-            let (push_a, dir_a) = project_point_clearance(ctx, &mut cur, u);
-            max_push = max_push.max(push_a);
-            if push_a > 0.0 {
-                obs_hit[i] = true;
-            }
-            if dir_a.is_some() {
-                cur = project_segment_tangential(p_prev, cur, ctx.ds, fwd, lift_hint, dir_a);
-                let (push_b, _) = project_point_clearance(ctx, &mut cur, u);
-                max_push = max_push.max(push_b);
-                if push_b > 0.0 {
-                    obs_hit[i] = true;
-                }
-            }
-            pts[i] = cur;
-            max_delta = max_delta.max(cur.distance(before));
-        }
-        if !allow_smooth && max_delta < CLEARANCE_CONVERGE_EPS {
-            break;
-        }
-    }
-
-    if pts.len() >= 2 {
-        let mut prev_t = (pts[1] - pts[0]).try_normalize().unwrap_or(DVec3::NEG_Y);
-        normals[0] = (n0 - prev_t * n0.dot(prev_t)).try_normalize().unwrap_or(n0);
-        for i in 1..pts.len() {
-            let seg_t = if i + 1 < pts.len() {
-                ((pts[i] - pts[i - 1]).try_normalize().unwrap_or(prev_t)
-                    + (pts[i + 1] - pts[i]).try_normalize().unwrap_or(prev_t))
-                .try_normalize()
-                .unwrap_or(prev_t)
-            } else {
-                (pts[i] - pts[i - 1]).try_normalize().unwrap_or(prev_t)
-            };
-            let transported = transport_normal(normals[i - 1], prev_t, seg_t);
-            let blended = (transported + normals[i]).try_normalize().unwrap_or(transported);
-            normals[i] = (blended - seg_t * blended.dot(seg_t))
-                .try_normalize()
-                .unwrap_or(transported);
-            prev_t = seg_t;
-        }
-    }
-    max_push
+/// A side that a guide may not cross.
+struct Limit {
+    out: DVec3,
+    /// The least share of the next stretch that must lead outwards.
+    mean: f64,
+    /// The same at the end of the stretch.
+    end: f64,
+    /// The way back for a guide that is over the side already.
+    back: DVec3,
 }
 
-struct GuideCursor {
+/// What a guide may do that lands along a side in an arc of `radius`: how much of `gap` is left after `length` if it comes
+/// in as steeply as it can, and how steeply it then still goes in. The arc is solved exactly. It is a tighter one if the
+/// guide already heads in too steeply for `radius`. Steepness is the sine of the angle to the side, `sink` that of now.
+fn landing(gap: f64, sink: f64, length: f64, radius: f64) -> [f64; 2] {
+    if gap <= 0.0 {
+        return [0.0; 2];
+    }
+    let sink = sink.clamp(0.0, 1.0);
+    let radius = radius.min(gap * (1.0 + sink.mul_add(-sink, 1.0).sqrt()) / (sink * sink));
+    let straight = (gap - radius).max(0.0);
+    let angle = 2.0 * (0.5 * gap / radius).sqrt().min(FRAC_1_SQRT_2).asin();
+    let angle = (angle - (length - straight).max(0.0) / radius).max(0.0);
+    let left = (0.5 * angle).sin();
+    [
+        (2.0 * radius * left).mul_add(left, (straight - length).max(0.0)),
+        angle.sin(),
+    ]
+}
+
+/// Where a guide turns that meets a side head on, and below which sine to the normal of the side that is.
+#[derive(Clone, Copy)]
+struct Aside {
+    way: DVec3,
+    head_on: f64,
+}
+
+/// `dir` turned as little as the limits ask. A guide that meets a side head on turns to `aside`.
+fn turned_aside(dir: DVec3, limits: &[Limit], least: impl Fn(&Limit) -> f64, aside: Aside) -> DVec3 {
+    let broken = |way: DVec3| {
+        let short = |limit: &&Limit| way.dot(limit.out) - least(limit);
+        let worst = limits.iter().min_by(|a, b| short(a).total_cmp(&short(b)));
+        worst.filter(|limit| short(limit) < -LIMIT_EPS)
+    };
+    let along = |limit: &Limit| {
+        let flat = dir.reject_from_normalized(limit.out);
+        let flat = if flat.length() > aside.head_on {
+            flat
+        } else {
+            aside.way.reject_from_normalized(limit.out)
+        };
+        let least = least(limit);
+        limit.out * least + flat.normalize_or_zero() * least.mul_add(-least, 1.0).sqrt()
+    };
+    let Some(first) = broken(dir) else { return dir };
+    let way = along(first);
+    let Some(second) = broken(way) else { return way };
+    let other = along(second);
+    if broken(other).is_none() {
+        return other;
+    }
+    // Both hold it, so it goes on where they meet.
+    let Some(crease) = first.out.cross(second.out).try_normalize() else {
+        return way;
+    };
+    let dot = first.out.dot(second.out);
+    let (one, two) = (least(first), least(second));
+    let flat = (first.out * dot.mul_add(-two, one) + second.out * dot.mul_add(-one, two)) / dot.mul_add(-dot, 1.0);
+    let forward = [dir, aside.way]
+        .map(|way| way.dot(crease))
+        .into_iter()
+        .find(|forward| forward.abs() > aside.head_on)
+        .unwrap_or_else(|| aside.way.cross(dir).dot(crease));
+    let rest = (1.0 - flat.length_squared()).max(0.0).sqrt();
+    (flat + crease * rest.copysign(forward)).normalize()
+}
+
+/// `way` for `length`, and what it takes to get back from over a side. That moves a guide without turning it: a mesh
+/// is rounded only roughly, and its sides jump a little.
+fn moved(way: DVec3, length: f64, limits: &[Limit]) -> DVec3 {
+    let back = limits.iter().fold(DVec3::ZERO, |back, limit| {
+        let far = limit.back.length();
+        limit
+            .back
+            .try_normalize()
+            .map_or(back, |out| back + out * (far - back.dot(out)).max(0.0))
+    });
+    (way * length + back.clamp_length_max(length)).normalize_or(way) * length
+}
+
+/// The course of a guide along the surface, and the way out of the surface.
+#[derive(Clone, Copy)]
+struct Course {
+    along: DVec3,
+    up: DVec3,
+    /// Whether it follows the field, and turns with it.
+    combed: bool,
+}
+
+/// What is in the way of a guide that follows the surface.
+enum Ahead {
+    Clear,
+    Over(Pass),
+    TooHigh,
+}
+
+/// How a guide gets past an obstacle that it does not fit under.
+#[derive(Clone, Copy)]
+enum Detour {
+    Over,
+    /// On its left, or with -1 on its right.
+    Beside(f64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Progress {
+    Free,
+    /// It got stuck on its way around an obstacle, and now goes over all of them.
+    OverAll,
+    /// It runs on without getting anywhere.
+    Stuck,
+}
+
+/// How a guide gets over an obstacle in its way.
+struct Pass {
+    /// The angle to the surface at which it just clears the obstacle.
+    angle: f64,
+    /// How far ahead the obstacle begins.
+    ahead: f64,
+}
+
+/// Where a guide stands on the surface, and how high above it.
+struct Foot {
     face: u32,
     bary: [f64; 3],
-    surf_pt: DVec3,
-    dir: DVec3,
-    normal: DVec3,
-    on_surface: bool,
+    up: DVec3,
+    height: f64,
+}
+
+/// A guide at the end of a stretch along the surface.
+struct Placed {
+    at: DVec3,
+    foot: Foot,
+    /// Its direction along the surface.
+    heading: DVec3,
+    /// How much of the stretch the surface was long enough for.
+    share: f64,
     hit_boundary: bool,
 }
 
-/// One step from `along`, the length so far. The guide leaves the surface inside the step where the surface ends or
-/// where `detach_u` says so, and hangs free for the rest of it.
-fn step_guide_on_surface(ctx: &TraceContext<'_>, cursor: &mut GuideCursor, along: f64) -> Option<(DVec3, DVec3)> {
-    let held = ctx
-        .spec
-        .detach_u
-        .map_or(ctx.ds, |du| du.mul_add(ctx.spec.length_m, -along));
-    let walk = held.min(ctx.ds);
-    if walk < LEAST_WALK * ctx.ds {
-        return None;
-    }
-    let tri_field = ctx.corner_field[cursor.face as usize];
-    let field_dir = tri_field[0] * cursor.bary[0] + tri_field[1] * cursor.bary[1] + tri_field[2] * cursor.bary[2];
-    let target_dir = field_dir.try_normalize().unwrap_or(cursor.dir);
-    let step_opt = select_start_face(
-        ctx.pos_f64,
-        &ctx.surface.indices,
-        ctx.vert_faces,
-        cursor.face,
-        cursor.bary,
-        target_dir,
-        walk,
-    )
-    .or_else(|| {
-        select_start_face(
-            ctx.pos_f64,
-            &ctx.surface.indices,
-            ctx.vert_faces,
-            cursor.face,
-            cursor.bary,
-            cursor.dir,
-            walk,
-        )
-    });
-    let (start_face, start_bary, dbary) = step_opt?;
-    let tr = ctx.geo_surface.trace(start_face, start_bary, dbary)?;
-    let end_surf = DVec3::from(tr.point);
-    let exit_dir = tr
-        .exit
-        .map(DVec3::from)
-        .and_then(DVec3::try_normalize)
-        .or_else(|| (end_surf - cursor.surf_pt).try_normalize())
-        .unwrap_or(target_dir);
-    let (_, surf_n) = ctx.signed_surface.project_target(end_surf.as_vec3().to_array(), 0.0);
+/// The end of a guide as it grows. Its way follows laws per length, so `step_m` only says where to put the points.
+struct GuideTip<'a> {
+    ctx: &'a TraceContext<'a>,
+    along: f64,
+    at: DVec3,
+    dir: DVec3,
+    normal: DVec3,
+    /// `None` once the guide has left the surface.
+    foot: Option<Foot>,
+    hit_boundary: bool,
+    /// How near each obstacle may be at the root.
+    starts: Vec<f64>,
+    /// How it gets past each obstacle that is in its way. It decides once.
+    detours: Vec<Option<Detour>>,
+    /// Its last course along the surface. While it climbs straight up it has none of its own.
+    course: DVec3,
+    /// Where it last got away from, and how long it was there.
+    left: (DVec3, f64),
+    progress: Progress,
+    /// Whether it went through an obstacle.
+    through: bool,
+}
 
-    let lift_at = |length: f64| sample_profile(ctx.lift_profile, length / ctx.spec.length_m);
-    if tr.hit_boundary || walk < ctx.ds {
-        cursor.hit_boundary = tr.hit_boundary;
-        cursor.on_surface = false;
-        let rem = (ctx.ds - tr.traced).max(0.0);
-        let next_dir = turned_free(ctx, exit_dir, rem);
-        let next_n = transport_normal(surf_n, exit_dir, next_dir);
-        cursor.surf_pt = end_surf;
-        cursor.dir = next_dir;
-        cursor.normal = next_n;
-        let halfway = turned_free(ctx, exit_dir, 0.5 * rem);
-        Some((end_surf + next_n * lift_at(along + tr.traced) + halfway * rem, next_n))
-    } else {
-        cursor.face = tr.face;
-        cursor.bary = tr.bary;
-        cursor.surf_pt = end_surf;
-        cursor.dir = exit_dir;
-        cursor.normal = surf_n;
-        Some((end_surf + surf_n * lift_at(along + ctx.ds), surf_n))
+impl<'a> GuideTip<'a> {
+    fn new(ctx: &'a TraceContext<'a>, root: [f64; 3]) -> Self {
+        let (hit, face_n) = ctx.signed_surface.projector().oriented(to_f32_3(root));
+        let up = ctx.signed_surface.smooth_normal_at(&hit, face_n);
+        let foot = Foot {
+            face: hit.anchor.face,
+            bary: hit.anchor.barycentric.map(f64::from),
+            up,
+            height: ctx.lift_at(0.0),
+        };
+        let at = Vec3::from(hit.point).as_dvec3() + up * foot.height;
+        let clearance = ctx.spec.clearance_m;
+        let behind = open_back_depth(clearance);
+        let mut starts = vec![clearance; ctx.obstacle_set.len()];
+        for idx in ctx.obstacle_set.near(at, clearance.max(behind)) {
+            if let Some((signed, _)) = ctx.obstacle_set.side(idx, at, behind) {
+                starts[idx] = signed.min(clearance);
+            }
+        }
+        Self {
+            ctx,
+            along: 0.0,
+            at,
+            dir: ctx
+                .field_at(foot.face, foot.bary)
+                .or(ctx.free_dir_unit)
+                .unwrap_or(DVec3::NEG_Y),
+            normal: up,
+            foot: Some(foot),
+            hit_boundary: false,
+            detours: vec![None; starts.len()],
+            starts,
+            course: DVec3::ZERO,
+            left: (at, 0.0),
+            progress: Progress::Free,
+            through: false,
+        }
+    }
+
+    /// The limit of a side that is `signed` away halfway along the next stretch, if the guide goes on in `dir`. The
+    /// guide must keep `clear` of it, and `next` at the end of the stretch.
+    fn limit(&self, dir: DVec3, length: f64, (signed, out): (f64, DVec3), [clear, next]: [f64; 2]) -> Limit {
+        let gap = (0.5 * length).mul_add(-dir.dot(out), signed) - clear;
+        let [left, sink] = landing(gap, -self.dir.dot(out), length, self.ctx.radius_at(self.along));
+        let rise = (next - clear) / length;
+        Limit {
+            out,
+            mean: ((left - gap.max(0.0)) / length + rise).clamp(-1.0, 1.0),
+            end: (rise - sink).clamp(-1.0, 1.0),
+            back: out * (-gap).max(0.0),
+        }
+    }
+
+    /// How far behind an open obstacle the guide can be and still have to get back.
+    fn behind(&self, idx: usize) -> f64 {
+        (-self.starts[idx]).max(0.0) + SLIP_M
+    }
+
+    /// The height at which an obstacle leaves room for a guide, from `height` upwards. `None` if that is above `highest`.
+    fn clear_above(&self, idx: usize, foot: DVec3, up: DVec3, height: f64, clear: f64, highest: f64) -> Option<f64> {
+        let mut level = height;
+        loop {
+            let side = self.ctx.obstacle_set.side(idx, foot + up * level, self.behind(idx));
+            let short = side.map_or(f64::NEG_INFINITY, |(signed, _)| clear - signed);
+            if short <= TOUCH_M {
+                return Some(level);
+            }
+            level += short.max(WALK_M);
+            if level > highest {
+                return None;
+            }
+        }
+    }
+
+    /// What an obstacle means for a guide that wishes to go on at `angle` to the surface.
+    fn look_ahead(&self, idx: usize, course: Course, angle: f64, clear: f64, reach: f64) -> Ahead {
+        let ctx = self.ctx;
+        let foot = |ahead: f64| {
+            let at = self.at + course.along * ahead;
+            ctx.signed_surface.project_target(at.as_vec3().to_array(), 0.0)
+        };
+        let height = (self.at - foot(0.0).0).dot(course.up);
+        let least = ctx.lift_at(self.along).min(height);
+        let mut pass: Option<Pass> = None;
+        let mut ahead = WALK_M;
+        while ahead.total_cmp(&reach).is_lt() {
+            let (foot, up) = foot(ahead);
+            let angle = pass.as_ref().map_or(angle, |pass| pass.angle);
+            let level = ahead.mul_add(angle.tan(), height).max(least);
+            let Some(free) = self.clear_above(idx, foot, up, level, clear, HIGHEST.mul_add(reach, height)) else {
+                return Ahead::TooHigh;
+            };
+            if free > level {
+                pass = Some(Pass {
+                    angle: (free - height).atan2(ahead),
+                    ahead: pass.map_or(ahead, |pass| pass.ahead),
+                });
+            }
+            ahead += WALK_M;
+        }
+        pass.map_or(Ahead::Clear, Ahead::Over)
+    }
+
+    fn detour(&self, idx: usize, course: Course, clear: f64, reach: f64) -> Detour {
+        if self.progress != Progress::Free {
+            return Detour::Over;
+        }
+        let Some((side, aside)) = self.way_around(idx, course, clear, reach) else {
+            return Detour::Over;
+        };
+        let low = aside.min(self.ctx.radius_at(self.along));
+        if self.is_lower(idx, course, clear, reach, low) {
+            Detour::Over
+        } else {
+            Detour::Beside(side)
+        }
+    }
+
+    /// Whether a guide that goes over an obstacle in its way nowhere has to rise by `low`.
+    fn is_lower(&self, idx: usize, course: Course, clear: f64, reach: f64, low: f64) -> bool {
+        let foot = |ahead: f64| {
+            let at = self.at + course.along * ahead;
+            self.ctx.signed_surface.project_target(at.as_vec3().to_array(), 0.0)
+        };
+        let height = (self.at - foot(0.0).0).dot(course.up);
+        let mut ahead = WALK_M;
+        let mut begun = false;
+        while ahead.total_cmp(&(HIGHEST * reach)).is_lt() {
+            let (foot, up) = foot(ahead);
+            match self.clear_above(idx, foot, up, height, clear, height + low) {
+                None => return false,
+                Some(free) if free > height => begun = true,
+                Some(_) if begun => break,
+                Some(_) => {}
+            }
+            ahead += WALK_M;
+        }
+        true
+    }
+
+    /// The side on which a lane beside the course leads past an obstacle, and how far aside there is still none. There is
+    /// one beside an ear, but not around the brim of a hat.
+    fn way_around(&self, idx: usize, course: Course, clear: f64, reach: f64) -> Option<(f64, f64)> {
+        let ctx = self.ctx;
+        let onto = |at: DVec3, along: DVec3| {
+            let (hit, face_n) = ctx.signed_surface.projector().oriented(at.as_vec3().to_array());
+            let up = ctx.signed_surface.smooth_normal_at(&hit, face_n);
+            let field = ctx.field_at(hit.anchor.face, hit.anchor.barycentric.map(f64::from));
+            let along = field.filter(|_| course.combed).unwrap_or(along);
+            let along = along.reject_from_normalized(up).try_normalize()?;
+            Some((Vec3::from(hit.point).as_dvec3(), Course { along, up, ..course }))
+        };
+        let start = onto(self.at, course.along)?;
+        let height = (self.at - start.0).dot(course.up);
+        let far = HIGHEST * reach;
+        // The distance to the obstacle. What is below the guide carries it, and is none.
+        let away = |(foot, course): (DVec3, Course)| {
+            let side = ctx.obstacle_set.side(idx, foot + course.up * height, self.behind(idx));
+            side.filter(|(signed, out)| *signed < -FACETS_M || out.dot(course.up) < FRAC_1_SQRT_2)
+                .map(|(signed, _)| signed)
+        };
+        // How far a guide can go in any direction and stay further away than `least`. `None` if it is not here.
+        let room = |lane: (DVec3, Course), least: f64| {
+            let room = away(lane).map_or(2.0 * WALK_M, |signed| signed - least);
+            (room > 0.0).then(|| room.clamp(WALK_M, 0.5 * reach))
+        };
+        let leads_past = |mut lane: (DVec3, Course)| {
+            let mut gone = 0.0;
+            // What only just leaves room is a gap under the obstacle, and no way beside it.
+            while let Some(hop) = room(lane, WIDER.mul_add(clear, FACETS_M)) {
+                gone += hop;
+                let Some(next) = onto(lane.0 + lane.1.along * hop, lane.1.along) else {
+                    return true;
+                };
+                // Past the end of the surface the foot stays where it is.
+                if gone > 2.0 * far || next.0.distance(lane.0) < 0.5 * hop {
+                    return true;
+                }
+                lane = next;
+            }
+            false
+        };
+        // At this height it is past already, and only must not come down on the obstacle.
+        if leads_past(start) {
+            return None;
+        }
+        let least = away(start).map_or(clear, |signed| signed.min(clear)) - FACETS_M;
+        let mut lanes = [1.0, -1.0].map(|side| (side, Some(start), 0.0, 0.0));
+        while lanes.iter().any(|(_, lane, ..)| lane.is_some()) {
+            for (side, lane, gone, aside) in &mut lanes {
+                *lane = lane.and_then(|(foot, here)| {
+                    let hop = room((foot, here), least)?.min(0.25 * reach);
+                    *aside = *gone;
+                    *gone += hop;
+                    onto(foot + here.up.cross(here.along) * (*side * hop), here.along).filter(|_| *gone < 0.5 * far)
+                });
+                if lane.is_some_and(leads_past) {
+                    return Some((*side, *aside));
+                }
+            }
+        }
+        None
+    }
+
+    /// The limits of the obstacles for a guide that heads in `dir`. With a `course` it goes under what leaves room and
+    /// over what is low and wide, as hair does over a band. Else it goes around, if there is a way.
+    /// Also gives the way to turn for a guide that meets one of them head on.
+    fn obstacle_limits(&mut self, dir: DVec3, length: f64, course: Option<Course>) -> (Vec<Limit>, Option<Aside>) {
+        let ctx = self.ctx;
+        let spec = ctx.spec;
+        let shares = [self.along, self.along + length].map(|along| along / spec.length_m);
+        let held = shares.map(|share| smoothstep(0.0, OBSTACLE_RAMP_END_U, share));
+        let radius = ctx.radius_at(self.along);
+        let at = self.at + dir * (0.5 * length);
+        let reach = radius + spec.clearance_m + length;
+        let mut limits = Vec::new();
+        let mut roofs = Vec::new();
+        let mut climbing = false;
+        let mut aside = None;
+        for idx in ctx.obstacle_set.near(at, reach) {
+            let Some((signed, out)) = ctx.obstacle_set.side(idx, at, self.behind(idx)) else {
+                continue;
+            };
+            if signed > reach {
+                continue;
+            }
+            self.through |= signed < -FACETS_M && shares[1] > OBSTACLE_RAMP_END_U;
+            let clear = held.map(|share| self.starts[idx].lerp(spec.clearance_m, share));
+            let limit = self.limit(dir, length, (signed, out), clear);
+            // What is more below the guide than before it only carries it.
+            let blocks = |course: &Course| out.dot(course.along) < 0.0 && out.dot(course.up) < FRAC_1_SQRT_2;
+            let Some(course) = course.filter(blocks) else {
+                self.detours[idx] = None;
+                limits.push(limit);
+                continue;
+            };
+            let under = out.dot(course.up) < 0.0;
+            // There is no way over what is more above it than before it.
+            let above = out.dot(course.up) < -FRAC_1_SQRT_2;
+            let rising = |dir: DVec3| dir.dot(course.up).clamp(-1.0, 1.0).asin();
+            match self.look_ahead(idx, course, rising(dir), clear[1], reach) {
+                Ahead::Over(pass) if !above => {
+                    let known = self.detours[idx].filter(|_| self.progress == Progress::Free);
+                    let detour = known.unwrap_or_else(|| self.detour(idx, course, clear[1], reach));
+                    self.detours[idx] = Some(detour);
+                    if let Detour::Beside(side) = detour {
+                        // To go around, it takes the obstacle for a wall. A slope would lead it up.
+                        let level = out.reject_from_normalized(course.up).normalize();
+                        limits.push(self.limit(dir, length, (signed * level.dot(out), level), clear));
+                        aside = Some(Aside {
+                            way: course.up.cross(course.along) * side,
+                            head_on: NEARLY_HEAD_ON,
+                        });
+                        continue;
+                    }
+                    let radius = radius.min(pass.ahead);
+                    let now = rising(self.dir);
+                    climbing = true;
+                    let [mean, end] = [0.5 * length, length].map(|length| pass.angle.min(now + length / radius));
+                    limits.push(Limit {
+                        out: course.up * mean.cos() - course.along * mean.sin(),
+                        mean: 0.0,
+                        end: (end - mean).sin(),
+                        back: if under {
+                            limit.back.reject_from_normalized(course.up)
+                        } else {
+                            limit.back
+                        },
+                    });
+                }
+                Ahead::Clear => {
+                    self.detours[idx] = None;
+                    if under { &mut roofs } else { &mut limits }.push(limit);
+                }
+                _ => limits.push(limit),
+            }
+        }
+        // There is room under these on the course, but not for a guide that climbs over something else.
+        if climbing {
+            limits.append(&mut roofs);
+        }
+        (limits, aside)
+    }
+
+    /// Goes on along the surface at the height of the lift, by `length` or up to where the surface ends. Returns how far.
+    fn walk(&mut self, length: f64) -> f64 {
+        let ctx = self.ctx;
+        let Some(foot) = self.foot.take() else { return 0.0 };
+        let up = foot.up;
+        let field = ctx.field_at(foot.face, foot.bary).unwrap_or(self.dir);
+        let gap = foot.height - ctx.lift_at(self.along + length);
+        let [mean, end] = if gap > 0.0 {
+            // An obstacle has lifted the guide off. It comes back in the arcs in which it lands anywhere else.
+            let radius = ctx.radius_at(self.along);
+            let [left, sink] = landing(gap, 0.0, length, radius);
+            let angle = (-self.dir.dot(up)).clamp(-1.0, 1.0).asin();
+            let steepest = |length: f64| (angle + length / radius).clamp(0.0, FRAC_PI_2).sin();
+            [
+                -steepest(0.5 * length).min((gap - left) / length),
+                -steepest(length).min(sink),
+            ]
+        } else {
+            [(-gap / length).min(1.0); 2]
+        };
+        let level = field.reject_from_normalized(up).normalize_or_zero();
+        let wish = |rise: f64| level * rise.mul_add(-rise, 1.0).sqrt() + up * rise;
+        self.course = level;
+        let (mut limits, aside) = self.obstacle_limits(
+            wish(mean),
+            length,
+            Some(Course {
+                along: level,
+                up,
+                combed: true,
+            }),
+        );
+        let least = (-gap / length).clamp(-1.0, 1.0);
+        limits.push(Limit {
+            out: up,
+            mean: least,
+            end: least,
+            back: DVec3::ZERO,
+        });
+        let aside = aside.unwrap_or(Aside {
+            way: up,
+            head_on: HEAD_ON,
+        });
+        let way = turned_aside(wish(mean), &limits, |limit| limit.mean, aside);
+        let dir = turned_aside(wish(end), &limits, |limit| limit.end, aside);
+        let step = moved(way, length, &limits) / length;
+
+        let rise = step.dot(up);
+        let level = step - up * rise;
+        let across = level.length() * length;
+        if across < LEAST_WALK * length {
+            self.at += step * length;
+            self.dir = dir;
+            self.foot = Some(Foot {
+                height: rise.mul_add(length, foot.height),
+                ..foot
+            });
+            return length;
+        }
+        let Some(mut next) = self.placed(&foot, level, across, rise * length) else {
+            return 0.0;
+        };
+        if !next.hit_boundary {
+            // Above a rounded surface a guide goes further than its foot does, and less far in a hollow.
+            let went = (next.at - self.at).reject_from_normalized(up).length();
+            let reach = across * (across / went).min(MAX_STRETCH);
+            next = self.placed(&foot, level, reach, rise * length).unwrap_or(next);
+        }
+        self.at = next.at;
+        self.dir = DQuat::from_rotation_arc(level.normalize(), next.heading) * dir;
+        self.normal = next.foot.up;
+        self.hit_boundary = next.hit_boundary;
+        self.foot = (!next.hit_boundary).then_some(next.foot);
+        next.share * length
+    }
+
+    /// Where the guide is once its foot has gone `reach` along `level` and it has risen by `rise`.
+    fn placed(&self, foot: &Foot, level: DVec3, reach: f64, rise: f64) -> Option<Placed> {
+        let ctx = self.ctx;
+        let start = |dir| {
+            let (indices, faces) = (&ctx.surface.indices, ctx.vert_faces);
+            select_start_face(ctx.pos_f64, indices, faces, foot.face, foot.bary, dir, reach)
+        };
+        let (face, bary, step) = start(level).or_else(|| start(self.dir))?;
+        let trace = ctx.geo_surface.trace(face, bary, step)?;
+        let end = DVec3::from(trace.point);
+        let (_, up) = ctx.signed_surface.project_target(end.as_vec3().to_array(), 0.0);
+        let share = if trace.hit_boundary { trace.traced / reach } else { 1.0 };
+        let height = share.mul_add(rise, foot.height);
+        Some(Placed {
+            at: end + up * height,
+            heading: trace
+                .exit
+                .map_or(level, DVec3::from)
+                .reject_from_normalized(up)
+                .normalize_or(level.normalize()),
+            share,
+            hit_boundary: trace.hit_boundary,
+            foot: Foot {
+                face: trace.face,
+                bary: trace.bary,
+                up,
+                height,
+            },
+        })
+    }
+
+    /// Goes on through the air. The surface stays a side to land on, at the height of the lift.
+    fn hang(&mut self, length: f64) {
+        let ctx = self.ctx;
+        let half = 0.5 * length;
+        let wish = turned_free(ctx, self.dir, half);
+        let lift = [self.along, self.along + length].map(|along| ctx.lift_at(along));
+        let side = ctx.signed_surface.signed_clearance(self.at + wish * half);
+        let near = side.filter(|(signed, ..)| signed - lift[0] < ctx.radius_at(self.along));
+        let course = near.and_then(|(_, _, up)| {
+            let level = self.dir.reject_from_normalized(up);
+            if level.length() > STILL_ON_COURSE {
+                self.course = level;
+            }
+            let along = self.course.reject_from_normalized(up).try_normalize()?;
+            Some(Course {
+                along,
+                up,
+                combed: false,
+            })
+        });
+        let (mut limits, aside) = self.obstacle_limits(wish, length, course);
+        if let Some((signed, _, up)) = side {
+            limits.push(self.limit(wish, length, (signed, up), lift));
+        }
+        let aside = aside.unwrap_or(Aside {
+            way: self.normal,
+            head_on: HEAD_ON,
+        });
+        let way = turned_aside(wish, &limits, |limit| limit.mean, aside);
+        let dir = turned_aside(turned_free(ctx, way, half), &limits, |limit| limit.end, aside);
+        self.normal = transport_normal(self.normal, self.dir, dir);
+        self.at += moved(way, length, &limits);
+        self.dir = dir;
+    }
+
+    fn advance(&mut self, length: f64) {
+        let held = self
+            .ctx
+            .spec
+            .detach_u
+            .map_or(length, |du| du.mul_add(self.ctx.spec.length_m, -self.along))
+            .min(length);
+        let mut walked = 0.0;
+        if held < LEAST_WALK * length {
+            self.foot = None;
+        } else if self.foot.is_some() {
+            walked = self.walk(held);
+            self.along += walked;
+        }
+        let rest = length - walked;
+        if rest > LEAST_WALK * length {
+            self.foot = None;
+            self.hang(rest);
+            self.along += rest;
+        }
+        if self.at.distance(self.left.0) > STUCK_M {
+            self.left = (self.at, self.along);
+        }
+        if self.along - self.left.1 > STUCK_LENGTHS * STUCK_M {
+            let beside = self
+                .detours
+                .iter()
+                .any(|detour| matches!(detour, Some(Detour::Beside(_))));
+            let next = if beside { Progress::OverAll } else { Progress::Stuck };
+            self.progress = if self.progress == Progress::Free {
+                next
+            } else {
+                Progress::Stuck
+            };
+            self.left.1 = self.along;
+        }
     }
 }
 
-fn trace_single_guide(ctx: &TraceContext<'_>, root_raw: [f64; 3]) -> (CurveChain, bool, f64, f64) {
-    let (hit, face_n) = ctx.signed_surface.projector().oriented(to_f32_3(root_raw));
-    let face = hit.anchor.face;
-    let bary = hit.anchor.barycentric.map(f64::from);
-    let surf_pt = Vec3::from(hit.point).as_dvec3();
-    let n0 = ctx.signed_surface.smooth_normal_at(&hit, face_n);
-    let p_root = surf_pt + n0 * sample_profile(ctx.lift_profile, 0.0);
-    let tri_field = ctx.corner_field[face as usize];
-    let init_dir = (tri_field[0] * bary[0] + tri_field[1] * bary[1] + tri_field[2] * bary[2])
-        .try_normalize()
-        .or(ctx.free_dir_unit)
-        .unwrap_or(DVec3::NEG_Y);
-
-    let mut cursor = GuideCursor {
-        face,
-        bary,
-        surf_pt,
-        dir: init_dir,
-        normal: n0,
-        on_surface: true,
-        hit_boundary: false,
-    };
-    let mut pts = Vec::with_capacity(ctx.n_steps + 1);
+/// The guide, and its tip for what the report says of it.
+fn trace_single_guide<'a>(ctx: &'a TraceContext<'a>, root: [f64; 3]) -> (CurveChain, GuideTip<'a>) {
+    let mut tip = GuideTip::new(ctx, root);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let walks = (ctx.ds / WALK_M).ceil() as usize;
+    #[allow(clippy::cast_precision_loss)]
+    let walk = ctx.ds / walks as f64;
+    let mut points = Vec::with_capacity(ctx.n_steps + 1);
     let mut normals = Vec::with_capacity(ctx.n_steps + 1);
-    pts.push(p_root);
-    normals.push(n0);
-
-    for step_idx in 0..ctx.n_steps {
-        if cursor.on_surface {
-            #[allow(clippy::cast_precision_loss)]
-            let along = step_idx as f64 * ctx.ds;
-            if let Some((pt, nrm)) = step_guide_on_surface(ctx, &mut cursor, along) {
-                pts.push(pt);
-                normals.push(nrm);
-                continue;
-            }
-            cursor.on_surface = false;
+    let mut put = |tip: &GuideTip<'_>| {
+        let upright = tip.normal.reject_from_normalized(tip.dir).try_normalize();
+        points.push(tip.at);
+        normals.push(upright.unwrap_or(tip.normal));
+    };
+    put(&tip);
+    for _ in 0..ctx.n_steps {
+        for _ in 0..walks {
+            tip.advance(walk);
         }
-        let halfway = turned_free(ctx, cursor.dir, 0.5 * ctx.ds);
-        let next_dir = turned_free(ctx, cursor.dir, ctx.ds);
-        let next_n = transport_normal(cursor.normal, cursor.dir, next_dir);
-        let prev_pt = *pts.last().expect("non-empty");
-        pts.push(prev_pt + halfway * ctx.ds);
-        normals.push(next_n);
-        cursor.dir = next_dir;
-        cursor.normal = next_n;
+        put(&tip);
     }
-
-    let max_push = apply_clearance_and_normals(ctx, &mut pts, &mut normals, p_root, n0);
-    let root_err = pts[0].distance(p_root);
-    let n_pts = pts.len();
+    let count = points.len();
     let chain = CurveChain {
-        points: pts,
-        widths: vec![to_f32(ctx.spec.width_m); n_pts],
-        thicknesses: vec![to_f32(ctx.spec.thickness_m); n_pts],
-        twists: vec![0.0_f32; n_pts],
+        points,
+        widths: vec![to_f32(ctx.spec.width_m); count],
+        thicknesses: vec![to_f32(ctx.spec.thickness_m); count],
+        twists: vec![0.0_f32; count],
         normals,
         ..CurveChain::default()
     };
-    (chain, cursor.hit_boundary, max_push, root_err)
+    (chain, tip)
 }
 
 fn resolve_trace_corner_field(surface: &Mesh, spec: &TraceGuidesSpec) -> Result<Vec<[DVec3; 3]>, String> {
@@ -1587,16 +1998,27 @@ pub fn trace_surface_guides(
         n_steps,
         ds,
     };
+    let nothing = ObstacleSet::new(&[])?;
+    let unhindered = TraceContext {
+        obstacle_set: &nothing,
+        ..ctx
+    };
 
     let mut chains = Vec::with_capacity(spec.roots.len());
     let mut hit_boundary_count = 0_usize;
     let mut max_clearance_push_m = 0.0_f64;
-    let mut max_root_error_m = 0.0_f64;
-    for &root_raw in &spec.roots {
-        let (chain, hit_bdy, push, root_err) = trace_single_guide(&ctx, root_raw);
-        hit_boundary_count += usize::from(hit_bdy);
-        max_clearance_push_m = max_clearance_push_m.max(push);
-        max_root_error_m = max_root_error_m.max(root_err);
+    let mut stuck = Vec::new();
+    let mut through = Vec::new();
+    for (guide, &root) in spec.roots.iter().enumerate() {
+        let (chain, tip) = trace_single_guide(&ctx, root);
+        hit_boundary_count += usize::from(tip.hit_boundary);
+        stuck.extend((tip.progress == Progress::Stuck).then_some(guide));
+        through.extend(tip.through.then_some(guide));
+        if !obstacle_set.is_empty() {
+            let (alone, _) = trace_single_guide(&unhindered, root);
+            let pushed = chain.points.iter().zip(&alone.points).map(|(a, b)| a.distance(*b));
+            max_clearance_push_m = pushed.fold(max_clearance_push_m, f64::max);
+        }
         chains.push(chain);
     }
 
@@ -1611,7 +2033,8 @@ pub fn trace_surface_guides(
             edges: total_edges,
             hit_boundary_count,
             max_clearance_push_m,
-            max_root_error_m,
+            stuck,
+            through,
         },
     ))
 }
@@ -2127,7 +2550,6 @@ mod tests {
         assert_eq!(report.curves, 1);
         assert_eq!(report.hit_boundary_count, 1);
         assert!(report.max_clearance_push_m > 0.001, "expected obstacle push");
-        assert!(report.max_root_error_m < 1e-6);
 
         // Verify root p_0 stays strictly on dome (lift(0) == 0).
         let p0 = Vec3::from(curves.positions[0]).as_dvec3();
@@ -2141,6 +2563,20 @@ mod tests {
             .sum();
         let rel_err = (arc_len - spec.length_m).abs() / spec.length_m;
         assert!(rel_err < 0.01, "arc length drift = {:.4}%", rel_err * 100.0);
+    }
+
+    #[test]
+    fn one_long_landing_is_many_short_ones() {
+        let radius = 0.0175;
+        for (gap, sink, length) in [(0.03, 1.0, 0.025), (0.01, 0.9, 0.01), (0.002, 0.2, 0.004)] {
+            let [left, steep] = landing(gap, sink, length, radius);
+            let short = (0..100).fold([gap, sink], |[gap, sink], _| landing(gap, sink, length / 100.0, radius));
+            assert!(
+                (left - short[0]).abs() < 1e-9 && (steep - short[1]).abs() < 1e-6,
+                "{left} {steep} {short:?}"
+            );
+        }
+        assert_eq!(landing(0.002, 0.2, 0.1, radius), [0.0; 2]);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -15,6 +15,7 @@ from kata.kernels import native
 from tests.algorithms.test_strips import fullness
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from numpy.typing import NDArray
@@ -212,7 +213,6 @@ def test_surface_trace_guides_lift_boundary_obstacle_clearance_and_arc_length() 
     assert report["curves"] == 1
     assert report["hit_boundary_count"] == 1
     assert report["max_clearance_push_m"] > 0.001
-    assert report["max_root_error_m"] < 1e-6
 
     pos = curves.point["position"].astype(np.float64)
     # Root point p_0 stays strictly pinned on dome (lift_profile[0] == 0.0).
@@ -233,7 +233,8 @@ def test_surface_trace_guides_lift_boundary_obstacle_clearance_and_arc_length() 
     assert float(post_ramp_dists.min()) >= 0.003 - 3e-4, f"clearance violated: min={post_ramp_dists.min()}"
     unit_segs = np.diff(pos, axis=0) / np.maximum(seg_lens[:, None], 1e-12)
     min_turn_cos = float(np.sum(unit_segs[:-1] * unit_segs[1:], axis=1).min())
-    assert min_turn_cos > 0.9, f"curve kinked after clearance: min_turn_cos={min_turn_cos}"
+    # The tightest bend is an arc of half the free turn, which is 35 mm.
+    assert min_turn_cos > math.cos(0.01 / (0.5 * 0.035)), f"curve kinked after clearance: min_turn_cos={min_turn_cos}"
 
     # Free-space descent after equator boundary exit drops below y = 0.
     assert float(pos[-1, 1]) < 0.0
@@ -259,12 +260,16 @@ def test_surface_trace_guides_lift_boundary_obstacle_clearance_and_arc_length() 
         )
 
 
-def _over_an_edge(step_m: float, **more: float | list[float]) -> NDArray[np.float64]:
-    """The points of a 24 cm guide that leaves a table 10 cm from its root and hangs down from the edge."""
+def _table() -> Geometry:
     points = [[x * 0.02, 0.4, y * 0.02] for y in range(21) for x in range(21)]
     faces = [[y * 21 + x, (y + 1) * 21 + x, (y + 1) * 21 + x + 1, y * 21 + x + 1] for y in range(20) for x in range(20)]
+    return Geometry.polygons(points, faces, 4)
+
+
+def _over_an_edge(step_m: float, **more: Any) -> NDArray[np.float64]:  # noqa: ANN401
+    """The points of a 24 cm guide that leaves a table 10 cm from its root and hangs down from the edge."""
     guide, _ = surface.surface_trace_guides(
-        Geometry.polygons(points, faces, 4),
+        _table(),
         roots=[[0.3, 0.4, 0.2]],
         field_constraints=[([0.2, 0.4, 0.2], [1, 0, 0])],
         length_m=0.24,
@@ -303,6 +308,222 @@ def test_free_turn_sets_how_wide_a_guide_arcs() -> None:
         _over_an_edge(0.01, free_turn_m=0.0)
 
 
+def _combed(step_m: float, **more: Any) -> NDArray[np.float64]:  # noqa: ANN401
+    """The points of guides from around the top of a dome, each combed straight down its side."""
+    around = np.linspace(0, 2 * np.pi, 7, endpoint=False)
+    out = np.stack([np.cos(around), np.zeros(7), np.sin(around)], axis=1)
+    guides, _ = surface.surface_trace_guides(
+        _dome_geometry(rings=20, sectors=48, radius=0.1),
+        roots=0.03 * out + [0, 0.0954, 0],
+        field_constraints=list(zip(0.05 * out + [0, 0.0866, 0], out - [0, 0.4, 0], strict=True)),
+        length_m=0.24,
+        step_m=step_m,
+        **more,
+    )
+    return np.asarray(guides.point["position"], np.float64).reshape(7, -1, 3)
+
+
+SHOULDER = (0.47, 0.27, 0.19)
+
+
+@pytest.mark.parametrize(
+    ("guides", "more"),
+    [
+        (_over_an_edge, {"obstacles": [_sphere_geometry(SHOULDER, 0.06, 32, 48)]}),
+        (_over_an_edge, {"obstacles": [_sphere_geometry(SHOULDER, 0.06, 32, 48)], "lift_profile": [0.0, 0.01]}),
+        (_over_an_edge, {"lift_profile": [0.0, 0.01, 0.02]}),
+        (_over_an_edge, {"detach_u": 0.1}),
+        (_over_an_edge, {"detach_u": 0.1, "free_dir": [0.2, -1.0, 0.4]}),
+        (_combed, {"lift_profile": [0.0, 0.01, 0.02]}),
+        (_combed, {"obstacles": [_sphere_geometry((0.11, -0.12, 0.0), 0.06, 32, 48)]}),
+        (_combed, {"obstacles": [_sphere_geometry((0.08, 0.07, 0.01), 0.03)]}),
+        (_combed, {"detach_u": 0.1}),
+        (_combed, {"detach_u": 0.3, "free_dir": [1.0, 0.3, 0.0]}),
+    ],
+    ids=[
+        "shoulder",
+        "shoulder, lifted",
+        "lifted",
+        "pressed to a table",
+        "pressed to a table aslant",
+        "lifted off a dome",
+        "over a shoulder",
+        "around an ear",
+        "pressed to a dome",
+        "combed back over a dome",
+    ],
+)
+def test_step_does_not_change_how_a_guide_goes_around_things(
+    guides: Callable[..., NDArray[np.float64]], more: dict[str, Any]
+) -> None:
+    fine = guides(0.00025, **more)
+    for step in (0.04, 0.02, 0.01, 0.005):
+        points = guides(step, **more)
+        assert np.linalg.norm(points - fine[..., :: round(step / 0.00025), :], axis=-1).max() < 0.002
+
+
+def test_a_guide_bends_around_an_obstacle_without_a_kink_and_keeps_clear_of_it() -> None:
+    step = 0.0025
+    points = _over_an_edge(step, obstacles=[_sphere_geometry(SHOULDER, 0.06, 64, 96)], clearance_m=0.004)
+    away = np.linalg.norm(points - SHOULDER, axis=1) - 0.06
+    assert 0.0035 < away.min() < 0.0045
+    along = np.diff(points, axis=0) / step
+    np.testing.assert_allclose(np.linalg.norm(along, axis=1), 1, atol=0.01)
+    # It lands in an arc of half its free turn.
+    assert np.linalg.norm(np.diff(along, axis=0), axis=1).max() < 1.3 * step / (0.5 * 0.035)
+
+
+def test_a_root_too_near_to_an_obstacle_leaves_it_behind_and_not_at_once() -> None:
+    cap = _sphere_geometry((0.0, 0.0, 0.0), 0.103, 64, 96)
+    away = np.linalg.norm(_combed(0.0025, obstacles=[cap], clearance_m=0.002), axis=2) - 0.103
+    assert away[:, 0].max() < -0.002
+    assert np.abs(np.diff(away[:, :15])).max() < 0.001
+    assert away[:, 15:].min() > 0.0015
+
+
+def _band(tube: float, off: float) -> Geometry:
+    """A hair band around the head of `_combed`, with its middle `off` above the skin."""
+    high = 0.05
+    out = np.array([math.sqrt(0.1**2 - high**2), high]) * (1 + off / 0.1)
+    turn, ring = (2 * np.pi * np.arange(n) / n for n in (96, 16))
+    reach = out[0] + tube * np.cos(ring)
+    points = np.stack(
+        [
+            np.outer(np.cos(turn), reach),
+            np.tile(out[1] + tube * np.sin(ring), (96, 1)),
+            np.outer(np.sin(turn), reach),
+        ],
+        axis=2,
+    )
+    faces = [
+        [16 * i + j, 16 * i + (j + 1) % 16, 16 * ((i + 1) % 96) + (j + 1) % 16, 16 * ((i + 1) % 96) + j]
+        for i in range(96)
+        for j in range(16)
+    ]
+    return Geometry.polygons(points.reshape(-1, 3), faces, 4)
+
+
+@pytest.mark.parametrize("tube", [0.002, 0.004, 0.008, 0.02])
+@pytest.mark.parametrize("share", [0.0, 0.4, 0.8, 1.0, 1.05])
+def test_guides_go_over_a_band_that_lies_on_the_head_or_just_above(tube: float, share: float) -> None:
+    band = _band(tube, share * tube)
+    fine = _combed(0.00025, obstacles=[band])
+    assert fine[:, -1, 1].max() < -0.03
+    middle = np.array([math.sqrt(0.1**2 - 0.05**2), 0.05]) * (1 + share * tube / 0.1)
+    flat = np.stack([np.hypot(fine[..., 0], fine[..., 2]), fine[..., 1]], axis=2)
+    past = fine[..., 1] < 0.05
+    outside = np.hypot(*(flat - middle).transpose(2, 0, 1))
+    # The ring of the tube has 16 sides, whose middles lie further in.
+    assert outside.min() > tube * math.cos(math.pi / 16) + 0.0015
+    # It passes on the outer side of the band.
+    crossing = flat[np.arange(7), past.argmax(axis=1), 0]
+    assert crossing.min() > middle[0]
+    for step in (0.04, 0.02, 0.01, 0.005):
+        near = _combed(step, obstacles=[band])
+        assert np.linalg.norm(near - fine[:, :: round(step / 0.00025)], axis=2).max() < 0.002
+
+
+def _slab(low: tuple[float, float, float], high: tuple[float, float, float]) -> Geometry:
+    points = [[(low, high)[i][0], (low, high)[j][1], (low, high)[k][2]] for i in (0, 1) for j in (0, 1) for k in (0, 1)]
+    faces = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]
+    return Geometry.polygons(points, faces, 4)
+
+
+def _egg(middle: tuple[float, float, float], reach: tuple[float, float, float], turn: float = 0.0) -> Geometry:
+    ball = _sphere_geometry((0.0, 0.0, 0.0), 1.0, 24, 48)
+    c, s = math.cos(turn), math.sin(turn)
+    points = ball.point["position"] * reach @ np.array([[c, 0, -s], [0, 1, 0], [s, 0, c]]) + middle
+    return ball.replace(point={"position": points})
+
+
+@pytest.mark.parametrize(
+    "obstacle",
+    [
+        _egg((0.1, 0.005, 0.002), (0.022, 0.03, 0.008), 0.4),
+        _egg((0.055, 0.085, 0.002), (0.018, 0.045, 0.008)),
+        _egg((0.112, 0.0, 0.004), (0.018, 0.035, 0.035)),
+    ],
+    ids=["ear", "cat ear", "headphone"],
+)
+def test_guides_go_around_what_is_high_or_narrow(obstacle: Geometry) -> None:
+    fine = _combed(0.00025, obstacles=[obstacle])
+    # The first guide heads for it. It stays on the head, or hangs from there, and turns aside.
+    on_head = fine[0, :400]
+    assert np.linalg.norm(on_head, axis=1).max() < 0.101
+    assert np.abs(fine[0, :, 2]).max() > 0.007
+    np.testing.assert_allclose(fine[3], _combed(0.00025)[3], atol=1e-6)
+    for step in (0.04, 0.02, 0.01, 0.005):
+        near = _combed(step, obstacles=[obstacle])
+        assert np.linalg.norm(near - fine[:, :: round(step / 0.00025)], axis=2).max() < 0.003
+
+
+def test_guides_go_around_an_ear_of_a_head_that_is_an_obstacle_itself() -> None:
+    ear = _egg((0.1, 0.005, 0.002), (0.022, 0.03, 0.008), 0.4)
+    head, _ = mesh.combine(head=_sphere_geometry((0.0, 0.0, 0.0), 0.1, 64, 96), ear=ear)
+    points = _combed(0.01, obstacles=[head])[0]
+    assert np.linalg.norm(points[:15], axis=1).max() < 0.103
+    assert np.abs(points[:, 2]).max() > 0.007
+
+
+@pytest.mark.parametrize("lean", [-20, 0, 2, 10, 35])
+def test_guides_go_around_a_post_whichever_way_it_leans(lean: float) -> None:
+    slab = _slab((-0.006, -0.004, -0.008), (0.006, 0.045, 0.008))
+    c, s = math.cos(math.radians(lean)), math.sin(math.radians(lean))
+    post = slab.point["position"] @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]]) + [0.36, 0.4, 0.203]
+    points = _over_an_edge(0.0025, obstacles=[slab.replace(point={"position": post})])
+    assert points[:, 1].max() < 0.402
+    assert 0.005 < np.abs(points[:, 2] - 0.2).max() < 0.012
+
+
+def test_guides_go_under_what_leaves_them_room() -> None:
+    alone = _combed(0.01)
+    np.testing.assert_allclose(_combed(0.01, obstacles=[_band(0.004, 0.0065)]), alone, atol=1e-6)
+
+
+def test_the_report_tells_of_guides_that_do_not_get_past_an_obstacle() -> None:
+    table = Geometry.polygons([[0, 0, 0], [0, 0, 1], [1, 0, 1], [1, 0, 0]], [[0, 1, 2, 3]], 4)
+
+    def report(*obstacles: Geometry) -> dict[str, Any]:
+        told: dict[str, Any]
+        _, told = surface.surface_trace_guides(
+            table,
+            roots=[[0.4, 0, 0.5]],
+            field_constraints=[([0.5, 0, 0.5], [1, 0, 0])],
+            length_m=0.3,
+            step_m=0.01,
+            obstacles=obstacles,
+        )
+        return told
+
+    assert report() == report() | {"stuck": [], "through": [], "warnings": []}
+    # A cloth across the way holds a guide on its outside, and lets it through from behind.
+    cloth = [[0.5, -1, 0], [0.5, 1, 0], [0.5, 1, 1], [0.5, -1, 1]]
+    behind = report(Geometry.polygons(cloth, [[0, 1, 2, 3]], 4))
+    assert behind["through"] == [0]
+    assert "go through an obstacle" in behind["warnings"][0]
+    assert report(Geometry.polygons(cloth, [[3, 2, 1, 0]], 4))["warnings"] == []
+    # A passage that ends at a wall, with a roof on it.
+    sides = [_slab((0.3, -0.1, z), (0.6, 0.02, z + 0.1)) for z in (0.39, 0.51)]
+    ends = [_slab((0.5, -0.1, 0.4), (0.6, 0.02, 0.6)), _slab((0.3, 0.015, 0.4), (0.6, 0.4, 0.6))]
+    trapped = report(*sides, *ends)
+    assert trapped["stuck"] == [0]
+    assert "run on the spot" in trapped["warnings"][0]
+
+
+def test_a_guide_that_slides_along_an_obstacle_does_not_go_through_it() -> None:
+    for obstacle in (_sphere_geometry(SHOULDER, 0.06, 32, 48), _slab((0.33, 0.3995, 0.1), (0.37, 0.403, 0.3))):
+        _, report = surface.surface_trace_guides(
+            _table(),
+            roots=[[0.3, 0.4, 0.2]],
+            field_constraints=[([0.2, 0.4, 0.2], [1, 0, 0])],
+            length_m=0.24,
+            step_m=0.01,
+            obstacles=[obstacle],
+            clearance_m=0.0,
+        )
+        assert report["warnings"] == []
+
+
 def test_surface_trace_guides_pole_and_part_line_flush_tangent_launch() -> None:
     radius = 0.12
     dome = _dome_geometry(rings=14, sectors=24, radius=radius)
@@ -321,7 +542,7 @@ def test_surface_trace_guides_pole_and_part_line_flush_tangent_launch() -> None:
             t_len = float(np.linalg.norm(t))
             field[i] = t / t_len if t_len > 1e-6 else np.array([0.0, -1.0, 0.0])
 
-        curves, report = surface.surface_trace_guides(
+        curves, _ = surface.surface_trace_guides(
             dome,
             roots=[[0.0, radius, 0.0]],
             field=field,
@@ -330,9 +551,9 @@ def test_surface_trace_guides_pole_and_part_line_flush_tangent_launch() -> None:
             lift_profile=flush_profile,
         )
         _assert_standard_curve_ir(curves)
-        assert report["max_root_error_m"] < 1e-6
 
         pts = curves.point["position"].astype(np.float64)
+        np.testing.assert_allclose(pts[0], [0.0, radius, 0.0], atol=1e-6)
         radii = np.linalg.norm(pts, axis=1)
         # First 40% of arc stays strictly flush on the dome with zero sudden radial step-out.
         flush_end = int(0.4 * len(pts))
