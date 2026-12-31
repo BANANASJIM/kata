@@ -73,9 +73,7 @@ kata.note("finished", done=True)
     assert list(tmp_path.glob(f"record/v1/*/images/{ask['images'][0]}"))
 
 
-def test_recording_runs_no_step_for_values_nobody_read(tmp_path: Path) -> None:
-    (tmp_path / "shifts.py").write_text(
-        """
+SHIFT = """
 import kata
 
 CALLS = []
@@ -85,7 +83,15 @@ def shift(geometry: kata.Geometry, *, delta: float) -> kata.Geometry:
     CALLS.append(delta)
     return geometry.replace(point={"position": geometry.point["position"] + delta})
 """
-    )
+
+
+def parts(folder: Path, version: str) -> list[str]:
+    (file,) = folder.glob(f"record/v1/*/models/{version}.gltf")
+    return [node["extras"]["kata"]["path"] for node in json.loads(file.read_text()).get("nodes", []) if "mesh" in node]
+
+
+def test_recording_runs_no_step_for_values_nobody_read(tmp_path: Path) -> None:
+    (tmp_path / "shifts.py").write_text(SHIFT)
     events = session(
         tmp_path,
         """
@@ -94,6 +100,7 @@ c = c.apply(shift, "body/mesh", id="draw", delta=1).apply(shift, "fit", id="fit"
 kata.save(c, "model", cache="none")
 CALLS.clear()
 old = kata.open("model", lib, cache=False)
+kata.note("opened")
 kata.save(old, "copy")
 assert CALLS == []
 new = old.revise("draw", delta=3)
@@ -106,12 +113,36 @@ assert CALLS == [3, 2, 4]
     assert ops == ["apply", "apply", "apply", "save", "open", "save", "revise", "revise"]
     slots = ["body/mesh", "fit"]
     assert [item["args"].get("uncomputed") for item in events["op.started"]] == [None] * 4 + [slots] * 3 + [None]
-    opened, saved, first, second = events["op.ended"][-4:]
-    assert "output" not in opened
-    assert "model" not in saved
     assert "inputs" not in events["op.started"][-2]
-    assert first["changed"] == slots
-    assert second["changed"] == ["fit"]
+    assert [item.get("changed") for item in events["op.ended"][-2:]] == [slots, ["fit"]]
+
+
+def test_a_note_never_shows_the_model_opened_before_the_newest(tmp_path: Path) -> None:
+    (tmp_path / "shifts.py").write_text(SHIFT)
+    events = session(
+        tmp_path,
+        """
+from shifts import CALLS, shift
+kata.save(c, "first")
+kata.save(c.apply(shift, "fit", id="fit", geometry="body/mesh", delta=2), "second", cache="none")
+kata.open("first", lib)
+kata.note("first")
+second = kata.open("second", lib, cache=False)
+kata.note("second, not computed")
+CALLS.clear()
+second.values
+assert CALLS == [2]
+kata.note("second", ask=True)
+second = kata.open("second", lib, cache=False)
+newer = second.revise("fit", delta=3)
+second.values
+kata.note("newer")
+""",
+    )
+    shown = [note["model"] for note in events["note"]]
+    assert [parts(tmp_path, version) for version in shown] == [["body.mesh"], [], *[["body.mesh", "fit"]] * 2]
+    assert shown[3] == events["op.ended"][-1]["output"] != shown[2]
+    assert [item["op"] for item in events["op.started"]][-4:] == ["open", "evaluate", "open", "revise"]
 
 
 @pytest.mark.gpu

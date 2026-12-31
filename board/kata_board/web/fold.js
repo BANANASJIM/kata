@@ -24,8 +24,7 @@ function ordered(writers) {
 
 const made = (call) => Boolean(call.output || call.unseen) && !call.dry && call.op !== "load";
 // Reading a model is not a step in making it. A call still running is shown, whatever it turns out to be.
-const matters = (call) =>
-  call.ended === null || Boolean(call.output || call.unseen || call.image || call.error || call.args.uncomputed);
+const matters = (call) => call.ended === null || Boolean(call.output || call.unseen || call.image || call.error);
 
 export function derive(id, writers) {
   const task = {

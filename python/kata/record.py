@@ -19,6 +19,8 @@ _parts: WeakKeyDictionary[Geometry, native.Part] = WeakKeyDictionary()
 _calls: dict[object, int] = {}
 _lock = Lock()
 _installed = False
+# The newest model on record, while it is empty because nothing had computed the values of this character.
+_awaited: Any = None
 
 
 def _part(geometry: Geometry) -> native.Part:
@@ -50,7 +52,19 @@ def _known(character: Any) -> tuple[dict[str, native.Part] | None, dict[str, lis
     return _model(values), {}
 
 
+def _show(kind: str, payload: Mapping[str, Any]) -> tuple[dict[str, native.Part], int | None]:
+    """The model of a character opened, saved or now computed, and the handle of its call."""
+    global _awaited  # noqa: PLW0603
+    op = {"native.saved": "save", "native.opened": "open", "values.computed": "evaluate"}[kind]
+    model, uncomputed = _known(payload["character"])
+    _awaited = payload["character"] if uncomputed else None
+    args = {"folder": payload["folder"]} if "folder" in payload else {}
+    # An empty model takes the screen, so that no note is given the one before it.
+    return model or {}, native.record_began(op, [], {**args, **uncomputed})
+
+
 def _finish(handle: int, kind: str, payload: Mapping[str, Any], output: dict[str, native.Part] | None = None) -> None:
+    global _awaited  # noqa: PLW0603
     changed: list[str] = []
     warnings: list[str] = []
     error = None
@@ -61,6 +75,7 @@ def _finish(handle: int, kind: str, payload: Mapping[str, Any], output: dict[str
         elif "error" in payload:
             error = str(payload["error"])
         elif kind == "change.ended":
+            _awaited = None
             after = payload["after"]
             changed = list(after.receipt.touched)
             warnings = list(after.receipt.warnings)
@@ -98,10 +113,8 @@ def _listen(kind: str, payload: Mapping[str, Any]) -> None:
         handle = native.record_began("render", [_model(payload["values"])], args)
     elif kind == "view.sheet":
         handle = native.record_began("sheet", [_model(values) for values in payload["models"]], payload["args"])
-    elif kind in ("native.saved", "native.opened"):
-        op = "save" if kind == "native.saved" else "open"
-        output, uncomputed = _known(payload["character"])
-        handle = native.record_began(op, [], {"folder": payload["folder"], **uncomputed})
+    elif kind in ("native.saved", "native.opened") or (kind == "values.computed" and payload["character"] is _awaited):
+        output, handle = _show(kind, payload)
     else:
         return
     if handle is not None:

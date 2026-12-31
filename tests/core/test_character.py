@@ -297,7 +297,7 @@ def test_recipe_extend_and_character_apply_steps(tmp_path: Path) -> None:
     assert batched.steps[3].previous == {"geometry": "M"}
     assert toy.xs(batched["M"]) == [8.0, 28.0]
     assert batched.receipt.recomputed == ("load", "toy.shift", "toy.shift.2", "double")
-    assert seen_events == ["change.started", "change.ended"]
+    assert seen_events == ["change.started", "values.computed", "change.ended"]
 
     # Batched upstream edits trigger a downstream live follower only once.
     bm = toy.bone_and_muscle(tmp_path)

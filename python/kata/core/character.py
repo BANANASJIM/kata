@@ -455,7 +455,9 @@ class Character:
     @cached_property
     def values(self) -> Mapping[str, value.Value]:
         """Every slot and its value."""
-        return MappingProxyType(self._evaluation.values())
+        computed = MappingProxyType(self._evaluation.values())
+        events.emit("values.computed", {"character": self})
+        return computed
 
     def __getitem__(self, slot: str) -> value.Value:
         return self.values[slot]
