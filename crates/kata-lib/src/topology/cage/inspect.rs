@@ -5,11 +5,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::plan::{Key, Plan, sides};
 
-fn quad_quality(positions: &[[f32; 3]], corners: &[u32]) -> (f64, f64) {
-    let pts: [DVec3; 4] = [0, 1, 2, 3].map(|k| DVec3::from(positions[corners[k] as usize].map(f64::from)));
-    crate::topology::quad_quality(pts)
-}
-
 #[allow(clippy::cast_sign_loss)]
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     let last = sorted.len() - 1;
@@ -215,28 +210,51 @@ fn collect_loops(adj: &BTreeMap<u64, BTreeSet<u64>>, mut boundary_out: BTreeMap<
     loops
 }
 
+#[derive(Default)]
 struct FaceStats {
     tri_count: usize,
     quad_count: usize,
     ngon_count: usize,
     non_quad_face_ids: Vec<u64>,
+    nonconvex_face_ids: Vec<u64>,
+    nonconvex_sites: Vec<Value>,
     quad_aspects: Vec<f64>,
     quad_skew_max: f64,
     quad_area: f32,
     total_area: f32,
 }
 
+impl FaceStats {
+    fn add_quad(&mut self, plan: &Plan<'_>, face: usize) {
+        let corners = &plan.faces[face].corners;
+        let p = [0, 1, 2, 3].map(|k| Vec3::from(plan.positions[corners[k] as usize]).as_dvec3());
+        let (aspect, skew) = crate::topology::quad_quality(p);
+        self.quad_count += 1;
+        self.quad_aspects.push(aspect);
+        self.quad_skew_max = self.quad_skew_max.max(skew);
+
+        // The cross of the diagonals is half the sum of the four corner normals.
+        let normal = (p[2] - p[0]).cross(p[3] - p[1]);
+        let mut point_ids = Vec::new();
+        for i in 0..4 {
+            let next = p[(i + 1) % 4] - p[i];
+            let prev = p[(i + 3) % 4] - p[i];
+            if next.cross(prev).dot(normal) <= 0.0 {
+                point_ids.push(plan.ids[corners[i] as usize]);
+            }
+        }
+        if !point_ids.is_empty() {
+            let face_id = plan.old.face_ids[face];
+            let center = p.into_iter().sum::<DVec3>() * 0.25;
+            self.nonconvex_face_ids.push(face_id);
+            self.nonconvex_sites
+                .push(json!({"face_id": face_id, "at_m": center.to_array(), "point_ids": point_ids}));
+        }
+    }
+}
+
 fn collect_face_stats(plan: &Plan<'_>) -> FaceStats {
-    let mut stats = FaceStats {
-        tri_count: 0,
-        quad_count: 0,
-        ngon_count: 0,
-        non_quad_face_ids: Vec::new(),
-        quad_aspects: Vec::new(),
-        quad_skew_max: 0.0,
-        quad_area: 0.0,
-        total_area: 0.0,
-    };
+    let mut stats = FaceStats::default();
     for (f_idx, poly) in plan.faces.iter().enumerate() {
         let size = poly.corners.len();
         match size {
@@ -244,12 +262,7 @@ fn collect_face_stats(plan: &Plan<'_>) -> FaceStats {
                 stats.tri_count += 1;
                 stats.non_quad_face_ids.push(plan.old.face_ids[f_idx]);
             }
-            4 => {
-                stats.quad_count += 1;
-                let (aspect, skew) = quad_quality(&plan.positions, &poly.corners);
-                stats.quad_aspects.push(aspect);
-                stats.quad_skew_max = stats.quad_skew_max.max(skew);
-            }
+            4 => stats.add_quad(plan, f_idx),
             _ => {
                 stats.ngon_count += 1;
                 stats.non_quad_face_ids.push(plan.old.face_ids[f_idx]);
@@ -346,6 +359,8 @@ pub fn metrics(plan: &Plan<'_>) -> Value {
         "quad_count": stats.quad_count,
         "ngon_count": stats.ngon_count,
         "non_quad_face_ids": stats.non_quad_face_ids,
+        "nonconvex_face_ids": stats.nonconvex_face_ids,
+        "nonconvex_sites": stats.nonconvex_sites,
         "max_valence": max_valence,
         "quad_aspect_p95": quad_aspect_p95,
         "quad_aspect_max": quad_aspect_max,
