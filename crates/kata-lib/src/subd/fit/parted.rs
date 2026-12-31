@@ -82,11 +82,12 @@ impl Goal<'_> {
             .collect();
         let drawn: BTreeSet<_> = sites.iter().flat_map(|site| &site.faces).collect();
         let surface = self.cage.surface(level + 1, Vec::new(), false)?;
-        let passing = |x| crossings::passing(&surface, &surface.positions(x), &laid);
-        let mut now = passing(x)?;
+        let triangles = crossings::Triangles::new(&surface.faces, |f| surface.parents[f], |_, owner| laid[owner])?;
+        let passing = |x| triangles.pairs(&surface.positions(x));
+        let mut now = passing(x);
         now.retain(|pair, _| !pair.iter().all(|f| drawn.contains(f)));
         if !now.is_empty() {
-            let start = passing(&self.cage.positions)?;
+            let start = passing(&self.cage.positions);
             now.retain(|pair, _| !start.contains_key(pair));
         }
         Ok(now)

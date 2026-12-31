@@ -2,6 +2,7 @@
 use super::{Cage, Edge, Goal, Grid, Site, Surface, apply, double, float, held::Tight, meets::Meet, report};
 use glam::DVec3;
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 /// Edges of the cage around a place that would turn over within which the others slow down for it, and how often a step
 /// is halved there before the place stops.
@@ -148,12 +149,13 @@ impl Goal<'_> {
     }
 
     /// Keep the slowdown around a new crossing out of the rows that have to reach a guide.
-    pub(super) fn free_walls(&self, sites: &[Site]) -> Vec<bool> {
-        self.beside_constraints(sites, SLOWER)
-            .into_iter()
-            .zip(&self.owner)
-            .map(|(near, &patch)| !near && self.patches[patch].weight > 0.)
-            .collect()
+    pub(super) fn free_walls(&self, sites: &[Site]) -> Result<super::crossings::Triangles, String> {
+        let near = self.beside_constraints(sites, SLOWER);
+        super::crossings::Triangles::new(
+            &self.cage.faces,
+            |f| f,
+            |_, f| !near[f] && self.patches[self.owner[f]].weight > 0.,
+        )
     }
 
     fn orientation(&self, face: usize) -> Orientation {
@@ -208,6 +210,7 @@ pub(super) struct Guard<'a, 'c> {
     output: &'a Surface,
     start: Saved,
     meets: Vec<Meet>,
+    edges: OnceLock<BTreeSet<Edge>>,
 }
 
 fn contributors(surface: &Surface, face: &[usize]) -> impl Iterator<Item = usize> {
@@ -237,6 +240,7 @@ impl<'a, 'c> Guard<'a, 'c> {
             output,
             start: Saved::new(output, goal.rest.clone()),
             meets,
+            edges: OnceLock::new(),
         }
     }
 
@@ -331,13 +335,12 @@ impl<'a, 'c> Guard<'a, 'c> {
             StepLimit::Guides | StepLimit::Settle(_) => vec![1.; x.len()],
         };
         let cage = self.goal.cage;
-        let edges = std::cell::LazyCell::new(|| cage.edges());
-        let crossings = |controls: &[DVec3]| super::crossings::pairs(cage, controls, &self.goal.free_faces);
-        let prior = std::cell::LazyCell::new(|| crossings(x));
+        let walls = &self.goal.free_faces;
+        let prior = std::cell::LazyCell::new(|| walls.pairs(x));
         let mut because = Tight::new();
         for round in 0.. {
             if round > 0 || matches!(limit, StepLimit::Distance(_)) {
-                slow_neighbors(&edges, &mut part);
+                slow_neighbors(self.edges.get_or_init(|| cage.edges()), &mut part);
                 if let Some(twins) = &self.goal.twins {
                     twins.limit(&mut part);
                 }
@@ -351,7 +354,7 @@ impl<'a, 'c> Guard<'a, 'c> {
             // Opposing faces can pass through each other without either turning over. Where separate target
             // pieces intersect, let the pull finish so it can release the affected patch as a whole.
             if tight.is_empty() && matches!(limit, StepLimit::Distance(_)) {
-                for (pair, point) in crossings(&next) {
+                for (pair, point) in walls.pairs(&next) {
                     if self.goal.beside_seam(point) || prior.contains_key(&pair) {
                         continue;
                     }

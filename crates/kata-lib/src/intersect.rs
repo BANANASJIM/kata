@@ -38,30 +38,22 @@ pub(crate) fn triangles(positions: &[[f32; 3]], faces: Vec<[u32; 3]>) -> Result<
 
 #[must_use]
 pub fn intersecting_faces(a: &Surface, b: &Surface, touch: f32) -> Hits {
-    classify(a, b, a.0.bvh().leaf_pairs(b.0.bvh(), BvhNode::intersects), touch)
+    classify(a.penetrations(Some(b)), touch)
 }
 
 #[must_use]
 pub fn self_intersecting_faces(a: &Surface, touch: f32) -> Hits {
-    let pairs =
-        a.0.bvh()
-            .leaf_pairs(a.0.bvh(), BvhNode::intersects)
-            .filter(|&(i, j)| i < j);
-    classify(a, a, pairs, touch)
+    classify(a.penetrations(None), touch)
 }
 
 #[must_use]
 pub fn intersecting_faces_detailed(a: &Surface, b: &Surface, touch: f32) -> DetailedHits {
-    classify_detailed(a, b, a.0.bvh().leaf_pairs(b.0.bvh(), BvhNode::intersects), touch)
+    classify_detailed(a.penetrations(Some(b)), touch)
 }
 
 #[must_use]
 pub fn self_intersecting_faces_detailed(a: &Surface, touch: f32) -> DetailedHits {
-    let pairs =
-        a.0.bvh()
-            .leaf_pairs(a.0.bvh(), BvhNode::intersects)
-            .filter(|&(i, j)| i < j);
-    classify_detailed(a, a, pairs, touch)
+    classify_detailed(a.penetrations(None), touch)
 }
 
 pub type MeshSlices<'a> = (&'a [[f32; 3]], &'a [[u32; 3]]);
@@ -291,7 +283,13 @@ fn dominant_axis(v: DVec3) -> usize {
 }
 
 fn plane_sides(points: [Point; 3], [a, b, c]: [Point; 3]) -> [f64; 3] {
-    points.map(|p| orient3d(a, b, c, p))
+    points.map(|p| {
+        if [a, b, c].contains(&p) {
+            0.0
+        } else {
+            orient3d(a, b, c, p)
+        }
+    })
 }
 
 fn fan_interior(surface: &Surface, fan: [Option<u32>; 3], sides: [f64; 3], other: [Point; 3]) -> bool {
@@ -364,7 +362,7 @@ fn interval_ends(triangle: [Point; 3], heights: [f64; 3], other: [Point; 3], axi
     let crossings = (0..3).filter_map(|i| {
         let j = (i + 1) % 3;
         let (a, b, ha, hb) = (triangle[i], triangle[j], heights[i], heights[j]);
-        (ha * hb < 0.0 && same_side(sides(a, b, other).edges)).then_some(IntervalEnd::Edge([a, b], [ha, hb]))
+        (ha * hb < 0.0 && same_side(edge_sides(a, b, other))).then_some(IntervalEnd::Edge([a, b], [ha, hb]))
     });
     let mut ends = vertices.chain(crossings);
     [ends.next(), ends.next()]
@@ -516,47 +514,35 @@ fn join_collinear(mut one: [DVec3; 2], mut other: [DVec3; 2]) -> Option<[DVec3; 
     Some([lo, hi])
 }
 
-fn classify(a: &Surface, b: &Surface, pairs: impl Iterator<Item = (u32, u32)>, touch: f32) -> Hits {
+fn classify(pairs: impl Iterator<Item = ([u32; 2], f64)>, touch: f32) -> Hits {
     let mut hits = Hits::default();
-    for (i, j) in pairs {
-        let (s, t) = (corners(&a.0, i), corners(&b.0, j));
-        if !(edges(s).any(|edge| crosses(edge, t)) || edges(t).any(|edge| crosses(edge, s))) {
-            continue;
-        }
-        let shallow = depth(s, t).min(depth(t, s)) <= f64::from(touch);
-        if shallow {
-            &mut hits.touching
+    for (pair, penetration) in pairs {
+        if penetration <= f64::from(touch) {
+            hits.touching.push(pair);
         } else {
-            &mut hits.crossing
+            hits.crossing.push(pair);
         }
-        .push([i, j]);
     }
     hits
 }
 
-fn classify_detailed(a: &Surface, b: &Surface, pairs: impl Iterator<Item = (u32, u32)>, touch: f32) -> DetailedHits {
+fn classify_detailed(pairs: impl Iterator<Item = ([u32; 2], f64)>, touch: f32) -> DetailedHits {
     let mut hits = DetailedHits::default();
-    let touch_f64 = f64::from(touch);
-    for (i, j) in pairs {
-        let (s, t) = (corners(&a.0, i), corners(&b.0, j));
-        if !(edges(s).any(|edge| crosses(edge, t)) || edges(t).any(|edge| crosses(edge, s))) {
-            continue;
-        }
-        let penetration = depth(s, t).min(depth(t, s));
+    for (pair, penetration) in pairs {
         let finite_depth = if penetration.is_finite() { penetration } else { 0.0 };
         hits.max_penetration_m = hits.max_penetration_m.max(finite_depth);
-        if penetration <= touch_f64 {
-            hits.touching.push([i, j]);
+        if penetration <= f64::from(touch) {
+            hits.touching.push(pair);
             hits.touching_depths_m.push(finite_depth);
         } else {
-            hits.crossing.push([i, j]);
+            hits.crossing.push(pair);
             hits.crossing_depths_m.push(finite_depth);
         }
     }
     hits
 }
 
-fn depth(probe: [Point; 3], [a, b, c]: [Point; 3]) -> f64 {
+fn depth(signed: [f64; 3], [a, b, c]: [Point; 3]) -> f64 {
     let along = |from: Point, to: Point| [to.x - from.x, to.y - from.y, to.z - from.z].map(f64::from);
     let (side, other) = (along(a, b), along(a, c));
     let area = [
@@ -571,7 +557,7 @@ fn depth(probe: [Point; 3], [a, b, c]: [Point; 3]) -> f64 {
     if area <= f64::MIN_POSITIVE {
         return f64::INFINITY;
     }
-    let heights = probe.map(|point| orient3d(a, b, c, point) / area);
+    let heights = signed.map(|h| h / area);
     let above = heights.iter().copied().fold(0.0, f64::max);
     let below = heights.iter().copied().fold(0.0, f64::min);
     above.min(-below)
@@ -582,13 +568,16 @@ fn corners(mesh: &TriMesh, face: u32) -> [Point; 3] {
     [triangle.a, triangle.b, triangle.c].map(|p| Coord3D { x: p.x, y: p.y, z: p.z })
 }
 
-fn edges([a, b, c]: [Point; 3]) -> impl Iterator<Item = [Point; 2]> {
-    [[a, b], [b, c], [c, a]].into_iter()
-}
-
-fn crosses([from, to]: [Point; 2], triangle: [Point; 3]) -> bool {
-    let Sides { edges, ends } = sides(from, to, triangle);
-    ends[0] * ends[1] < 0.0 && (edges.iter().all(|&side| side > 0.0) || edges.iter().all(|&side| side < 0.0))
+// Only an edge strictly straddling the plane can pierce it. Test each vertex once, including
+// on coplanar patches where all three exact signs are zero.
+fn pierces(points: [Point; 3], h: [f64; 3], triangle: [Point; 3]) -> bool {
+    (0..3).any(|i| {
+        let j = (i + 1) % 3;
+        h[i] * h[j] < 0.0 && {
+            let edges = edge_sides(points[i], points[j], triangle);
+            edges.iter().all(|&s| s > 0.0) || edges.iter().all(|&s| s < 0.0)
+        }
+    })
 }
 
 /// Exact orientations of the line through `from` and `to` against a triangle.
@@ -602,16 +591,37 @@ pub(crate) struct Sides {
 
 pub(crate) fn sides<T: Into<f64> + Copy>(from: Coord3D<T>, to: Coord3D<T>, [a, b, c]: [Coord3D<T>; 3]) -> Sides {
     Sides {
-        edges: [
-            orient3d(from, to, b, c),
-            orient3d(from, to, c, a),
-            orient3d(from, to, a, b),
-        ],
+        edges: edge_sides(from, to, [a, b, c]),
         ends: [orient3d(a, b, c, from), orient3d(a, b, c, to)],
     }
 }
 
+fn edge_sides<T: Into<f64> + Copy>(from: Coord3D<T>, to: Coord3D<T>, [a, b, c]: [Coord3D<T>; 3]) -> [f64; 3] {
+    [
+        orient3d(from, to, b, c),
+        orient3d(from, to, c, a),
+        orient3d(from, to, a, b),
+    ]
+}
+
 impl Surface {
+    fn penetrations<'a>(&'a self, other: Option<&'a Self>) -> impl Iterator<Item = ([u32; 2], f64)> + 'a {
+        let (a, b) = (&self.0, &other.unwrap_or(self).0);
+        // A strict piercing needs overlap along every axis. Boxes that only meet at a boundary
+        // still matter for contact segments, which use the inclusive traversal.
+        a.bvh()
+            .leaf_pairs(b.bvh(), |a, b| {
+                let (a, b) = (a.aabb(), b.aabb());
+                (a.mins.cmplt(b.maxs) & b.mins.cmplt(a.maxs)).all()
+            })
+            .filter(move |&(i, j)| other.is_some() || i < j)
+            .filter_map(move |(i, j)| {
+                let (s, t) = (corners(a, i), corners(b, j));
+                let (hs, ht) = (plane_sides(s, t), plane_sides(t, s));
+                (pierces(s, hs, t) || pierces(t, ht, s)).then(|| ([i, j], depth(hs, t).min(depth(ht, s))))
+            })
+    }
+
     /// Candidate face pairs within a common motion envelope. Omit the other
     /// surface for self-contact (return each unordered pair just once).
     pub fn nearby<'a>(&'a self, other: Option<&'a Self>, radius: f32) -> impl Iterator<Item = (u32, u32)> + 'a {
@@ -627,6 +637,31 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_corner_can_still_leave_an_edge_piercing_a_flat_triangle() {
+        let z = 1_f32;
+        let check = |bottom, touch| {
+            let points = [
+                [0., 0., z],
+                [1., 0., z],
+                [0., 1., z],
+                [0.25, 0.25, bottom],
+                [0.25, 0.25, z.next_up()],
+            ];
+            let mesh = surface(&points, &[[0, 1, 2], [0, 3, 4]]).expect("two triangles");
+            self_intersecting_faces_detailed(&mesh, touch)
+        };
+        assert_eq!(check(z, 0.), DetailedHits::default());
+        let depth = z - z.next_down();
+        let cut = check(z.next_down(), 0.);
+        assert_eq!(cut.crossing, [[0, 1]]);
+        assert_eq!(cut.crossing_depths_m, [f64::from(depth)]);
+        let shallow = check(z.next_down(), depth);
+        assert_eq!(shallow.touching, cut.crossing);
+        assert_eq!(shallow.touching_depths_m, cut.crossing_depths_m);
+        assert_eq!(shallow.max_penetration_m.to_bits(), f64::from(depth).to_bits());
+    }
 
     #[test]
     fn intersecting_pairs_matches_single_pair_queries() {

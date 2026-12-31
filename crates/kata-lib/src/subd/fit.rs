@@ -389,7 +389,7 @@ struct Goal<'a> {
     /// Where separate pieces of a target run through one another.
     seams: Vec<[DVec3; 2]>,
     /// Faces pulled by a target out of reach of hard constraints.
-    free_faces: Vec<bool>,
+    free_faces: crossings::Triangles,
     /// Faces that the target lets go of.
     parted: BTreeSet<usize>,
     /// Whether on some face at least half of the probes with a place on the target were torn.
@@ -521,7 +521,7 @@ impl<'a> Goal<'a> {
             slipped: Vec::new(),
             behind: Vec::new(),
             seams: Vec::new(),
-            free_faces: Vec::new(),
+            free_faces: crossings::Triangles::default(),
             parted: BTreeSet::new(),
             adrift: false,
             constrained: Vec::new(),
@@ -1967,7 +1967,7 @@ impl Goal<'_> {
         }
         if let Some(target) = target {
             self.facing(&grid, &x)?;
-            self.free_faces = self.free_walls(&sites);
+            self.free_faces = self.free_walls(&sites)?;
             self.seams = parted::seams(target);
         }
         let (before, count) = (x.clone(), course.history.len());
