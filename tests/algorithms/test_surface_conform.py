@@ -307,7 +307,7 @@ def test_surface_conform_validation_errors() -> None:
         deform.surface_conform(dome, support, points=[])
     with pytest.raises(ValueError, match="offset_m must be finite"):
         deform.surface_conform(dome, support, offset_m=float("nan"))
-    with pytest.raises(ValueError, match="unknown falloff"):
+    with pytest.raises(ValueError, match=r"'falloff'.*one of .*got 'biharmonic'"):
         deform.surface_conform(dome, support, falloff="biharmonic")
     with pytest.raises(ValueError, match="falloff_m must be finite and positive"):
         deform.surface_conform(dome, support, falloff_m=0.0)

@@ -776,7 +776,7 @@ def test_cage_bind_and_deform_validation_and_edge_cases() -> None:
     cage, vol = _cube_cage()
     patch = _quad_patch_inside_cube()
 
-    with pytest.raises(ValueError, match="unknown cage method"):
+    with pytest.raises(ValueError, match=r"'method'.*one of .*got 'harmonic'"):
         deform.cage_bind(patch, cage, method="harmonic")
     with pytest.raises(ValueError, match="method='tet' requires volume"):
         deform.cage_bind(patch, cage, method="tet")

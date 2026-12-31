@@ -76,7 +76,7 @@ def test_image_solid_colorspaces_shapes_and_validation() -> None:
     assert scalar.pixels.dtype == np.float32
     assert float(scalar.pixels[0, 0]) == pytest.approx(0.75)
 
-    with pytest.raises(ValueError, match="positive"):
+    with pytest.raises(ValueError, match=r"width.*integer >= 1, got 0"):
         texture.image_solid(width=0, height=4, color=[1.0, 0.0, 0.0])
     with pytest.raises(ValueError, match="colorspace"):
         texture.image_solid(width=4, height=4, color=[1.0, 0.0, 0.0], colorspace="hsv")
@@ -148,7 +148,7 @@ def test_image_noise_determinism_kinds_octaves_and_validation() -> None:
     assert not np.array_equal(a.pixels, fbm.pixels)
     assert not np.array_equal(a.pixels, shifted.pixels)
 
-    with pytest.raises(ValueError, match="noise kind"):
+    with pytest.raises(ValueError, match=r"'kind'.*one of .*got 'unknown'"):
         texture.image_noise(width=8, height=8, kind="unknown")
     with pytest.raises(ValueError, match="octaves"):
         texture.image_noise(width=8, height=8, octaves=0)
@@ -210,7 +210,7 @@ def test_image_composite_modes_mask_and_colorspace_roundtrip() -> None:
     assert comp_2d.pixels.shape == (4, 4)
     assert float(comp_2d.pixels[0, 0]) == pytest.approx(0.75, abs=1e-5)
 
-    with pytest.raises(ValueError, match="composite mode"):
+    with pytest.raises(ValueError, match=r"'mode'.*one of .*got 'divide'"):
         texture.image_composite(base, top, mode="divide")
     with pytest.raises(ValueError, match="size"):
         texture.image_composite(base, texture.image_solid(width=2, height=2, color=[1.0, 0.0, 0.0]))
@@ -309,7 +309,7 @@ def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
         bled_f32.pixels[:, 11], np.broadcast_to(np.array([0.0, 0.5, 1.0], dtype=np.float32), (8, 3))
     )
 
-    with pytest.raises(ValueError, match="nonnegative"):
+    with pytest.raises(ValueError, match=r"pixels.*integer >= 0, got -1"):
         texture.uv_bleed(Image(px_u8, "srgb"), mesh, pixels=-1)
     with pytest.raises(ValueError, match="unsupported dtype"):
         texture.uv_bleed(Image(px_f32.astype(np.float64), "linear"), mesh, pixels=2)
@@ -637,9 +637,9 @@ def test_bake_threshold_map_rejects_nan_masks_float_bleed_and_1d_images() -> Non
             [0.0, 1.0],
             uv_mask=np.full((4, 4), np.nan, dtype=np.float32),
         )
-    with pytest.raises(ValueError, match="bleed_radius"):
+    with pytest.raises(TypeError, match=r"bleed_radius.*integer >= 0"):
         texture.bake_threshold_map([m0, m1], bleed_radius=1.5)
-    with pytest.raises(ValueError, match="bleed_radius"):
+    with pytest.raises(TypeError, match=r"bleed_radius.*integer >= 0"):
         texture.bake_threshold_map([m0, m1], bleed_radius=True)
     bad_1d = Image(np.ones((4,), dtype=np.float32), "linear")
     with pytest.raises(ValueError, match="2D or 3D"):

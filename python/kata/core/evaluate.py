@@ -1148,7 +1148,7 @@ class Evaluation(_MarkGraph):
     def _invoke(self, step: recipe.Step, found: algorithm.Algorithm, arguments: dict[str, Any]) -> tuple[Any, float]:
         start = time.perf_counter()
         try:
-            out = found.slot_results(found.function(**arguments), arguments, step.edits(self.index))
+            out = found.slot_results(found.invoke(**arguments), arguments, step.edits(self.index))
         except Exception as error:
             raise _step_failed(step, error) from error
         return out, time.perf_counter() - start

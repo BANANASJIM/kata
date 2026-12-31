@@ -1,65 +1,45 @@
 """Part-agnostic directed-tree curve RMF resampling, spatial field deformation, and curve modifiers."""
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import PointRows, points_from, query, register
+from kata.core.arguments import (
+    ABOVE_ZERO,
+    AT_LEAST_ZERO,
+    Finite,
+    Int32,
+    NonNegative,
+    NonNegativeInt,
+    Positive,
+    PositiveInt,
+    Range,
+    UInt64,
+    UnitInterval,
+)
 from kata.core.value import Geometry
 from kata.kernels import native
+
+_VEC3_LEN = 3
+_BankAngle = Annotated[float, Range(ge=-85, le=85)]
+_Latitude = Annotated[float, Range(gt=-89, lt=89)]
+_PositiveShare = Annotated[float, Range(gt=0, le=1)]
 
 
 def _curve_whole(curves: Geometry) -> dict[str, Any]:
     return {**curves.whole, "deliver": False}
 
 
-def _check_real(value: Any, name: str) -> float:
-    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)):
-        message = f"{name} must be a real number, not {type(value).__name__}"
-        raise TypeError(message)
-    out = float(value)
-    if not np.isfinite(out):
-        message = f"{name} must be finite, got {value!r}"
-        raise ValueError(message)
-    return out
-
-
-def _check_opt_real(value: Any, name: str) -> float | None:
-    return None if value is None else _check_real(value, name)
-
-
-def _check_int(value: Any, name: str) -> int:
-    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
-        message = f"{name} must be an int, not {type(value).__name__}"
-        raise TypeError(message)
-    return int(value)
-
-
-def _check_opt_int(value: Any, name: str) -> int | None:
-    return None if value is None else _check_int(value, name)
-
-
-_VEC3_LEN = 3
-
-
 def _check_vec3(value: Sequence[float], name: str) -> list[float]:
-    items = [_check_real(c, name) for c in value]
+    items = list(value)
     if len(items) != _VEC3_LEN:
         message = f"{name} must have {_VEC3_LEN} components, got {len(items)}"
         raise ValueError(message)
     return items
-
-
-def _to_float_list(value: float | Sequence[float], name: str = "value") -> list[float]:
-    if isinstance(value, (bool, np.bool_)):
-        message = f"{name} must be a real number or sequence of real numbers, not {type(value).__name__}"
-        raise TypeError(message)
-    if isinstance(value, (int, float, np.integer, np.floating)):
-        return [_check_real(value, name)]
-    return [_check_real(v, name) for v in value]
 
 
 def _resolve_curve_weights(
@@ -103,11 +83,11 @@ def curl_noise_3d(  # noqa: PLR0913
     points: ArrayLike,
     *,
     kind: Literal["perlin", "simplex", "cellular", "value"] = "perlin",
-    seed: int = 0,
-    frequency: float = 4.0,
-    octaves: int = 2,
-    lacunarity: float = 2.0,
-    gain: float = 0.5,
+    seed: Int32 = 0,
+    frequency: Positive = 4.0,
+    octaves: PositiveInt = 2,
+    lacunarity: Positive = 2.0,
+    gain: NonNegative = 0.5,
 ) -> NDArray[np.float32]:
     """Evaluate deterministic RMS-normalized divergence-free 3D curl-noise vectors at `(N, 3)` positions.
 
@@ -188,10 +168,10 @@ def _curve_resample_sources(
 def curve_resample(  # noqa: PLR0913
     curves: Geometry,
     *,
-    step_m: float | None = None,
-    count: int | None = None,
-    curvature_weight: float = 0.0,
-    max_turn_deg: float | None = None,
+    step_m: Positive | None = None,
+    count: Annotated[int, Range(ge=2)] | None = None,
+    curvature_weight: NonNegative = 0.0,
+    max_turn_deg: Annotated[float, Range(gt=0, lt=180)] | None = None,
     interpolation: Literal["linear", "catmull_rom", "cubic_bspline"] = "linear",
     recompute_normals: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -229,28 +209,28 @@ def curve_resample(  # noqa: PLR0913
 def curve_field_deform(  # noqa: PLR0913
     curves: Geometry,
     *,
-    wave_amplitude: float = 0.0,
-    wave_frequency: float = 1.0,
-    wave_direction: Sequence[float] = (0.0, -1.0, 0.0),
-    wave_axis: Sequence[float] = (1.0, 0.0, 0.0),
-    wave_phase: float = 0.0,
-    curl_amplitude: float = 0.0,
-    curl_frequency: float = 4.0,
-    curl_seed: int = 0,
-    curl_octaves: int = 2,
-    curl_lacunarity: float = 2.0,
-    curl_gain: float = 0.5,
+    wave_amplitude: Finite = 0.0,
+    wave_frequency: Finite = 1.0,
+    wave_direction: Sequence[Finite] = (0.0, -1.0, 0.0),
+    wave_axis: Sequence[Finite] = (1.0, 0.0, 0.0),
+    wave_phase: Finite = 0.0,
+    curl_amplitude: Finite = 0.0,
+    curl_frequency: Finite = 4.0,
+    curl_seed: Int32 = 0,
+    curl_octaves: Int32 = 2,
+    curl_lacunarity: Finite = 2.0,
+    curl_gain: Finite = 0.5,
     curl_kind: Literal["perlin", "simplex", "cellular", "value"] = "perlin",
-    vortex_angle_deg: float = 0.0,
-    vortex_origin: Sequence[float] = (0.0, 0.0, 0.0),
-    vortex_axis: Sequence[float] = (0.0, 1.0, 0.0),
-    vortex_falloff_m: float | None = None,
-    gravity: float | Sequence[float] = (0.0, 0.0, 0.0),
-    radial_expand: float = 0.0,
-    radial_origin: Sequence[float] = (0.0, 0.0, 0.0),
-    start_u: float = 0.0,
-    end_u: float = 1.0,
-    envelope_power: float = 1.5,
+    vortex_angle_deg: Finite = 0.0,
+    vortex_origin: Sequence[Finite] = (0.0, 0.0, 0.0),
+    vortex_axis: Sequence[Finite] = (0.0, 1.0, 0.0),
+    vortex_falloff_m: Positive | None = None,
+    gravity: Finite | Sequence[float] = (0.0, 0.0, 0.0),
+    radial_expand: Finite = 0.0,
+    radial_origin: Sequence[Finite] = (0.0, 0.0, 0.0),
+    start_u: Finite = 0.0,
+    end_u: Finite = 1.0,
+    envelope_power: Positive = 1.5,
     pin_root: bool = True,
     preserve_length: bool = True,
     transport: Literal["rmf", "none"] = "rmf",
@@ -267,11 +247,7 @@ def curve_field_deform(  # noqa: PLR0913
     >>> bool(report["max_displacement_m"] > 0.0), out.point["position"][0].tolist()
     (True, [0.0, 1.0, 0.0])
     """
-    grav = (
-        [0.0, -float(gravity), 0.0]
-        if isinstance(gravity, (int, float, np.integer, np.floating))
-        else [float(c) for c in gravity]
-    )
+    grav = [0.0, -gravity, 0.0] if isinstance(gravity, float) else _check_vec3(gravity, "gravity")
     spec: dict[str, Any] = {
         "wave_amplitude": wave_amplitude,
         "wave_frequency": wave_frequency,
@@ -310,25 +286,25 @@ def curve_helix(  # noqa: PLR0913
     region: str | None = None,
     ids: Any = None,
     mirror: bool = False,
-    radius_m: float | Sequence[float] = 0.02,
-    turns: float = 2.0,
-    pitch_m: float | None = None,
-    eccentricity: float = 0.0,
-    phase_deg: float = 0.0,
-    spatial_phase: float = 0.0,
-    taper: float = 0.0,
-    taper_power: float = 1.0,
-    start_u: float = 0.0,
-    end_u: float = 1.0,
-    ramp_u: float = 0.15,
-    handedness: float = 1.0,
+    radius_m: Annotated[float | Sequence[float], AT_LEAST_ZERO] = 0.02,
+    turns: Finite = 2.0,
+    pitch_m: Positive | None = None,
+    eccentricity: UnitInterval = 0.0,
+    phase_deg: Finite = 0.0,
+    spatial_phase: Finite = 0.0,
+    taper: UnitInterval = 0.0,
+    taper_power: Positive = 1.0,
+    start_u: UnitInterval = 0.0,
+    end_u: UnitInterval = 1.0,
+    ramp_u: NonNegative = 0.15,
+    handedness: Finite = 1.0,
     outward_normal: bool = True,
     auto_resample: bool = True,
-    strands: int = 1,
-    strand_phase_offset_deg: float | None = None,
-    strand_radius_scale: Sequence[float] | None = None,
+    strands: PositiveInt = 1,
+    strand_phase_offset_deg: Finite | None = None,
+    strand_radius_scale: Annotated[float | Sequence[float], ABOVE_ZERO] | None = None,
     normal_mode: Literal["cone_tangent", "outward", "rmf"] | None = None,
-    ribbon_bank_deg: float = 0.0,
+    ribbon_bank_deg: Annotated[float, Range(ge=-180, le=180)] = 0.0,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Curl selected strands into single or multi-ribbon tapered drill helices in local RMF space.
 
@@ -358,28 +334,26 @@ def curve_helix(  # noqa: PLR0913
     selected = _resolve_curve_weights(curves, ids=ids, region=region, weights=None)
     spec: dict[str, Any] = {
         "selected": None if selected is None else list(map(bool, selected)),
-        "mirror": bool(mirror),
-        "radius_m": _to_float_list(radius_m, "radius_m"),
-        "turns": _check_real(turns, "turns"),
-        "pitch_m": _check_opt_real(pitch_m, "pitch_m"),
-        "eccentricity": _check_real(eccentricity, "eccentricity"),
-        "phase_deg": _check_real(phase_deg, "phase_deg"),
-        "spatial_phase": _check_real(spatial_phase, "spatial_phase"),
-        "taper": _check_real(taper, "taper"),
-        "taper_power": _check_real(taper_power, "taper_power"),
-        "start_u": _check_real(start_u, "start_u"),
-        "end_u": _check_real(end_u, "end_u"),
-        "ramp_u": _check_real(ramp_u, "ramp_u"),
-        "handedness": _check_real(handedness, "handedness"),
-        "outward_normal": bool(outward_normal),
-        "auto_resample": bool(auto_resample),
-        "strands": _check_int(strands, "strands"),
-        "strand_phase_offset_deg": _check_opt_real(strand_phase_offset_deg, "strand_phase_offset_deg"),
-        "strand_radius_scale": (
-            None if strand_radius_scale is None else _to_float_list(strand_radius_scale, "strand_radius_scale")
-        ),
+        "mirror": mirror,
+        "radius_m": [radius_m] if isinstance(radius_m, float) else list(radius_m),
+        "turns": turns,
+        "pitch_m": pitch_m,
+        "eccentricity": eccentricity,
+        "phase_deg": phase_deg,
+        "spatial_phase": spatial_phase,
+        "taper": taper,
+        "taper_power": taper_power,
+        "start_u": start_u,
+        "end_u": end_u,
+        "ramp_u": ramp_u,
+        "handedness": handedness,
+        "outward_normal": outward_normal,
+        "auto_resample": auto_resample,
+        "strands": strands,
+        "strand_phase_offset_deg": strand_phase_offset_deg,
+        "strand_radius_scale": [strand_radius_scale] if isinstance(strand_radius_scale, float) else strand_radius_scale,
         "normal_mode": normal_mode,
-        "ribbon_bank_deg": _check_real(ribbon_bank_deg, "ribbon_bank_deg"),
+        "ribbon_bank_deg": ribbon_bank_deg,
     }
     mesh, report = native.curve_helix(packing.lines(curves), spec)
     return packing.to_geometry(mesh, _curve_whole(curves)), report
@@ -398,29 +372,29 @@ def curve_braid(  # noqa: PLR0913
         "four_strand_flat",
         "four_strand_round",
     ] = "three_strand",
-    crossings: float | None = None,
-    width_m: float | None = None,
-    depth_m: float | None = None,
-    taper: float = 0.35,
-    start_u: float = 0.05,
-    end_u: float = 0.95,
-    samples: int | None = None,
-    strand_width_scale: float = 0.55,
-    feed_pairs: int = 3,
-    feed_end_u: float | None = None,
-    tightness: float = 1.0,
-    strand_bank_deg: float = 25.0,
-    flatten_ratio: float | None = None,
-    seat_clearance_m: float = 0.0,
+    crossings: Positive | None = None,
+    width_m: Positive | None = None,
+    depth_m: Positive | None = None,
+    taper: UnitInterval = 0.35,
+    start_u: UnitInterval = 0.05,
+    end_u: UnitInterval = 0.95,
+    samples: Annotated[int, Range(ge=4)] | None = None,
+    strand_width_scale: Positive = 0.55,
+    feed_pairs: NonNegativeInt = 3,
+    feed_end_u: _PositiveShare | None = None,
+    tightness: UnitInterval = 1.0,
+    strand_bank_deg: _BankAngle = 25.0,
+    flatten_ratio: _PositiveShare | None = None,
+    seat_clearance_m: NonNegative = 0.0,
     surface: Geometry | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Weave unbranched spine curves into surface-seated, interlocked multi-strand braids in local RMF space.
 
     Without more, a braid is as wide as its curve all along, its strands pack tightly against each other, and two of
-    them cross again after one and a half widths, sooner where it is thinner. `tightness` in `[0, 1]` packs strands
+    them cross again after one and a half widths, sooner where it is thinner. `tightness` packs strands
     from loose (`0.0`, `1.35x` clearance) to tightly interlocked (`1.0`, `1.10x`). `strand_bank_deg` rolls each
-    strand's `curve_twist` along its lateral crossing slope for crisp 3D ribbon catchlights. `flatten_ratio` in
-    `(0, 1]` compresses the braid cross-section against the normal (defaulting to `0.7` when seated on `surface`,
+    strand's `curve_twist` along its lateral crossing slope for crisp 3D ribbon catchlights. `flatten_ratio`
+    compresses the braid cross-section against the normal (defaulting to `0.7` when seated on `surface`,
     else `1.0`).
 
     Pass a mesh as `surface` to seat **any** braid pattern flush onto the component it hits (`seat_clearance_m`
@@ -444,20 +418,20 @@ def curve_braid(  # noqa: PLR0913
     """
     spec: dict[str, Any] = {
         "pattern": pattern,
-        "crossings": _check_opt_real(crossings, "crossings"),
-        "width_m": _check_opt_real(width_m, "width_m"),
-        "depth_m": _check_opt_real(depth_m, "depth_m"),
-        "taper": _check_real(taper, "taper"),
-        "start_u": _check_real(start_u, "start_u"),
-        "end_u": _check_real(end_u, "end_u"),
-        "samples": _check_opt_int(samples, "samples"),
-        "strand_width_scale": _check_real(strand_width_scale, "strand_width_scale"),
-        "feed_pairs": _check_int(feed_pairs, "feed_pairs"),
-        "feed_end_u": _check_opt_real(feed_end_u, "feed_end_u"),
-        "tightness": _check_real(tightness, "tightness"),
-        "strand_bank_deg": _check_real(strand_bank_deg, "strand_bank_deg"),
-        "flatten_ratio": _check_opt_real(flatten_ratio, "flatten_ratio"),
-        "seat_clearance_m": _check_real(seat_clearance_m, "seat_clearance_m"),
+        "crossings": crossings,
+        "width_m": width_m,
+        "depth_m": depth_m,
+        "taper": taper,
+        "start_u": start_u,
+        "end_u": end_u,
+        "samples": samples,
+        "strand_width_scale": strand_width_scale,
+        "feed_pairs": feed_pairs,
+        "feed_end_u": feed_end_u,
+        "tightness": tightness,
+        "strand_bank_deg": strand_bank_deg,
+        "flatten_ratio": flatten_ratio,
+        "seat_clearance_m": seat_clearance_m,
     }
     mesh, report = native.curve_braid(
         packing.lines(curves),
@@ -474,18 +448,18 @@ def curve_gather(  # noqa: PLR0913
     region: str | None = None,
     ids: Any = None,
     mirror: bool = False,
-    center: Sequence[float],
-    axis: Sequence[float] | None = None,
+    center: Sequence[Finite],
+    axis: Sequence[Finite] | None = None,
     cinch_mode: Literal["u_norm", "plane"] = "u_norm",
-    radius_m: float = 0.015,
-    gather_u: float = 0.35,
-    width_before: float = 0.25,
-    width_after: float = 0.25,
-    strength: float = 1.0,
+    radius_m: NonNegative = 0.015,
+    gather_u: UnitInterval = 0.35,
+    width_before: Positive = 0.25,
+    width_after: Positive = 0.25,
+    strength: UnitInterval = 1.0,
     pin_root: bool = True,
     preserve_length: bool = True,
-    flare: float = 0.0,
-    min_clearance_m: float = 0.0,
+    flare: Finite = 0.0,
+    min_clearance_m: NonNegative = 0.0,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Gather selected curves into a ponytail or tied bundle at a fraction of each length or a shared plane.
 
@@ -534,22 +508,23 @@ def curve_gather(  # noqa: PLR0913
 def curve_sub_strands(  # noqa: PLR0913
     curves: Geometry,
     *,
-    count: int = 2,
-    width_scale: float = 0.35,
-    thickness_scale: float = 0.5,
-    lateral_offset_m: float | None = None,
-    normal_offset_m: float = 0.003,
-    jitter_amplitude_m: float = 0.008,
-    jitter_frequency: float = 6.0,
+    count: PositiveInt = 2,
+    width_scale: Positive = 0.35,
+    thickness_scale: NonNegative = 0.5,
+    lateral_offset_m: NonNegative | None = None,
+    normal_offset_m: Finite = 0.003,
+    jitter_amplitude_m: NonNegative = 0.008,
+    jitter_frequency: Finite = 6.0,
     start_u_range: tuple[float, float] = (0.0, 0.2),
     end_u_range: tuple[float, float] = (0.75, 1.0),
-    root_taper: float = 0.6,
-    tip_taper: float = 0.1,
-    seed: int = 0,
+    root_taper: Positive = 0.6,
+    tip_taper: NonNegative = 0.1,
+    seed: Int32 = 0,
     include_parents: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Generate secondary sub-strand curves offset in local RMF frame with deterministic 3D curl-noise jitter.
 
+    `jitter_frequency` must be positive when `jitter_amplitude_m` is nonzero.
     Pure curve-to-curve generator preserving segment boundaries and `edge["region/*"]` masks. Set
     `include_parents=True` to return parents and generated sub-strands merged into one curve `Geometry`.
 
@@ -584,21 +559,21 @@ def curve_sub_strands(  # noqa: PLR0913
 def curve_clump_bundle(  # noqa: PLR0913
     curves: Geometry,
     *,
-    flank_count: int = 2,
-    flank_spread_scale: float = 0.75,
-    flank_width_scale: float = 0.62,
-    flank_length_stagger: float = 0.15,
-    flank_phase_jitter: float = 0.25,
-    flank_tip_splay: float = 0.35,
-    liner_count: int = 1,
-    liner_offset_m: float = 0.006,
-    liner_width_scale: float = 0.95,
-    detail_count: int = 1,
-    detail_curl_amplitude_m: float = 0.008,
-    detail_curl_frequency: float = 6.0,
-    detail_width_scale: float = 0.22,
-    asymmetry: float = 0.2,
-    seed: int = 0,
+    flank_count: NonNegativeInt = 2,
+    flank_spread_scale: NonNegative = 0.75,
+    flank_width_scale: Positive = 0.62,
+    flank_length_stagger: Annotated[float, Range(ge=0, le=0.8)] = 0.15,
+    flank_phase_jitter: UnitInterval = 0.25,
+    flank_tip_splay: NonNegative = 0.35,
+    liner_count: NonNegativeInt = 1,
+    liner_offset_m: NonNegative = 0.006,
+    liner_width_scale: Positive = 0.95,
+    detail_count: NonNegativeInt = 1,
+    detail_curl_amplitude_m: NonNegative = 0.008,
+    detail_curl_frequency: Positive = 6.0,
+    detail_width_scale: Positive = 0.22,
+    asymmetry: UnitInterval = 0.2,
+    seed: Int32 = 0,
     include_lead: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Expand directed-tree curves into multi-blade bundles along continuous root-to-tip paths.
@@ -643,20 +618,20 @@ def curve_clump_bundle(  # noqa: PLR0913
 def curve_resolve_overlap(  # noqa: PLR0913
     curves: Geometry,
     *,
-    min_clearance_m: float = 0.001,
+    min_clearance_m: NonNegative = 0.001,
     surface: Geometry | None = None,
-    min_surface_clearance_m: float = 0.002,
+    min_surface_clearance_m: NonNegative = 0.002,
     layer_order: Sequence[str | int] = (),
     layer_attr: str | None = None,
     radius_mode: Literal["thickness", "width", "anisotropic"] = "thickness",
-    iterations: int = 24,
-    stiffness: float = 0.75,
-    root_pin_u: float = 0.15,
-    root_fade_u: float = 0.0,
+    iterations: PositiveInt = 24,
+    stiffness: _PositiveShare = 0.75,
+    root_pin_u: UnitInterval = 0.15,
+    root_fade_u: UnitInterval = 0.0,
     pin_root: bool = True,
     preserve_length: bool = True,
-    max_push_m: float | None = None,
-    convergence_tol_m: float = 1e-5,
+    max_push_m: Positive | None = None,
+    convergence_tol_m: NonNegative = 1e-5,
     transport: Literal["rmf", "none"] = "rmf",
 ) -> tuple[Geometry, dict[str, Any]]:
     """Resolve curve-to-curve overlaps with a deterministic BVH iterative PBD clearance solver.
@@ -706,9 +681,9 @@ def curve_resolve_overlap(  # noqa: PLR0913
 def curve_fair(  # noqa: PLR0913
     curves: Geometry,
     *,
-    smooth: float = 0.25,
-    laplacian_weight: float | None = None,
-    biharmonic_weight: float | None = None,
+    smooth: NonNegative = 0.25,
+    laplacian_weight: NonNegative | None = None,
+    biharmonic_weight: NonNegative | None = None,
     pin_roots: bool = True,
     pin_tips: bool = False,
     pin_junctions: bool = True,
@@ -782,11 +757,11 @@ def curve_indent_by_collider(  # noqa: PLR0913
     *,
     surface: Geometry,
     pressers: Geometry | Sequence[Geometry],
-    min_surface_clearance_m: float = 0.001,
-    presser_clearance_m: float = 0.0005,
-    band_falloff_m: float = 0.015,
-    thickness_compress: float = 0.5,
-    shoulder_bulge: float = 0.0,
+    min_surface_clearance_m: NonNegative = 0.001,
+    presser_clearance_m: NonNegative = 0.0005,
+    band_falloff_m: Positive = 0.015,
+    thickness_compress: UnitInterval = 0.5,
+    shoulder_bulge: NonNegative = 0.0,
     pin_root: bool = True,
     preserve_length: bool = True,
     transport: Literal["rmf", "none"] = "rmf",
@@ -833,21 +808,21 @@ def curve_indent_by_collider(  # noqa: PLR0913
 def curve_wrap_surface(  # noqa: PLR0913
     surface: Geometry,
     *,
-    strands: int = 8,
-    turns: float = 1.5,
-    samples: int = 32,
-    axis: Sequence[float] | None = None,
-    origin: Sequence[float] | None = None,
-    clearance_m: float = 0.002,
-    width_m: float = 0.02,
-    thickness_m: float = 0.006,
-    start_latitude_deg: float = -65.0,
-    end_latitude_deg: float = 70.0,
-    phase_deg: float = 0.0,
-    handedness: float = 1.0,
-    layer_step_m: float = 0.0,
-    tuck_depth_m: float = 0.0,
-    tuck_u: float = 0.18,
+    strands: PositiveInt = 8,
+    turns: Positive = 1.5,
+    samples: Annotated[int, Range(ge=4)] = 32,
+    axis: Sequence[Finite] | None = None,
+    origin: Sequence[Finite] | None = None,
+    clearance_m: NonNegative = 0.002,
+    width_m: Positive = 0.02,
+    thickness_m: Positive = 0.006,
+    start_latitude_deg: _Latitude = -65.0,
+    end_latitude_deg: _Latitude = 70.0,
+    phase_deg: Finite = 0.0,
+    handedness: Finite = 1.0,
+    layer_step_m: NonNegative = 0.0,
+    tuck_depth_m: NonNegative = 0.0,
+    tuck_u: Annotated[float, Range(gt=0, le=0.5)] = 0.18,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Wrap uniformly angularly spaced spiral/loop curves around a target manifold shell `surface`.
 
@@ -891,22 +866,22 @@ def curve_wrap_surface(  # noqa: PLR0913
 def curve_knot(  # noqa: PLR0913
     *,
     pattern: Literal["rosette", "figure_eight", "torus_coil", "folded_bun"] = "rosette",
-    center: Sequence[float] = (0.0, 0.0, 0.0),
-    axis: Sequence[float] | None = None,
-    up: Sequence[float] | None = None,
-    radius_m: float = 0.04,
-    lobes: int = 3,
-    layers: int = 1,
-    turns: float = 1.0,
-    samples: int = 32,
-    width_m: float = 0.02,
-    thickness_m: float = 0.006,
-    tuck_center: float = 0.35,
-    overlap_lift_m: float = 0.004,
-    ribbon_roll_deg: float = 20.0,
-    tilt_deg: float = 0.0,
+    center: Sequence[Finite] = (0.0, 0.0, 0.0),
+    axis: Sequence[Finite] | None = None,
+    up: Sequence[Finite] | None = None,
+    radius_m: Positive = 0.04,
+    lobes: PositiveInt = 3,
+    layers: PositiveInt = 1,
+    turns: Positive = 1.0,
+    samples: Annotated[int, Range(ge=8)] = 32,
+    width_m: Positive = 0.02,
+    thickness_m: Positive = 0.006,
+    tuck_center: Annotated[float, Range(ge=0, le=0.9)] = 0.35,
+    overlap_lift_m: NonNegative = 0.004,
+    ribbon_roll_deg: _BankAngle = 20.0,
+    tilt_deg: Annotated[float, Range(ge=-60, le=60)] = 0.0,
     surface: Geometry | None = None,
-    seat_offset_m: float = 0.0,
+    seat_offset_m: NonNegative = 0.0,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Generate parametric folded-loop, rosette, figure-eight, torus-coil, or bun directed-tree curves.
@@ -926,19 +901,19 @@ def curve_knot(  # noqa: PLR0913
         "center": _check_vec3(center, "center"),
         "axis": None if axis is None else _check_vec3(axis, "axis"),
         "up": None if up is None else _check_vec3(up, "up"),
-        "radius_m": _check_real(radius_m, "radius_m"),
-        "lobes": _check_int(lobes, "lobes"),
-        "layers": _check_int(layers, "layers"),
-        "turns": _check_real(turns, "turns"),
-        "samples": _check_int(samples, "samples"),
-        "width_m": _check_real(width_m, "width_m"),
-        "thickness_m": _check_real(thickness_m, "thickness_m"),
-        "tuck_center": _check_real(tuck_center, "tuck_center"),
-        "overlap_lift_m": _check_real(overlap_lift_m, "overlap_lift_m"),
-        "ribbon_roll_deg": _check_real(ribbon_roll_deg, "ribbon_roll_deg"),
-        "tilt_deg": _check_real(tilt_deg, "tilt_deg"),
-        "seat_offset_m": _check_real(seat_offset_m, "seat_offset_m"),
-        "mirror": bool(mirror),
+        "radius_m": radius_m,
+        "lobes": lobes,
+        "layers": layers,
+        "turns": turns,
+        "samples": samples,
+        "width_m": width_m,
+        "thickness_m": thickness_m,
+        "tuck_center": tuck_center,
+        "overlap_lift_m": overlap_lift_m,
+        "ribbon_roll_deg": ribbon_roll_deg,
+        "tilt_deg": tilt_deg,
+        "seat_offset_m": seat_offset_m,
+        "mirror": mirror,
     }
     mesh, report = native.curve_knot(
         spec,
@@ -954,9 +929,9 @@ def interpolate_guides(  # noqa: PLR0913
     surface: Geometry,
     *,
     group_attr: str | None = None,
-    k: int = 3,
-    length_jitter: float = 0.0,
-    seed: int = 0,
+    k: PositiveInt = 3,
+    length_jitter: Annotated[float, Range(ge=0, lt=1)] = 0.0,
+    seed: UInt64 = 0,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Interpolate guide curves onto scattered `roots` via group-isolated kNN in local surface tangent frames.
 
@@ -976,9 +951,9 @@ def interpolate_guides(  # noqa: PLR0913
     """
     spec: dict[str, Any] = {
         "group_attr": group_attr,
-        "k": int(k),
-        "length_jitter": float(length_jitter),
-        "seed": int(seed),
+        "k": k,
+        "length_jitter": length_jitter,
+        "seed": seed,
     }
     mesh, report = native.curve_interpolate_guides(
         packing.lines(guides),
@@ -1002,13 +977,13 @@ def clump(  # noqa: PLR0913
     curves: Geometry,
     *,
     clump_guides: Geometry | None = None,
-    clump_count: int | None = None,
+    clump_count: PositiveInt | None = None,
     clump_profile: Sequence[tuple[float, float]] | None = None,
-    twist_deg: float = 0.0,
-    crossover_rate: float = 0.0,
+    twist_deg: Finite = 0.0,
+    crossover_rate: UnitInterval = 0.0,
     group_attr: str | None = None,
     preserve_length: bool = True,
-    seed: int = 0,
+    seed: UInt64 = 0,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Apply generic multi-level hierarchical curve clumping with profile ramp, twist, and group isolation.
 
@@ -1031,11 +1006,11 @@ def clump(  # noqa: PLR0913
     spec: dict[str, Any] = {
         "clump_count": clump_count,
         "clump_profile": [[float(u), float(w)] for u, w in profile],
-        "twist_deg": float(twist_deg),
-        "crossover_rate": float(crossover_rate),
+        "twist_deg": twist_deg,
+        "crossover_rate": crossover_rate,
         "group_attr": group_attr,
-        "preserve_length": bool(preserve_length),
-        "seed": int(seed),
+        "preserve_length": preserve_length,
+        "seed": seed,
     }
     packed_guides = None if clump_guides is None else packing.lines(clump_guides)
     mesh, report = native.curve_clump(packing.lines(curves), spec, clump_guides=packed_guides)
@@ -1057,8 +1032,8 @@ def align_normal(  # noqa: PLR0913
     *,
     align_profile: Sequence[tuple[float, float]] | None = None,
     outer_shell: Geometry | None = None,
-    min_inner_clearance_m: float | None = None,
-    max_outer_clearance_m: float | None = None,
+    min_inner_clearance_m: NonNegative | None = None,
+    max_outer_clearance_m: NonNegative | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Align `point["curve_normal"]` to `surface` outward normals blended along `curve_u` into Wang 2008 RMF.
 

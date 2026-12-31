@@ -456,26 +456,26 @@ def test_determinism_and_strict_negative_input_validation() -> None:
 
     # Reject NaN/Inf, negative, out-of-range, and unknown names cleanly with ValueError.
     value_cases: tuple[tuple[dict[str, Any], str], ...] = (
-        ({"groove_depth": float("nan")}, r"Out of range float values"),
-        ({"groove_depth": float("inf")}, r"Out of range float values"),
+        ({"groove_depth": float("nan")}, r"finite real number"),
+        ({"groove_depth": float("inf")}, r"finite real number"),
         ({"groove_depth": -0.1}, r"groove_depth"),
         ({"groove_depth": 1.2}, r"groove_depth"),
         ({"groove_open_u": -0.1}, r"groove_open_u"),
         ({"groove_open_u": 1.1}, r"groove_open_u"),
         ({"tip_thickness": -0.1}, r"tip_thickness"),
         ({"tip_thickness": 1.5}, r"tip_thickness"),
-        ({"tip_thickness": float("nan")}, r"Out of range float values"),
+        ({"tip_thickness": float("nan")}, r"finite real number"),
         ({"root_flatness": -0.1}, r"root_flatness"),
         ({"root_flatness": 1.1}, r"root_flatness"),
-        ({"root_flatness": float("inf")}, r"Out of range float values"),
-        ({"section": "not_a_section"}, r"unknown section"),
-        ({"cut_tip": "jagged"}, r"unknown cut_tip"),
+        ({"root_flatness": float("inf")}, r"finite real number"),
+        ({"section": "not_a_section"}, r"section.*one of"),
+        ({"cut_tip": "jagged"}, r"cut_tip.*one of"),
         ({"section": "diamond", "grooves": 1}, r"at most 4"),
         ({"section": "wedge", "grooves": 1}, r"at most 4"),
         ({"section": "flat", "grooves": 1}, r"at most 4"),
         ({"custom_creases": [1]}, r"custom_creases requires custom_section"),
         ({"custom_section": [[-1, 0], [0, 1], [1, 0], [0, -0.5]], "custom_creases": [4]}, r"out of range"),
-        ({"custom_section": [[-1, 0], [0, 1], [1, 0], [0, -0.5]], "custom_creases": [-1]}, r"nonnegative"),
+        ({"custom_section": [[-1, 0], [0, 1], [1, 0], [0, -0.5]], "custom_creases": [-1]}, r"custom_creases.*>= 0"),
     )
     for bad_val, pattern in value_cases:
         with pytest.raises(ValueError, match=pattern):

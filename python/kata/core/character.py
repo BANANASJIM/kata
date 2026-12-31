@@ -199,26 +199,15 @@ def _dot_edge(step: Step, input_name: str, producer: str) -> str:
     return f'  "{_dot_escape(producer)}" -> "{_dot_escape(step.id)}" [{", ".join(edge_attrs)}];'
 
 
-def _validate_keyword_and_literal(found: Algorithm, name: str, given: Any) -> None:
+def _validate_argument(found: Algorithm, name: str, given: Any) -> None:
     if not found.accepts_keyword(name):
         valid = found.valid_keywords()
         message = f"algorithm {found.id!r} has no parameter {name!r}; valid parameters: {valid}"
         raise Refused(message)
-    if found.takes(name) is not None:
-        return
-    lit = found.literal_options(name)
-    if lit is None:
-        return
-    options, allows_none = lit
-    if given is None:
-        if not allows_none:
-            message = f"parameter {name!r} of {found.id!r} must be one of {list(options)}, got None"
-            raise Refused(message)
-        return
-    if not any(type(given) is type(opt) and given == opt for opt in options):
-        expected = [*options, None] if allows_none else list(options)
-        message = f"parameter {name!r} of {found.id!r} must be one of {expected}, got {given!r}"
-        raise Refused(message)
+    try:
+        found.check_argument(name, given)
+    except (TypeError, ValueError) as error:
+        raise Refused(str(error)) from error
 
 
 def _record_sequence_input(
@@ -637,7 +626,7 @@ class Character:
         }
         parameters = found.signature.parameters
         for name, given in arguments.items():
-            _validate_keyword_and_literal(found, name, given)
+            _validate_argument(found, name, given)
             taken = found.takes(name)
             if taken is None or _is_hybrid_parameter(found, name, given):
                 fields["parameters"][name] = self._parameter(_mapping_reads(found, fields, arguments, name))
@@ -1228,7 +1217,7 @@ class Character:
                     )
                     raise Refused(message)
                 if found is not None:
-                    _validate_keyword_and_literal(found, name, given)
+                    _validate_argument(found, name, given)
         else:
             for name, given in parameters.items():
                 if _has_slot_read(given):

@@ -65,6 +65,19 @@ def _group_catalog(catalog: dict[str, list[dict[str, str]]]) -> dict[str, list[t
     return dict(sorted(grouped.items()))
 
 
+def _constraints(id: str) -> str:
+    parts = []
+    for name, parameter in kata.spec(id)["parameters"].items():
+        if "options" in parameter or "range" in parameter:
+            label = parameter["type"]
+            if "range" in parameter:
+                kind = label.removesuffix(" | None")
+                numeric = f"({kind})" if " | " in kind else kind
+                label = f"{numeric} {parameter['range']}" + (" | None" if kind != label else "")
+            parts.append(f"`{name}: {label}`")
+    return _cell(", ".join(parts)) or "—"
+
+
 def _render_modules_section(catalog: dict[str, list[dict[str, str]]]) -> list[str]:
     lines = [
         "## Algorithms & Queries by Module",
@@ -80,10 +93,10 @@ def _render_modules_section(catalog: dict[str, list[dict[str, str]]]) -> list[st
         lines.extend(["", f"### `{module_name}`", ""])
         import_hint = f"Import via `from {module_name} import <fn>`."
         lines.append(f"{mod_doc} {import_hint}" if mod_doc else import_hint)
-        lines.extend(["", "| Function | Kind | Summary |", "| --- | --- | --- |"])
+        lines.extend(["", "| Function | Kind | Summary | Ranges and choices |", "| --- | --- | --- | --- |"])
         for kind, entry in entries:
             fn_label = f"`{entry['fn']}`" if entry["fn"] == entry["id"] else f"`{entry['fn']}` (`{entry['id']}`)"
-            lines.append(f"| {fn_label} | {kind} | {_cell(entry['summary'])} |")
+            lines.append(f"| {fn_label} | {kind} | {_cell(entry['summary'])} | {_constraints(entry['id'])} |")
     return lines
 
 

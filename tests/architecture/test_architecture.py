@@ -29,7 +29,8 @@ ALLOWED = {
     "core.store": {"core.value", "core.buffer"},
     "core.code": set(),
     "core.asset": {"core.value", "core.error", "core.code"},
-    "core.algorithm": {"core.value", "core.asset", "core.code"},
+    "core.arguments": set(),
+    "core.algorithm": {"core.arguments", "core.value", "core.asset", "core.code"},
     "core.recipe": {"core.error", "core.buffer"},
     "core.evaluate": {
         "core.recipe",
@@ -65,6 +66,7 @@ ALLOWED = {
     "view": {"core.events", "core.value", "core.packing", "kernels"},
     "inspect": {"core.value", "view"},
     "algorithms": {
+        "core.arguments",
         "core.algorithm",
         "core.material_schema",
         "core.value",

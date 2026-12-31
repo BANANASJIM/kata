@@ -352,25 +352,25 @@ def test_uv_unwrap_zero_margin_packs_without_overlap() -> None:
 
 def test_uv_unwrap_validation_errors() -> None:
     quad = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4, point_ids=[1, 2, 3, 4])
-    with pytest.raises(ValueError, match="unwrap method"):
+    with pytest.raises(ValueError, match=r"'method'.*one of .*got 'bad'"):
         texture.uv_unwrap(quad, method="bad")
-    with pytest.raises(ValueError, match="pack rotation"):
+    with pytest.raises(ValueError, match=r"'rotation'.*one of .*got 'diagonal'"):
         texture.uv_unwrap(quad, rotation="diagonal")
     with pytest.raises(ValueError, match="margin"):
         texture.uv_unwrap(quad, margin=-0.01)
     with pytest.raises(ValueError, match="iterations"):
         texture.uv_unwrap(quad, iterations=-1)
-    with pytest.raises(ValueError, match="iterations"):
+    with pytest.raises(TypeError, match=r"iterations.*integer"):
         texture.uv_unwrap(quad, iterations=2.5)
-    with pytest.raises(ValueError, match="iterations"):
+    with pytest.raises(TypeError, match=r"iterations.*integer"):
         texture.uv_unwrap(quad, iterations=True)
     with pytest.raises(ValueError, match="uv_set"):
         texture.uv_unwrap(quad, uv_set="point")
     with pytest.raises(ValueError, match="unknown point ID"):
         texture.uv_unwrap(quad, seams=[[1, 999]])
-    with pytest.raises(TypeError, match="integers"):
+    with pytest.raises(TypeError, match=r"seams.*integer"):
         texture.uv_unwrap(quad, seams=[[1.5, 2]])
-    with pytest.raises(TypeError, match="integers"):
+    with pytest.raises(TypeError, match=r"seams.*integer"):
         texture.uv_unwrap(quad, seams=[[True, 2]])
 
     dup_quad = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4, point_ids=[1, 1, 3, 4])

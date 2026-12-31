@@ -174,7 +174,7 @@ def test_atlas_identifies_collapsed_island() -> None:
 @pytest.mark.parametrize("pixels", [1.9, np.bool_(1)])
 def test_bleed_requires_integer_radius(pixels: object) -> None:
     image = Image(np.zeros((8, 8), dtype=np.uint8), "linear")
-    with pytest.raises(ValueError, match="nonnegative integer"):
+    with pytest.raises(TypeError, match=r"pixels.*integer >= 0"):
         texture.uv_bleed(image, quad(), pixels=pixels)
 
 

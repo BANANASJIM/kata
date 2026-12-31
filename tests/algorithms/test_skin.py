@@ -2001,7 +2001,7 @@ def test_bind_chains_geodesic_prevents_cross_slit_bleed_and_is_permutation_deter
             assert w0.get(joint_id, 0.0) == pytest.approx(w1.get(joint_id, 0.0), abs=1e-6)
 
     # Bad metric and faceless mesh rejection.
-    with pytest.raises(ValueError, match="metric must be"):
+    with pytest.raises(ValueError, match=r"'metric'.*one of .*got 'manhattan'"):
         skin.bind_chains(skirt, skel, chains=chains, root_joint="pelvis", metric="manhattan")
     faceless = Geometry.polygons(skirt.point["position"], [])
     with pytest.raises(ValueError, match="geodesic"):

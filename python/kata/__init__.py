@@ -582,6 +582,10 @@ def spec(  # noqa: PLR0913
     an API name (`"export_vrm"`, `"external.read"`, `"Library.add"`, `"Geometry.polygons"`, `"Character.apply"`,
     `"register"`), `"api"`, or an `Algorithm`/`Asset` (pass `library=` to look up Library assets by id).
 
+    A step or query lists declared numeric ranges and Literal choices under `parameters`, in `range` and `options`.
+    A range applies to every number, including sequence items and mapping values. Square brackets include an
+    endpoint and parentheses exclude it. Checked floats must be finite.
+
     `kata.spec("standard")` lists the standard names: the part slots (`head/face`, `eye/iris`), joints, expressions and
     landmarks a finished character uses. Export reads parts, joints and morphs by them without a mapping.
     """

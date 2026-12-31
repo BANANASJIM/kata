@@ -651,7 +651,7 @@ def test_cull_faces_validation_errors() -> None:
         mesh.cull_faces(patch, {"a": cover})
     with pytest.raises(TypeError, match="cover must be"):
         mesh.cull_faces(patch, "cover")
-    with pytest.raises(ValueError, match="unknown mode"):
+    with pytest.raises(ValueError, match=r"'mode'.*one of .*got 'invalid'"):
         mesh.cull_faces(patch, cover, mode="invalid")
     with pytest.raises(ValueError, match="max_distance_m"):
         mesh.cull_faces(patch, cover, max_distance_m=-0.01)

@@ -303,7 +303,7 @@ def test_shape_offset_and_place_handle_empty_mesh_bad_frame_and_zero_normal() ->
     np.testing.assert_allclose(moved.point["position"][0], [1.1, 2.2, 3.3], atol=1e-6)
     assert any("zero surface normal" in w for w in report.get("warnings", ()))
 
-    with pytest.raises(ValueError, match="unknown frame"):
+    with pytest.raises(ValueError, match=r"'frame'.*one of .*got 'local'"):
         shape.offset(isolated, ids=[7], delta=[[0.1, 0.0, 0.0]], frame="local")
 
 
@@ -3452,7 +3452,7 @@ def test_mirror_can_leave_names_and_takes_no_other_data() -> None:
     assert [name for name in mesh.mirror(g)[0].point if name.startswith("morph/")] == ["morph/fist.R"]
     with pytest.raises(ValueError, match="pose one side and mirror"):
         mesh.mirror(kata.Data({"joints": {"hand.L": {"axis": [1, 0, 0], "degrees": 5}}}))
-    with pytest.raises(ValueError, match="axis must be one of"):
+    with pytest.raises(ValueError, match=r"'axis'.*one of .*got 'w'"):
         mesh.mirror(skeleton, axis="w")
 
 

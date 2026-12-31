@@ -229,7 +229,7 @@ def test_pose_skeleton_local_multi_axis_euler_drivers_and_validation() -> None:
     assert set(schemas["Turn"]) == {"axis", "degrees"}
     assert set(schemas["EulerTurn"]) == {"x", "y", "z"}
 
-    with pytest.raises(ValueError, match="space must be"):
+    with pytest.raises(ValueError, match=r"'space'.*one of .*got 'world'"):
         rig.pose_skeleton(s, turns={"mid": {"x": 10}}, space="world")
     with pytest.raises(ValueError, match="space='local' applies to turns"):
         rig.pose_skeleton(s, transforms={"mid": {"move": [0, 0.1, 0]}}, space="local")
