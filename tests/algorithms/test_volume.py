@@ -592,7 +592,7 @@ def test_enclosing_cage_validation() -> None:
         volume.enclosing_cage(torso, target_edge_m=np.nan)
     with pytest.raises(ValueError, match="smooth_iters"):
         volume.enclosing_cage(torso, smooth_iters=-1)
-    with pytest.raises(ValueError, match="smooth_iters"):
+    with pytest.raises(TypeError, match="smooth_iters"):
         volume.enclosing_cage(torso, smooth_iters=True)
     with pytest.raises(TypeError, match="bool"):
         volume.enclosing_cage(torso, outer_margin_m=True)

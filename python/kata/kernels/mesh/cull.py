@@ -28,9 +28,7 @@ _MID_RING_RAYS = 4
 _OUTER_RING_RAYS = 8
 _SELF_BIAS_SCALE = 1e-5
 _COVERAGE_TOL = 1e-12
-_CULL_MODES = frozenset({"visibility", "rays", "inside"})
 _DEFAULT_VISIBILITY_CONE_DEG = 70.0
-_MAX_CONE_DEG = 90.0
 _F32_DIST_TOL_SCALE = 4.0 * float(np.finfo(np.float32).eps)
 
 
@@ -70,7 +68,7 @@ class RayOptions:
 
 @dataclass(frozen=True, slots=True)
 class RawCullParams:
-    """Unvalidated caller parameters for `parse_cull_options`."""
+    """Caller parameters for `parse_cull_options`."""
 
     mode: str
     clearance_m: float
@@ -106,47 +104,21 @@ def _dist_tol(scale: float) -> float:
     return _F32_DIST_TOL_SCALE * max(1.0, abs(scale))
 
 
-def _parse_finite_float(name: str, value: Any) -> float:
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
-        message = f"{name} must be a real number, got {type(value).__name__}"
-        raise TypeError(message)
-    out = float(value)
-    if not math.isfinite(out):
-        message = f"{name} must be finite, got {value!r}"
+def _ray_options(raw: RawCullParams) -> RayOptions:
+    if raw.max_distance_m is not None and raw.clearance_m > raw.max_distance_m:
+        message = (
+            f"clearance_m ({raw.clearance_m:g}) must be <= max_distance_m ({raw.max_distance_m:g}) in mode={raw.mode!r}"
+        )
         raise ValueError(message)
-    return out
-
-
-def _parse_ray_options(raw: RawCullParams, clear_val: float) -> RayOptions:
-    max_dist: float | None = None
-    if raw.max_distance_m is not None:
-        max_dist = _parse_finite_float("max_distance_m", raw.max_distance_m)
-        if max_dist < 0.0:
-            message = f"max_distance_m must be >= 0.0, got {raw.max_distance_m!r}"
-            raise ValueError(message)
     default_cone = _DEFAULT_VISIBILITY_CONE_DEG if raw.mode == "visibility" else 0.0
-    cone_val = default_cone if raw.cone_deg is None else _parse_finite_float("cone_deg", raw.cone_deg)
-    if not (0.0 <= cone_val < _MAX_CONE_DEG):
-        message = f"cone_deg must be in [0, 90), got {raw.cone_deg!r}"
-        raise ValueError(message)
-    cov_val = _parse_finite_float("coverage", raw.coverage)
-    if not (0.0 < cov_val <= 1.0):
-        message = f"coverage must be in (0, 1], got {raw.coverage!r}"
-        raise ValueError(message)
-    if not isinstance(raw.two_sided, bool | np.bool_):
-        message = f"two_sided must be a bool, got {type(raw.two_sided).__name__}"
-        raise TypeError(message)
-    if max_dist is not None and clear_val > max_dist:
-        message = f"clearance_m ({clear_val:g}) must be <= max_distance_m ({max_dist:g}) in mode={raw.mode!r}"
-        raise ValueError(message)
     return RayOptions(
-        clearance_m=clear_val,
-        max_distance_m=max_dist,
-        cone_deg=cone_val,
-        two_sided=bool(raw.two_sided),
-        coverage=cov_val,
-        self_occlude=(raw.mode == "visibility"),
-        multi_ring=(raw.mode == "visibility"),
+        clearance_m=raw.clearance_m,
+        max_distance_m=raw.max_distance_m,
+        cone_deg=default_cone if raw.cone_deg is None else raw.cone_deg,
+        two_sided=raw.two_sided,
+        coverage=raw.coverage,
+        self_occlude=raw.mode == "visibility",
+        multi_ring=raw.mode == "visibility",
     )
 
 
@@ -154,44 +126,25 @@ def _validate_inside_options(raw: RawCullParams) -> None:
     if raw.max_distance_m is not None:
         message = "max_distance_m is only valid for mode='visibility' or mode='rays'"
         raise ValueError(message)
-    if raw.cone_deg is not None and _parse_finite_float("cone_deg", raw.cone_deg) != 0.0:
+    if raw.cone_deg is not None and raw.cone_deg != 0.0:
         message = "cone_deg is only valid for mode='visibility' or mode='rays'"
         raise ValueError(message)
-    if _parse_finite_float("coverage", raw.coverage) != 1.0:
+    if raw.coverage != 1.0:
         message = "coverage is only valid for mode='visibility' or mode='rays'"
         raise ValueError(message)
-    if not isinstance(raw.two_sided, bool | np.bool_):
-        message = f"two_sided must be a bool, got {type(raw.two_sided).__name__}"
-        raise TypeError(message)
-    if bool(raw.two_sided):
+    if raw.two_sided:
         message = "two_sided is only valid for mode='visibility' or mode='rays'"
         raise ValueError(message)
 
 
 def parse_cull_options(raw: RawCullParams) -> CullOptions:
-    """Validate numeric face-culling parameters and return a normalized `CullOptions`."""
-    if raw.mode not in _CULL_MODES:
-        message = f"unknown mode {raw.mode!r}; expected 'visibility', 'rays' or 'inside'"
-        raise ValueError(message)
-    clear_val = _parse_finite_float("clearance_m", raw.clearance_m)
-    rings = raw.margin_rings
-    if isinstance(rings, bool | np.bool_) or not isinstance(rings, int | np.integer) or rings < 0:
-        message = f"margin_rings must be a non-negative integer, got {rings!r}"
-        raise ValueError(message)
-    if raw.mode != "inside":
-        return CullOptions(
-            mode=raw.mode,
-            ray=_parse_ray_options(raw, clear_val),
-            margin_rings=int(rings),
-            tag_name=raw.tag_name,
-        )
-    _validate_inside_options(raw)
-    return CullOptions(
-        mode=raw.mode,
-        ray=RayOptions(clear_val, None, 0.0, two_sided=False),
-        margin_rings=int(rings),
-        tag_name=raw.tag_name,
-    )
+    """Resolve ray defaults and check which options can be used together."""
+    if raw.mode == "inside":
+        _validate_inside_options(raw)
+        ray = RayOptions(raw.clearance_m, None, 0.0, two_sided=False)
+    else:
+        ray = _ray_options(raw)
+    return CullOptions(raw.mode, ray, raw.margin_rings, raw.tag_name)
 
 
 def faces_touching_points(

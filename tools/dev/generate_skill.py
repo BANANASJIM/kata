@@ -67,7 +67,11 @@ def _group_catalog(catalog: dict[str, list[dict[str, str]]]) -> dict[str, list[t
 
 def _constraints(id: str) -> str:
     parts = []
-    for name, parameter in kata.spec(id)["parameters"].items():
+    spec = kata.spec(id)
+    parameters = dict(spec["parameters"])
+    for schema, fields in spec.get("schemas", {}).items():
+        parameters.update({f"{schema}.{name}": field for name, field in fields.items() if "range" in field})
+    for name, parameter in parameters.items():
         if "options" in parameter or "range" in parameter:
             label = parameter["type"]
             if "range" in parameter:

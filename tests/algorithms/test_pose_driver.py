@@ -594,14 +594,15 @@ def test_driver_invalid_controls_turns_and_scalars() -> None:
     rest = _make_helper_rig()
     driver, _ = rig.fit_pose_driver(rest, driver_joints=[], morphs=["a"], scalar_controls={"a": {"load": 1}}, a=rest)
     for bad in (True, np.bool_(0), np.nan, np.inf, "2"):
+        error = ValueError if isinstance(bad, float) else TypeError
         for key in ("radius", "regularization"):
-            with pytest.raises(ValueError, match=key):
+            with pytest.raises(error, match=key):
                 rig.fit_pose_driver(rest, driver_joints=["hinge"], morphs=["a"], a=rest, **{key: bad})
-        with pytest.raises(ValueError, match="scalar_controls"):
+        with pytest.raises(error, match="scalar_controls"):
             rig.fit_pose_driver(rest, driver_joints=[], morphs=["a"], scalar_controls={"a": {"load": bad}}, a=rest)
-        with pytest.raises(ValueError, match="morph_weights"):
+        with pytest.raises(error, match="morph_weights"):
             rig.fit_pose_driver(rest, driver_joints=["hinge"], morph_weights={"a": {"m": bad}}, a=rest)
-        with pytest.raises(ValueError, match="controls"):
+        with pytest.raises(error, match="controls"):
             rig.eval_pose_driver(rest, driver, controls={"load": bad})
         with pytest.raises(ValueError, match="turns"):
             rig.eval_pose_driver(rest, driver, turns={"hinge": {"z": bad}})
@@ -644,9 +645,9 @@ def test_rigid_bind_and_proposal_preserve_inputs_and_region_scope() -> None:
     for key, col in old.items():
         np.testing.assert_array_equal(geo.point[key], col)
     for bad in (True, np.bool_(0)):
-        with pytest.raises(ValueError, match="max_helpers"):
+        with pytest.raises(TypeError, match="max_helpers"):
             rig.propose_helpers(bound, skel, max_helpers=bad, a=sample)
-        with pytest.raises(ValueError, match="min_error_m"):
+        with pytest.raises(TypeError, match="min_error_m"):
             rig.propose_helpers(bound, skel, min_error_m=bad, a=sample)
     with pytest.raises(ValueError, match="region"):
         skin.bind_rigid(geo, skel, joint="root", region="unknown")

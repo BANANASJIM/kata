@@ -1218,13 +1218,13 @@ def test_stroke_validation() -> None:
         sculpt.stroke(g, curve=[[0.0, 0.0, float("nan")], [0.01, 0.0, 0.0]], radius_m=0.01)
     with pytest.raises(TypeError, match="curve"):
         sculpt.stroke(g, curve=[[True, 0.0, 0.0], [0.01, 0.0, 0.0]], radius_m=0.01)
-    with pytest.raises(ValueError, match="positive"):
+    with pytest.raises(ValueError, match=r"radius_m.*> 0"):
         sculpt.stroke(g, curve=line, radius_m=0.0)
     with pytest.raises(ValueError, match="falloff"):
         sculpt.stroke(g, curve=line, radius_m=0.01, falloff=(0.8, 0.2))
     with pytest.raises(ValueError, match="taper"):
         sculpt.stroke(g, curve=line, radius_m=0.01, taper=(0.6, 0.0))
-    with pytest.raises(ValueError, match="non-negative"):
+    with pytest.raises(ValueError, match=r"iterations.*>= 0"):
         sculpt.stroke(g, curve=line, radius_m=0.01, iterations=-1)
     with pytest.raises(TypeError, match="iterations"):
         sculpt.stroke(g, curve=line, radius_m=0.01, iterations=True)

@@ -1115,12 +1115,13 @@ def test_layer_strip_rejects_invalid_lift_and_shares(bad: object) -> None:
     driver = _wall()
     line: dict[str, Any] = {"points": [[0.01, 0.01], [0.03, 0.01]], "width": 0.002}
     opts: dict[str, Any] = {"lift_m": bad}
-    with pytest.raises(ValueError, match="lift_m"):
+    error = ValueError if isinstance(bad, float) else TypeError
+    with pytest.raises(error, match="lift_m"):
         layer_strip(driver, strokes={"line": line}, **opts)
-    with pytest.raises(ValueError, match="lift_m"):
+    with pytest.raises(error, match="lift_m"):
         layer_strip(driver, strokes={"line": {**line, "lift_m": bad}})
     for key in ("rear_share", "under"):
-        with pytest.raises(ValueError, match=key):
+        with pytest.raises(error, match=key):
             layer_strip(driver, strokes={"line": {**line, key: bad}})
 
 
@@ -1996,7 +1997,7 @@ def test_laid_strip_bevel_crowns_curved_brow_without_inversions() -> None:
         assert len(native.intersecting_faces(rib.point["position"], packing.triangles(rib), touch=0.0)["crossing"]) == 0
 
     for bad_bevel in (-0.1, 1.1, True):
-        with pytest.raises(ValueError, match="bevel"):
+        with pytest.raises(TypeError if isinstance(bad_bevel, bool) else ValueError, match="bevel"):
             layer_strip(driver, strokes={"brow": {**base_spec, "bevel": bad_bevel}})
 
 

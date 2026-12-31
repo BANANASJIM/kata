@@ -660,7 +660,7 @@ def test_patch_stitch_id_uv_and_mode_errors() -> None:
         topo.patch_replace(grid, faces="center", patch=good_patch, point_id_start=100)
     with pytest.raises(ValueError, match="collides with surviving"):
         topo.patch_replace(grid, faces="center", patch=good_patch, face_id_start=700)
-    with pytest.raises(ValueError, match="non-negative integer"):
+    with pytest.raises(ValueError, match=r"point_id_start.*integer.*got -1"):
         topo.patch_replace(grid, faces="center", patch=good_patch, point_id_start=-1)
     with pytest.raises(ValueError, match="overflows uint64"):
         topo.patch_replace(grid, faces="center", patch=good_patch, point_id_start=(1 << 64) - 2)
@@ -850,9 +850,10 @@ def test_id_start_validation_on_zero_interior_and_boundary_endpoint_types() -> N
     )
     two_tris = kata.Geometry.polygons([[1, 1, 0], [2, 1, 0], [2, 2, 0], [1, 2, 0]], [[0, 1, 2], [0, 2, 3]], 3)
     for bad_start in (-1, True, 1.5, 1 << 64):
-        with pytest.raises(ValueError, match=r"point_id_start.*(non-negative|overflows)"):
+        error = ValueError if type(bad_start) is int else TypeError
+        with pytest.raises(error, match=r"point_id_start.*integer.*got"):
             topo.patch_replace(grid4, faces=[4], patch=two_tris, point_id_start=bad_start)
-    with pytest.raises(ValueError, match="face_id_start"):
+    with pytest.raises(TypeError, match="face_id_start"):
         topo.patch_replace(grid4, faces=[4], patch=two_tris, face_id_start=True)
     _, ok_rep = topo.patch_replace(grid4, faces=[4], patch=two_tris, point_id_start=5000, face_id_start=9000)
     assert (ok_rep["new_vertices"], ok_rep["new_faces"]) == ([], [9000, 9001])

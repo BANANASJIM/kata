@@ -82,6 +82,16 @@ AT_LEAST_ZERO = Range(ge=0)
 UNIT = Range(ge=0, le=1)
 
 Finite = Annotated[float, Range()]
+
+
+@dataclass(frozen=True)
+class Length:
+    """Fixed number of entries in a sequence that callers can also pass as a list."""
+
+    count: int
+
+
+Vec3 = Annotated[Sequence[Finite], Length(3)]
 Positive = Annotated[float, ABOVE_ZERO]
 NonNegative = Annotated[float, AT_LEAST_ZERO]
 UnitInterval = Annotated[float, UNIT]
@@ -105,9 +115,11 @@ class Constraint:
     bounds: Range | None = None
     options: tuple[Any, ...] = ()
     optional: bool = False
+    size: int | None = None
+    fields: Mapping[str, Constraint] | None = None
     items: Constraint | None = None
     values: Constraint | None = None
-    preserve_int: bool = False
+    preserve_number: bool = False
 
     @classmethod
     def literal(cls, *hints: Any, optional: bool = False) -> Constraint:
@@ -125,6 +137,8 @@ class Constraint:
             if self.bounds and (interval := self.bounds.interval()):
                 label += f" in {interval}" if interval.startswith(("[", "(")) else f" {interval}"
             labels.append(label)
+        if self.fields:
+            labels.append("a mapping")
         if self.items:
             labels.append(
                 "a sequence of such numbers" if labels else f"a sequence with each item matching {self.items.expected}"
@@ -143,19 +157,34 @@ class Constraint:
     def check(self, name: str, given: Any, *, owner: str = "") -> Any:
         if given is None and self.optional:
             return None
-        if self.values and isinstance(given, Mapping):
-            return {
-                key: self.values.check(f"{name}[{reprlib.repr(key)}]", item, owner=owner) for key, item in given.items()
-            }
+        if isinstance(given, Mapping):
+            if self.fields:
+                # Records can be echoed in reports. Preserve their original numbers and containers.
+                for key, rule in self.fields.items():
+                    if key in given:
+                        rule.check(f"{name}.{key}", given[key], owner=owner)
+                return given
+            if self.values:
+                return {
+                    key: self.values.check(f"{name}[{reprlib.repr(key)}]", item, owner=owner)
+                    for key, item in given.items()
+                }
         if self.items and (
             (isinstance(given, Sequence) and not isinstance(given, str | bytes | bytearray))
             or (isinstance(given, np.ndarray) and given.ndim)
         ):
+            if self.size is not None and len(given) != self.size:
+                label = f"parameter {name!r} of {owner!r}" if owner else name
+                message = f"{label} must have {self.size} components, got {len(given)} in {reprlib.repr(given)}"
+                raise ValueError(message)
             items = [self.items.check(f"{name}[{i}]", item, owner=owner) for i, item in enumerate(given)]
             return tuple(items) if isinstance(given, tuple) else items
-        if owner:
-            name = f"parameter {name!r} of {owner!r}"
-        value = given.item() if isinstance(given, np.generic) and given.dtype.kind in "iufbU" else given
+        label = f"parameter {name!r} of {owner!r}" if owner else name
+        return self._single(label, given)
+
+    def _single(self, name: str, given: Any) -> Any:
+        scalar = isinstance(given, np.generic) or (isinstance(given, np.ndarray) and given.ndim == 0)
+        value = given.item() if scalar and given.dtype.kind in "iufbU" else given
         if self.options:
             if any(type(value) is type(opt) and value == opt for opt in self.options):
                 return value
@@ -173,12 +202,12 @@ class Constraint:
         if isinstance(value, bool) or not isinstance(value, int if self.kind is int else (int, float, np.floating)):
             _wrong(name, self.expected, given, wrong_type=True)
         try:
-            value = int(value) if self.preserve_int and isinstance(value, int) else self.kind(value)
+            value = int(value) if self.preserve_number and isinstance(value, int) else self.kind(value)
         except OverflowError:
             _wrong(name, self.expected, given)
         if (isinstance(value, float) and not math.isfinite(value)) or (self.bounds and value not in self.bounds):
             _wrong(name, self.expected, given)
-        return value
+        return given if self.preserve_number else value
 
 
 def real(value: Any, name: str, bounds: Range | None = None) -> float:

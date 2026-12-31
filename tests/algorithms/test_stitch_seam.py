@@ -612,5 +612,5 @@ def test_bridge_loops_attributes_explicit_single_mesh_and_validation() -> None:
     single_open = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     with pytest.raises(ValueError, match="need at least 2"):
         topology.bridge_loops(single_open)
-    with pytest.raises(ValueError, match="rows must be an integer >= 1"):
+    with pytest.raises(ValueError, match=r"rows.*integer >= 1"):
         topology.bridge_loops(low, high, rows=0)

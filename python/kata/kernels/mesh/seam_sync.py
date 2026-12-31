@@ -76,32 +76,6 @@ class RingBand:
         return sum(len(self.rings[r]) for r in range(1, len(self.rings)))
 
 
-def _validate_options(opts: SeamSyncOptions) -> None:
-    if (
-        isinstance(opts.position_blend, bool)
-        or not isinstance(opts.position_blend, int | float)
-        or not math.isfinite(opts.position_blend)
-        or not (0.0 <= float(opts.position_blend) <= 1.0)
-    ):
-        message = f"position_blend must be finite in [0.0, 1.0], got {opts.position_blend!r}"
-        raise ValueError(message)
-    if (
-        isinstance(opts.transition_rings, bool)
-        or not isinstance(opts.transition_rings, int)
-        or opts.transition_rings < 0
-    ):
-        message = f"transition_rings must be a non-negative integer, got {opts.transition_rings!r}"
-        raise ValueError(message)
-    if (
-        isinstance(opts.max_distance_m, bool)
-        or not isinstance(opts.max_distance_m, int | float)
-        or not math.isfinite(opts.max_distance_m)
-        or float(opts.max_distance_m) < 0.0
-    ):
-        message = f"max_distance_m must be finite and >= 0.0, got {opts.max_distance_m!r}"
-        raise ValueError(message)
-
-
 def _select_loops(
     source: SeamMesh,
     target: SeamMesh,
@@ -731,7 +705,6 @@ def sync_seam(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     """Synchronize target open boundary loop positions, corner sharpness, normals, morphs, and skin to source."""
     opts = SeamSyncOptions() if options is None else options
-    _validate_options(opts)
     resolve_s, resolve_t = opts.explicit_loops
     faces_t, loop_s, loop_t = _select_loops(source, target, resolve_s, resolve_t)
 

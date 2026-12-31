@@ -124,7 +124,7 @@ def test_mix_rejects_non_finite_weights_and_degrees(bad: float) -> None:
         expression_mix(binds={"turn": turn(bad)})
     with pytest.raises(ValueError, match=r"\$\.turn\.joints\.head\.degrees.*finite"):
         kata.Data({"turn": turn(bad)})
-    with pytest.raises(ValueError, match="mix weight"):
+    with pytest.raises(ValueError, match=r"mixes\['soft'\]\['turn'\].*finite"):
         expression_mix(binds={"turn": turn(0.0)}, mixes={"soft": {"turn": bad}})
     with pytest.raises(ValueError, match=r"morph expression\.up weight"):
         expression_mix(binds={"up": {"morphs": [{**BIND, "weight": bad}]}})

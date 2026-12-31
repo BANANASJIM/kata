@@ -942,3 +942,26 @@ def test_dynamic_dag_scheduler_in_flight_fp_alias_rank_parity(
     finally:
         kata.algorithm.TABLE.pop(("toy.alias_var", 1), None)
         kata.algorithm.TABLE.pop(("toy.alias_op", 1), None)
+
+
+@pytest.mark.parametrize("declaration", ["flip: bool = 0", "mode: Literal['a', 'b'] = 'auto'"])
+def test_bad_library_default_only_blocks_its_own_step(
+    character: kata.Character, tmp_path: Path, declaration: str
+) -> None:
+    from kata.core.code import Code  # noqa: PLC0415
+    from kata.core.recipe import Step  # noqa: PLC0415
+
+    source = (
+        "from typing import Literal\nfrom kata import Geometry\n"
+        f"def trim(g: Geometry, *, {declaration}) -> Geometry:\n    return g\n"
+    )
+    asset = character.library.add("trim", Code(source), kind="algorithm", extra={"entry": "trim"}, **toy.ABOUT)
+    step = Step("old", "trim", origin="library", sha256=asset.sha256, writes={"result": "out"}, live={"g": "M"})
+    saved = kata.Character(character.library, character.recipe.append(step), character.store)
+    path = tmp_path / "saved"
+    kata.save(saved, path, cache="none")
+    with pytest.warns(kata.StepWarning, match=r"old: pending.*default for parameter"):
+        opened = kata.open(path, character.library, cache=False)
+    assert opened.pending == ["old"]
+    assert toy.xs(opened["M"]) == toy.xs(character["M"])
+    assert declaration.split(":", maxsplit=1)[0] in str(opened.warnings)

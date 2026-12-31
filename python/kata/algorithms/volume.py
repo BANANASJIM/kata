@@ -1,6 +1,5 @@
 """Volumetric tetrahedral meshing, explicit volume construction, interior updates and quality queries."""
 
-import math
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
@@ -9,6 +8,7 @@ from numpy.typing import NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
+from kata.core.arguments import NonNegativeInt, Positive, Vec3
 from kata.core.value import Data, Geometry
 from kata.kernels import cage as cage_kernel
 from kata.kernels import native, tet
@@ -20,19 +20,8 @@ _MODULI_COLS = 2
 _FIBER_EPS = 1e-12
 _ENCLOSE_MAX_EXPAND_ROUNDS = 6
 _ENCLOSE_PAD_FRACTION = 0.25
-_ON_INVERSION_MODES = frozenset({"remesh", "error", "warn"})
+_Moduli = tuple[Positive, Positive]
 _TRANSFER_PAIR_BUDGET = 1_000_000
-
-
-def _validate_positive(name: str, value: float) -> float:
-    if isinstance(value, bool | np.bool_):
-        msg = f"{name} must be a positive finite number, not bool"
-        raise TypeError(msg)
-    val = float(value)
-    if not math.isfinite(val) or val <= 0.0:
-        msg = f"{name} must be positive and finite, got {value}"
-        raise ValueError(msg)
-    return val
 
 
 def _validate_fiber(fiber: Any, n_cells: int | None) -> NDArray[np.float64]:
@@ -184,12 +173,12 @@ def _transfer_cell_fields(  # noqa: PLR0913
 def tet_mesh(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    max_edge_m: float | None = None,
-    min_edge_m: float | None = None,
-    size_factor: float = 1.0,
+    max_edge_m: Positive | None = None,
+    min_edge_m: Positive | None = None,
+    size_factor: Positive = 1.0,
     optimize: bool = True,
-    fiber: Any = (1.0, 0.0, 0.0),
-    stretch: float = 1.0,
+    fiber: Vec3 = (1.0, 0.0, 0.0),
+    stretch: Positive = 1.0,
 ) -> tuple[Data, dict[str, Any]]:
     """Generate a boundary-conforming tetrahedral `Volume` `Data` inside a closed surface `geometry`.
 
@@ -207,22 +196,18 @@ def tet_mesh(  # noqa: PLR0913
     >>> vol.value["kind"], report["rest_quality"]["inverted"]
     ('volume', [])
     """
-    max_e = None if max_edge_m is None else _validate_positive("max_edge_m", max_edge_m)
-    min_e = None if min_edge_m is None else _validate_positive("min_edge_m", min_edge_m)
-    if max_e is not None and min_e is not None and min_e > max_e:
-        msg = f"min_edge_m ({min_e}) must be <= max_edge_m ({max_e})"
+    if max_edge_m is not None and min_edge_m is not None and min_edge_m > max_edge_m:
+        msg = f"min_edge_m ({min_edge_m}) must be <= max_edge_m ({max_edge_m})"
         raise ValueError(msg)
-    factor = _validate_positive("size_factor", size_factor)
-    stretch_val = _validate_positive("stretch", stretch)
     fiber_arr = _validate_fiber(fiber, None)
     point_ids, rest_pos, curr_pos, tris = _check_surface_for_meshing(geometry)
 
     meshed = tet.tetrahedralize(
         rest_pos,
         tris,
-        max_edge_m=max_e,
-        min_edge_m=min_e,
-        size_factor=factor,
+        max_edge_m=max_edge_m,
+        min_edge_m=min_edge_m,
+        size_factor=size_factor,
         optimize=optimize,
     )
     cells = np.ascontiguousarray(meshed["cells"], dtype=np.uint32)
@@ -241,9 +226,9 @@ def tet_mesh(  # noqa: PLR0913
 
     mesher_meta = {
         **meshed["backend"],
-        "max_edge_m": max_e,
-        "min_edge_m": min_e,
-        "size_factor": factor,
+        "max_edge_m": max_edge_m,
+        "min_edge_m": min_edge_m,
+        "size_factor": size_factor,
         "optimize": bool(optimize),
     }
     volume = _pack_volume_data(
@@ -255,7 +240,7 @@ def tet_mesh(  # noqa: PLR0913
         interior_rest=interior_rest,
         interior_position=interior_position,
         fiber=fiber_arr,
-        stretch=stretch_val,
+        stretch=stretch,
         mesher=mesher_meta,
     )
     report = {
@@ -326,7 +311,7 @@ def tet_volume(  # noqa: PLR0913
     interior_rest: Any = None,
     interior_position: Any = None,
     fiber: Any = (1.0, 0.0, 0.0),
-    stretch: float = 1.0,
+    stretch: Positive = 1.0,
     cell_moduli_pa: Any = None,
 ) -> tuple[Data, dict[str, Any]]:
     """Construct a validated `Volume` `Data` from explicit tetrahedral `cells` and optional interior nodes.
@@ -352,7 +337,6 @@ def tet_volume(  # noqa: PLR0913
     tris = np.ascontiguousarray(packing.triangles(geometry), dtype=np.uint32)
 
     cells_u32, int_rest = _parse_explicit_cells_and_interior(cells, interior_rest)
-    stretch_val = _validate_positive("stretch", stretch)
     fiber_arr = _validate_fiber(fiber, len(cells_u32))
     moduli_arr = _validate_cell_moduli(cell_moduli_pa, len(cells_u32))
 
@@ -387,7 +371,7 @@ def tet_volume(  # noqa: PLR0913
         interior_rest=int_rest,
         interior_position=int_pos,
         fiber=fiber_arr,
-        stretch=stretch_val,
+        stretch=stretch,
         mesher={"name": "explicit"},
         cell_moduli_pa=moduli_arr,
     )
@@ -583,7 +567,7 @@ def tet_update(
     volume: Data,
     geometry: Geometry,
     *,
-    untangle_iters: int = 32,
+    untangle_iters: NonNegativeInt = 32,
     on_inversion: Literal["remesh", "error", "warn"] = "remesh",
 ) -> tuple[Data, dict[str, Any]]:
     """Propagate surface rest and pose edits on `geometry` into a `Volume` `Data`'s interior nodes.
@@ -605,12 +589,6 @@ def tet_update(
     >>> report["rest"]["stage"], round(float(updated.arrays["interior_rest"][0, 0]), 4)
     ('harmonic', 0.05)
     """
-    if on_inversion not in _ON_INVERSION_MODES:
-        msg = f"unknown on_inversion {on_inversion!r}; expected 'remesh', 'error' or 'warn'"
-        raise ValueError(msg)
-    if untangle_iters < 0:
-        msg = f"untangle_iters must be nonnegative, got {untangle_iters}"
-        raise ValueError(msg)
 
     packed = packing.from_volume(volume, geometry)
     old_surf_rest = packed["surface_rest"]
@@ -715,26 +693,6 @@ def tet_quality(volume: Data, geometry: Geometry | None = None) -> dict[str, Any
     }
 
 
-def _validate_modulus_pair(name: str, value: Any) -> tuple[float, float]:
-    if isinstance(value, str | bytes | bytearray | Mapping):
-        msg = f"{name} must be a 2-element sequence [mu_pa, kappa_pa]"
-        raise TypeError(msg)
-    if isinstance(value, np.ndarray):
-        if value.ndim != 1 or len(value) != _MODULI_COLS:
-            msg = f"{name} must have length 2 [mu_pa, kappa_pa]; got shape {value.shape}"
-            raise ValueError(msg)
-        items: list[Any] = value.tolist()
-    elif isinstance(value, Sequence):
-        if len(value) != _MODULI_COLS:
-            msg = f"{name} must have length 2 [mu_pa, kappa_pa]; got length {len(value)}"
-            raise ValueError(msg)
-        items = list(value)
-    else:
-        msg = f"{name} must be a 2-element sequence [mu_pa, kappa_pa]"
-        raise TypeError(msg)
-    return _validate_positive(f"{name}[0]", items[0]), _validate_positive(f"{name}[1]", items[1])
-
-
 def _flatten_ndarray_pin_ids(geometry: Geometry, pins: NDArray[Any]) -> Any:
     if pins.ndim not in (1, _NDIM_2D):
         return pins
@@ -793,9 +751,9 @@ def moduli_from_pins(  # noqa: PLR0913
     geometry: Geometry,
     *,
     pins: Any,
-    pin_moduli_pa: Sequence[float],
-    core_moduli_pa: Sequence[float],
-    transition_m: float,
+    pin_moduli_pa: _Moduli,
+    core_moduli_pa: _Moduli,
+    transition_m: Positive,
 ) -> tuple[Data, dict[str, Any]]:
     """Assign spatially varying per-tetrahedron moduli transitioning smoothly from pinned boundary nodes.
 
@@ -822,9 +780,6 @@ def moduli_from_pins(  # noqa: PLR0913
     >>> graded.arrays["cell_moduli_pa"].shape, report["pin_count"], report["pinned_tets"]
     ((1, 2), 3, 1)
     """
-    pin_pair = _validate_modulus_pair("pin_moduli_pa", pin_moduli_pa)
-    core_pair = _validate_modulus_pair("core_moduli_pa", core_moduli_pa)
-    width_m = _validate_positive("transition_m", transition_m)
 
     packed = packing.from_volume(volume, geometry)
     point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
@@ -850,9 +805,9 @@ def moduli_from_pins(  # noqa: PLR0913
         all_rest,
         cells,
         unique_pin_rows,
-        pin_moduli_pa=pin_pair,
-        core_moduli_pa=core_pair,
-        transition_m=width_m,
+        pin_moduli_pa=pin_moduli_pa,
+        core_moduli_pa=core_moduli_pa,
+        transition_m=transition_m,
     )
     tris = np.ascontiguousarray(packing.triangles(geometry), dtype=np.uint32)
     out = _pack_volume_data(
@@ -1051,10 +1006,10 @@ def enclosing_cage(  # noqa: PLR0913
     ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     faces: str | Sequence[int] | NDArray[np.uint64] | None = None,
-    outer_margin_m: float = 0.008,
-    inner_margin_m: float = 0.008,
-    smooth_iters: int = 2,
-    target_edge_m: float | None = None,
+    outer_margin_m: Positive = 0.008,
+    inner_margin_m: Positive = 0.008,
+    smooth_iters: NonNegativeInt = 2,
+    target_edge_m: Positive | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Construct a watertight outward-oriented enclosing surface shell around a geometry or sub-surface.
 
@@ -1074,13 +1029,6 @@ def enclosing_cage(  # noqa: PLR0913
     >>> report["watertight"], report["open_edges"], report["coverage"]
     (True, 0, 1.0)
     """
-    outer_m = _validate_positive("outer_margin_m", outer_margin_m)
-    inner_m = _validate_positive("inner_margin_m", inner_margin_m)
-    if isinstance(smooth_iters, bool | np.bool_) or not isinstance(smooth_iters, int | np.integer) or smooth_iters < 0:
-        msg = f"smooth_iters must be a non-negative integer, got {smooth_iters!r}"
-        raise ValueError(msg)
-    s_iters = int(smooth_iters)
-    target_edge = None if target_edge_m is None else _validate_positive("target_edge_m", target_edge_m)
 
     positions, sel_tris, target_pts = _select_enclosing_surface(geometry, ids=ids, region=region, faces=faces)
     welded_pos, welded_tris = cage_kernel.weld_triangles(positions, sel_tris)
@@ -1093,10 +1041,10 @@ def enclosing_cage(  # noqa: PLR0913
         chosen_v, shell_t = _build_component_cage(
             welded_pos[comp_verts],
             comp_tris,
-            outer_m=outer_m,
-            inner_m=inner_m,
-            smooth_iters=s_iters,
-            target_edge=target_edge,
+            outer_m=outer_margin_m,
+            inner_m=inner_margin_m,
+            smooth_iters=smooth_iters,
+            target_edge=target_edge_m,
         )
         shell_vert_parts.append(chosen_v)
         shell_tri_parts.append(shell_t + np.uint32(vert_offset))

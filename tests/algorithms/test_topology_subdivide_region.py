@@ -459,7 +459,7 @@ def test_subdivide_region_validation_errors() -> None:
         topo.subdivide_region(grid, ids=[700], levels=0)
     with pytest.raises(ValueError, match="levels"):
         topo.subdivide_region(grid, ids=[700], levels=4)
-    with pytest.raises(ValueError, match="levels"):
+    with pytest.raises(TypeError, match="levels"):
         topo.subdivide_region(grid, ids=[700], levels=True)
     with pytest.raises(ValueError, match="mode"):
         topo.subdivide_region(grid, ids=[700], mode="4x")

@@ -272,7 +272,7 @@ def test_twist_chain_refuses_what_it_cannot_share_out() -> None:
     with pytest.raises(ValueError, match="share a pivot"):
         rig.twist_chain(s, "c", "same")
     for count in (0, 1.5, True):
-        with pytest.raises(ValueError, match="count"):
+        with pytest.raises(ValueError if type(count) is int else TypeError, match="count"):
             rig.twist_chain(s, "a", "b", count=count)
     for weights in ([0.5], [0.5, 1.5], [-0.1, 0.5], [0.5, float("nan")]):
         with pytest.raises(ValueError, match="weights"):

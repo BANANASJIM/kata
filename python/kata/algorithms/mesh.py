@@ -3,13 +3,14 @@
 import functools
 import itertools
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import PointRows, points_from, query, register
+from kata.core.arguments import Finite, NonNegative, NonNegativeInt, Positive, Range, UnitInterval
 from kata.core.value import Data, Geometry, Skeleton, require_geometry
 from kata.geometry import transfer
 from kata.kernels import native
@@ -285,7 +286,7 @@ def locate(
 
 @query(id="intersecting_faces")
 def intersecting_faces(
-    a: Geometry, b: Geometry | None = None, *, touch: float | None = None
+    a: Geometry, b: Geometry | None = None, *, touch: Finite | None = None
 ) -> dict[str, NDArray[np.uint64]]:
     """Where a surface passes through itself, or through `b`: pairs of stable face IDs, each pair once.
 
@@ -315,9 +316,9 @@ def intersecting_pairs(  # noqa: PLR0913
     *,
     pairs: Sequence[tuple[str, str]] | None = None,
     self_check: bool = False,
-    touch: float | None = None,
+    touch: NonNegative | None = None,
     detail: bool = False,
-    max_pairs: int = 32,
+    max_pairs: NonNegativeInt = 32,
 ) -> dict[str, Any]:
     """Batched triangle intersection checks across named geometries, building each BVH once in parallel.
 
@@ -336,9 +337,6 @@ def intersecting_pairs(  # noqa: PLR0913
     >>> list(res["pairs"]), res["pairs"][("a", "b")]["crossing"].tolist()
     ([('a', 'b')], [[0, 0]])
     """
-    if isinstance(max_pairs, bool) or not isinstance(max_pairs, int) or max_pairs < 0:
-        message = f"max_pairs must be a non-negative integer, got {max_pairs!r}"
-        raise ValueError(message)
     names = sorted(geometries)
     for name in names:
         geom = geometries[name]
@@ -448,10 +446,10 @@ def seam_check(  # noqa: PLR0913
     *,
     loop_a: str | Sequence[str] | selection.Selector | ArrayLike | None = None,
     loop_b: str | Sequence[str] | selection.Selector | ArrayLike | None = None,
-    tolerance_m: float = 1e-5,
+    tolerance_m: Finite = 1e-5,
     check_subd: bool = False,
     partial: bool = False,
-    expected_open_loops: int | None = None,
+    expected_open_loops: NonNegativeInt | None = None,
 ) -> dict[str, Any]:
     """Validate two open polygon geometries across an open boundary interface before welding.
 
@@ -507,13 +505,13 @@ def seam_sync(  # noqa: PLR0913
     source_loop: str | Sequence[str] | selection.Selector | ArrayLike | None = None,
     target_loop: str | Sequence[str] | selection.Selector | ArrayLike | None = None,
     sync_position: bool = True,
-    position_blend: float = 1.0,
+    position_blend: UnitInterval = 1.0,
     sync_normal: bool = True,
     sync_outline_normal: bool = True,
     sync_skin: bool = True,
     pin_morphs: bool = True,
-    transition_rings: int = 1,
-    max_distance_m: float = 0.02,
+    transition_rings: NonNegativeInt = 1,
+    max_distance_m: NonNegative = 0.02,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Fit the open border of `target` to that of `source`, closing the gap at a neck or wrist; no point or ID changes.
 
@@ -601,10 +599,10 @@ def stitch_seam(  # noqa: PLR0913
     part_loop: str | Sequence[str] | selection.Selector | ArrayLike | None = None,
     align: Literal["similarity", "rigid", "none"] = "similarity",
     mode: Literal["weld", "keep_split"] = "weld",
-    balance: float = 0.0,
+    balance: UnitInterval = 0.0,
     normal_mode: Literal["average", "host", "part"] = "average",
     skin_mode: Literal["blend", "host", "part"] = "blend",
-    transition_rings: int = 2,
+    transition_rings: NonNegativeInt = 2,
     sync_uv_orientation: bool = True,
     check_subd: bool = False,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
@@ -698,7 +696,7 @@ def intersecting_faces_diff(
     before_b: Geometry | None = None,
     after_b: Geometry | None = None,
     *,
-    touch: float | None = None,
+    touch: Finite | None = None,
 ) -> dict[str, Any]:
     """Compare crossing and touching polygon face pairs before and after an edit by stable face ID.
 
@@ -885,7 +883,7 @@ def _eval_named_subd_boundary(
 @register(id="combine", point_sources=_part_sources)
 def combine(
     *,
-    weld_tolerance_m: float | None = None,
+    weld_tolerance_m: NonNegative | None = None,
     validate_seams: bool = True,
     check_subd: bool = False,
     tag_parts: bool = True,
@@ -920,7 +918,7 @@ def combine(
         if not isinstance(geom, Geometry):
             message = f"part {name!r} must be a Geometry, got {type(geom).__name__}"
             raise TypeError(message)
-    names, tol = mesh_combine.validate_combine_params(list(parts), weld_tolerance_m, order)
+    names = mesh_combine.part_order(list(parts), order)
     geoms = [parts[name] for name in names]
     ctx = mesh_combine.CombineContext(
         names,
@@ -930,7 +928,7 @@ def combine(
         functools.partial(_part_vertex_normals, geoms),
     )
     subd_eval = functools.partial(_eval_named_subd_boundary, parts) if check_subd else None
-    options = mesh_assemble.AssembleOptions(tol, validate_seams, tag_parts, subd_eval)
+    options = mesh_assemble.AssembleOptions(weld_tolerance_m, validate_seams, tag_parts, subd_eval)
     tables, report = mesh_assemble.assemble_combined(ctx, [_seam_mesh(g) for g in geoms], options)
     return Geometry(**tables), report
 
@@ -1190,14 +1188,14 @@ def cull_faces(  # noqa: PLR0913
     cover: Geometry | Sequence[Geometry] | None = None,
     *,
     mode: Literal["visibility", "rays", "inside"] = "visibility",
-    clearance_m: float = 0.0,
-    max_distance_m: float | None = None,
-    cone_deg: float | None = None,
-    coverage: float = 1.0,
+    clearance_m: Finite = 0.0,
+    max_distance_m: NonNegative | None = None,
+    cone_deg: Annotated[float, Range(ge=0, lt=90)] | None = None,
+    coverage: Annotated[float, Range(gt=0, le=1)] = 1.0,
     two_sided: bool = False,
     cover_region: str | Sequence[str] | None = None,
     protect: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None,
-    margin_rings: int = 0,
+    margin_rings: NonNegativeInt = 0,
     tag_only: str | None = None,
     **more_covers: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -1497,9 +1495,9 @@ def _landmark_place(name: str, given: ArrayLike) -> NDArray[np.float64]:
 def symmetry_map(
     geometry: Geometry,
     *,
-    axis: str = "x",
-    center: float = 0.0,
-    tolerance_m: float = 1e-4,
+    axis: Literal["x", "y", "z"] = "x",
+    center: Finite = 0.0,
+    tolerance_m: Positive = 1e-4,
 ) -> dict[str, Any]:
     """Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`.
 
@@ -1675,7 +1673,7 @@ def _boundary_distribution(values: list[dict[str, Any]], pitches: list[float]) -
 def _boundary_rhythm(
     geometry: Geometry, axes: tuple[Sequence[float], Sequence[float]], band: tuple[float, float] | None, eps: float
 ) -> dict[str, Any]:
-    along, across = (_unit_direction(axis, "projection axis") for axis in axes)
+    along, across = (_unit_direction(axis, f"axes[{i}]") for i, axis in enumerate(axes))
     if not np.isclose(along @ across, 0, atol=1e-8):
         msg = "along and across axes must be orthogonal"
         raise ValueError(msg)
@@ -1854,16 +1852,13 @@ def _track_rhythm(
     support: Geometry | None,
     mirror_plane: tuple[Sequence[float], float] | None,
 ) -> dict[str, Any]:
-    if samples < _MIN_TRACK_SAMPLES:
-        msg = "samples must be at least two"
-        raise ValueError(msg)
     stations = np.linspace(0.0, 1.0, samples)
     surface = None if support is None or "size" not in support.face else packing.from_geometry(support)
     prepared = {name: _track_samples(geometry, source, stations, surface) for name, source in tracks.items()}
     normal = None
     offset = 0.0
     if mirror_plane is not None:
-        normal, offset = _unit_direction(mirror_plane[0], "mirror plane"), float(mirror_plane[1])
+        normal, offset = _unit_direction(mirror_plane[0], "mirror_plane[0]"), float(mirror_plane[1])
         if not np.isfinite(offset):
             msg = "mirror plane offset must be finite"
             raise ValueError(msg)
@@ -1899,9 +1894,9 @@ def repetition_report(  # noqa: PLR0913
     *,
     axes: tuple[Sequence[float], Sequence[float]] | None = None,
     band: tuple[float, float] | None = None,
-    flat_eps: float = 0.0,
+    flat_eps: NonNegative = 0.0,
     tracks: Mapping[str, _Track] | None = None,
-    samples: int = 64,
+    samples: Annotated[int, Range(ge=_MIN_TRACK_SAMPLES)] = 64,
     support: Geometry | None = None,
     mirror_plane: tuple[Sequence[float], float] | None = None,
 ) -> dict[str, Any]:
@@ -1924,9 +1919,6 @@ def repetition_report(  # noqa: PLR0913
     """
     result = {}
     if axes is not None:
-        if not np.isfinite(flat_eps) or flat_eps < 0:
-            msg = "flat_eps must be finite and non-negative"
-            raise ValueError(msg)
         result["boundary"] = _boundary_rhythm(geometry, axes, band, flat_eps)
     if tracks is not None:
         result["tracks"] = _track_rhythm(geometry, tracks, samples, support, mirror_plane)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired, TypedDict
 
 import numpy as np
 import pytest
@@ -280,3 +280,61 @@ def test_whole_and_endpoints_are_both_reported() -> None:
 def test_nested_error_names_the_offending_element() -> None:
     with pytest.raises(ValueError, match=r"flute_depth\['default'\]\[1\].*hair_canopy.*\[0, 1\], got -0.2"):
         hair.hair_canopy(toy.points(0), flute_depth={"default": [0.1, -0.2]})
+
+
+class _Stop(TypedDict):
+    at: Annotated[float, Range(ge=0, le=1)]
+    width: NotRequired[Positive]
+
+
+class _Ramp(TypedDict):
+    stops: Sequence[_Stop]
+
+
+def test_checked_fields_work_in_nested_and_optional_records() -> None:
+    def paint(ramp: _Ramp, stop: _Stop | None = None) -> kata.Data:
+        return kata.Data([ramp, stop])
+
+    alg = kata.algorithm.Algorithm("paint", 1, paint, "0" * 64)
+    stop = alg.spec["schemas"]["_Stop"]
+    assert stop["at"] == {"type": "float", "required": True, "range": "[0, 1]"}
+    assert stop["width"] == {"type": "float", "required": False, "range": "> 0"}
+    assert alg({"stops": [{"at": 1}]}).value[0]["stops"][0]["at"] == 1
+    with pytest.raises(ValueError, match=r"ramp.stops\[0\].at.*\[0, 1\].*7"):
+        alg({"stops": [{"at": 7}]})
+    with pytest.raises(TypeError, match=r"stop.width.*> 0.*True"):
+        alg({"stops": []}, {"at": 0.5, "width": True})
+
+
+def test_vector_length_names_the_callers_argument(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"wave_axis.*curve_field_deform.*3 components.*got 2") as direct:
+        curve.curve_field_deform(toy.points(0), wave_axis=[1, 2])
+    with pytest.raises(kata.Refused) as edited:
+        kata.Character(toy.library(tmp_path)).apply(curve.curve_field_deform, "out", wave_axis=[1, 2])
+    assert str(edited.value) == str(direct.value)
+
+
+def test_variadic_records_with_ranges_fail_at_registration() -> None:
+    def sample(**stops: _Stop) -> kata.Data:
+        return kata.Data(stops)
+
+    with pytest.raises(TypeError, match=r"stops.*Range.*named parameter"):
+        kata.algorithm.Algorithm("sample", 1, sample, "0" * 64)
+
+
+def test_record_checks_preserve_values_reported_by_the_call() -> None:
+    def sample(stop: _Stop) -> kata.Data:
+        return kata.Data(stop)
+
+    alg = kata.algorithm.Algorithm("sample", 1, sample, "0" * 64)
+    assert type(alg({"at": 1}).value["at"]) is int
+
+
+def test_solver_field_and_vector_limits_precede_the_solve() -> None:
+    from kata.algorithms import simulate  # noqa: PLC0415
+
+    assert kata.spec("soft_solve")["schemas"]["SoftSolverSpec"]["attempts"]["range"] == "[1, 4294967295]"
+    with pytest.raises(ValueError, match=r"solver.attempts.*got 0"):
+        simulate.soft_solve(bodies={}, iterations=1, tolerance_n=1e-3, solver={"attempts": 0})
+    with pytest.raises(ValueError, match=r"gravity.*3 components.*got 2"):
+        simulate.soft_solve(bodies={}, iterations=1, tolerance_n=1e-3, gravity=[1, 2])

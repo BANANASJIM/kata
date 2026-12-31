@@ -12,7 +12,6 @@ if TYPE_CHECKING:
     from numpy.typing import ArrayLike, NDArray
 
 AXES: dict[str, int] = {"x": 0, "y": 1, "z": 2}
-SOURCES: frozenset[str] = frozenset({"average", "positive", "negative"})
 _MIN_CELL_M = 1e-6
 _CELL_PAD = 1.0 + 1e-6
 _TIE_EPS = 1e-9
@@ -91,23 +90,6 @@ def validate_finite_float(value: Any, name: str, *, positive: bool = False) -> f
         message = f"{name} must be {qualifier}, got {value!r}"
         raise ValueError(message)
     return out
-
-
-def validate_source(source: str) -> str:
-    """Validate bilateral symmetrization source mode."""
-    if not isinstance(source, str) or source not in SOURCES:
-        message = f"source must be one of {sorted(SOURCES)}, got {source!r}"
-        raise ValueError(message)
-    return source
-
-
-def validate_blend(blend: Any) -> float:
-    """Validate blend factor in `[0.0, 1.0]`."""
-    val = validate_finite_float(blend, "blend")
-    if not (0.0 <= val <= 1.0):
-        message = f"blend must be in [0.0, 1.0], got {blend!r}"
-        raise ValueError(message)
-    return val
 
 
 def polygon_edges(corner_points: ArrayLike, face_sizes: ArrayLike) -> NDArray[np.uint32]:

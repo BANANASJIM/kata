@@ -10,6 +10,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import PointRows, points_from, query, register
+from kata.core.arguments import Finite, NonNegative, NonNegativeInt, Positive, UnitInterval, real
 from kata.core.value import Data, Geometry, contains_bool, point_maximum
 from kata.geometry import move, transfer
 from kata.geometry.folds import check_folds
@@ -30,13 +31,13 @@ _CENTER_MATCH_TOL = 1e-9
 @register(id="set_stiffness", point_sources=points_from("geometry"))
 def set_stiffness(  # noqa: PLR0913
     geometry: Geometry,
-    value: float = 1.0,
+    value: UnitInterval = 1.0,
     *,
     region: str | None = None,
     ids: Any = None,
     near: Geometry | Sequence[Geometry] | None = None,
-    near_m: float = 0.005,
-    far_m: float = 0.025,
+    near_m: NonNegative = 0.005,
+    far_m: Positive = 0.025,
     mode: Literal["replace", "max", "min", "add"] = "max",
 ) -> tuple[Geometry, dict[str, Any]]:
     """Set point stiffness from 0 (fully compliant, the default field) to 1 (rigid).
@@ -58,11 +59,8 @@ def set_stiffness(  # noqa: PLR0913
     if not {"id", "position"} <= geometry.point.keys():
         message = "geometry must have point IDs and positions"
         raise ValueError(message)
-    value = selection.validate_unit_float(value, "value")
-    near_m = selection.finite_real(near_m, "near_m")
-    far_m = selection.finite_real(far_m, "far_m")
-    if not 0 <= near_m <= far_m or far_m == 0:
-        message = "require 0 <= near_m <= far_m and far_m > 0"
+    if near_m > far_m:
+        message = "require near_m <= far_m"
         raise ValueError(message)
     if sum(arg is not None for arg in (ids, region, near)) > 1:
         message = "give at most one of region, ids or near"
@@ -149,9 +147,6 @@ def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> 
     """
     mat = _parse_transform_matrix(matrix)
     return move.by_matrix(geometry, mat[:3, :3], mat[:3, 3], update_rest=update_rest)
-
-
-_MATCH_MODES = frozenset({"auto", "id", "topology"})
 
 
 _MISSING_PREVIEW = 8
@@ -265,10 +260,6 @@ def _topology_mismatch(before: Geometry, after: Geometry, *, by_id: bool = False
 
 
 def _capture_pairs(before: Geometry, after: Geometry, match: str) -> list[tuple[int, int, int]]:
-    if match not in _MATCH_MODES:
-        message = f"unknown match mode {match!r}; expected 'auto', 'id', or 'topology'"
-        raise ValueError(message)
-
     before_ids = before.point["id"]
     before_rows = packing.rows_by_id(before_ids)
 
@@ -375,7 +366,7 @@ def capture_offset(
     return {
         "ids": np.asarray(ids, dtype=np.uint64),
         "delta": np.asarray(local, dtype=np.float64).reshape(-1, 3),
-        "world": np.asarray(world, dtype=np.float64).reshape(-1, 3),
+        "world": _offset_vectors(world, "world"),
         "anchors": {
             "face_ids": np.asarray(faces, dtype=np.uint64),
             "triangles": np.asarray(tris, dtype=np.uint32),
@@ -494,17 +485,20 @@ def _parse_anchors(anchors: Mapping[str, Any] | None, count: int) -> _ParsedAnch
     )
 
 
+def _offset_vectors(values: Any, name: str) -> NDArray[np.float64]:
+    try:
+        return np.asarray(values, dtype=np.float64).reshape(-1, 3)
+    except ValueError as error:
+        message = f"{name} needs one or more 3-component vectors, got {error}"
+        raise ValueError(message) from error
+
+
 def _parse_offset_inputs(
-    geometry: Geometry, ids: Any, delta: Any, world: Any, frame: str
+    geometry: Geometry, ids: Any, delta: Any, world: Any
 ) -> tuple[NDArray[np.uint64], NDArray[np.float64], NDArray[np.float64] | None]:
-    if frame not in ("surface", "world"):
-        message = f"unknown frame {frame!r}; expected 'surface' or 'world'"
-        raise ValueError(message)
-    raw_delta = np.asarray(delta, dtype=np.float64).reshape(-1, 3)
+    raw_delta = _offset_vectors(delta, "delta")
     if world is not None:
-        _, world = selection.point_ids_of(
-            geometry, ids, np.asarray(world, dtype=np.float64).reshape(-1, 3), label="ids"
-        )
+        _, world = selection.point_ids_of(geometry, ids, _offset_vectors(world, "world"), label="ids")
     ids, raw_delta = selection.point_ids_of(geometry, ids, raw_delta, label="ids")
     ids_arr = packing.parse_uint64_ids(ids, name="ids")
     delta_arr = np.broadcast_to(raw_delta, (len(ids_arr), 3)) if len(ids_arr) else np.empty((0, 3))
@@ -555,7 +549,7 @@ def offset(  # noqa: PLR0913
     >>> out.point["position"][0].tolist(), report["moved"]
     ([0.0, 0.0, 0.5], 1)
     """
-    ids_arr, delta_arr, world_arr = _parse_offset_inputs(geometry, ids, delta, world, frame)
+    ids_arr, delta_arr, world_arr = _parse_offset_inputs(geometry, ids, delta, world)
     positions = geometry.point["position"].astype(np.float64)
     triangles = packing.triangles_if_any(geometry)
     rows_by_id = packing.rows_by_id(geometry.point["id"])
@@ -653,9 +647,6 @@ def _polygon_edges(geometry: Geometry) -> NDArray[np.uint32]:
 
 
 def _parse_fair_operator(mode: str, radius_m: float | None, relax: float | None) -> tuple[str, float, float]:
-    if mode not in ("cotangent", "uniform"):
-        message = f"unknown mode {mode!r}; expected 'cotangent' or 'uniform'"
-        raise ValueError(message)
     if mode == "cotangent":
         if radius_m is None:
             message = "radius_m is required when mode='cotangent'"
@@ -663,45 +654,12 @@ def _parse_fair_operator(mode: str, radius_m: float | None, relax: float | None)
         if relax is not None:
             message = "relax is only valid when mode='uniform'; omit relax for mode='cotangent'"
             raise ValueError(message)
-        if isinstance(radius_m, bool | np.bool_) or not np.isfinite(radius_m) or radius_m < 0.0:
-            message = "radius_m must be finite and non-negative"
-            raise ValueError(message)
         return mode, float(radius_m), 0.5
     if radius_m is not None:
         message = "radius_m is only valid when mode='cotangent'; omit radius_m for mode='uniform'"
         raise ValueError(message)
     relax_val = 0.5 if relax is None else relax
-    if isinstance(relax_val, bool) or not np.isfinite(relax_val) or not (0.0 <= relax_val <= 1.0):
-        message = "relax must be finite and in [0, 1]"
-        raise ValueError(message)
-    return mode, 0.0, float(relax_val)
-
-
-def _parse_fair_params(
-    preserve_volume: float,
-    iterations: int,
-    boundary: str,
-    transport: str,
-    *,
-    iterations_name: str = "iterations",
-) -> tuple[float, int, bool]:
-    if (
-        isinstance(preserve_volume, bool | np.bool_)
-        or not np.isfinite(preserve_volume)
-        or not (0.0 <= preserve_volume <= 1.0)
-    ):
-        message = "preserve_volume must be finite and in [0, 1]"
-        raise ValueError(message)
-    if isinstance(iterations, bool) or not isinstance(iterations, int | np.integer) or iterations < 0:
-        message = f"{iterations_name} must be a non-negative integer"
-        raise ValueError(message)
-    if boundary not in ("fixed", "free"):
-        message = f"unknown boundary {boundary!r}; expected 'fixed' or 'free'"
-        raise ValueError(message)
-    if transport not in ("surface", "vertex"):
-        message = f"unknown transport {transport!r}; expected 'surface' or 'vertex'"
-        raise ValueError(message)
-    return float(preserve_volume), int(iterations), boundary == "fixed"
+    return mode, 0.0, relax_val
 
 
 def _resolve_fair_weights(
@@ -728,13 +686,13 @@ def _resolve_fair_weights(
 def fair(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    radius_m: float | None = None,
+    radius_m: NonNegative | None = None,
     mode: Literal["cotangent", "uniform"] = "cotangent",
-    relax: float | None = None,
+    relax: UnitInterval | None = None,
     ids: str | Sequence[int] | selection.Selector | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
-    preserve_volume: float = 0.6,
-    iterations: int = 1,
+    preserve_volume: UnitInterval = 0.6,
+    iterations: NonNegativeInt = 1,
     boundary: Literal["fixed", "free"] = "fixed",
     transport: Literal["surface", "vertex"] = "surface",
     folds: Mapping[str, float] | None = None,
@@ -770,7 +728,6 @@ def fair(  # noqa: PLR0913
     (True, 1)
     """
     fair_mode, radius, relax_f = _parse_fair_operator(mode, radius_m, relax)
-    preserve, iters, fix_boundary = _parse_fair_params(preserve_volume, iterations, boundary, transport)
     dense_w, missing = _resolve_fair_weights(geometry, ids, weights)
     warnings: list[str] = []
     if missing:
@@ -785,13 +742,13 @@ def fair(  # noqa: PLR0913
         mode=fair_mode,
         relax=relax_f,
         polygon_sizes=polygon_sizes,
-        preserve_volume=preserve,
-        iterations=iters,
-        fix_boundary=fix_boundary,
+        preserve_volume=preserve_volume,
+        iterations=iterations,
+        fix_boundary=boundary == "fixed",
     )
     report: dict[str, Any] = {**stats, "missing": missing}
     active_param = radius if fair_mode == "cotangent" else relax_f
-    if stats["active"] == 0 and active_param > 0.0 and iters > 0:
+    if stats["active"] == 0 and active_param > 0.0 and iterations > 0:
         warnings.append("fair selected no free vertices")
     if stats["moved"] == 0 or not deltas_f32.any():
         return geometry, report | ({"warnings": warnings} if warnings else {})
@@ -849,7 +806,7 @@ def _check_pairs_plane(pairs: Mapping[str, Any], axis: str, center_val: float) -
         message = f"pairs axis {pairs['axis']!r} does not match axis {axis!r}"
         raise ValueError(message)
     if "center" in pairs:
-        pair_center = symmetry_kernel.validate_finite_float(pairs["center"], "pairs['center']")
+        pair_center = real(pairs["center"], "pairs['center']")
         if not math.isclose(pair_center, center_val, rel_tol=0.0, abs_tol=_CENTER_MATCH_TOL):
             message = f"pairs center {pair_center!r} does not match center {center_val!r}"
             raise ValueError(message)
@@ -980,10 +937,10 @@ def symmetrize(  # noqa: PLR0913
     geometry: Geometry,
     *,
     axis: Literal["x", "y", "z"] = "x",
-    center: float = 0.0,
+    center: Finite = 0.0,
     source: Literal["average", "positive", "negative"] = "average",
-    blend: float = 1.0,
-    tolerance_m: float = 1e-4,
+    blend: UnitInterval = 1.0,
+    tolerance_m: Positive = 1e-4,
     pairs: Mapping[str, Any] | ArrayLike | None = None,
     ids: str | Sequence[int] | selection.Selector | None = None,
     region: str | None = None,
@@ -1012,24 +969,16 @@ def symmetrize(  # noqa: PLR0913
     ([-1.0, 0.0, 0.25], 1, 0.0)
     """
     col = symmetry_kernel.validate_axis(axis)
-    center_val = symmetry_kernel.validate_finite_float(center, "center")
-    tol_val = symmetry_kernel.validate_finite_float(tolerance_m, "tolerance_m", positive=True)
-    src_val = symmetry_kernel.validate_source(source)
-    blend_val = symmetry_kernel.validate_blend(blend)
-    if not isinstance(update_rest, bool | np.bool_):
-        message = f"update_rest must be a bool, got {type(update_rest).__name__}"
-        raise TypeError(message)
-
     dense_w, _ = selection.resolve_point_weights(geometry, ids=ids, region=region, weights=weights)
-    pair_rows, midline_rows = _resolve_symmetry_rows(geometry, pairs, (axis, col, center_val, tol_val))
+    pair_rows, midline_rows = _resolve_symmetry_rows(geometry, pairs, (axis, col, center, tolerance_m))
     n_pts = len(geometry.point["id"])
     unmatched_count = n_pts - _PAIR_COLS * len(pair_rows) - len(midline_rows)
-    eff_weights = blend_val * dense_w
+    eff_weights = blend * dense_w
     old_pos = geometry.point["position"]
     has_targets = len(pair_rows) > 0 or len(midline_rows) > 0
 
-    if n_pts == 0 or blend_val == 0.0 or not has_targets or not bool((eff_weights > 0.0).any()):
-        residual = symmetry_kernel.symmetry_residual(old_pos, pair_rows, midline_rows, col=col, center=center_val)
+    if n_pts == 0 or blend == 0.0 or not has_targets or not bool((eff_weights > 0.0).any()):
+        residual = symmetry_kernel.symmetry_residual(old_pos, pair_rows, midline_rows, col=col, center=center)
         return geometry, {
             "paired": len(pair_rows),
             "midline": len(midline_rows),
@@ -1039,11 +988,11 @@ def symmetrize(  # noqa: PLR0913
             "residual_error_m": residual,
         }
 
-    spec = symmetry_kernel.SymmetrySpec(pair_rows, midline_rows, eff_weights, col, center_val, src_val)
+    spec = symmetry_kernel.SymmetrySpec(pair_rows, midline_rows, eff_weights, col, center, source)
     out, new_pos = _symmetrize_attributes(geometry, spec, update_rest=bool(update_rest))
     deltas = np.linalg.norm(new_pos.astype(np.float64) - old_pos.astype(np.float64), axis=1)
     moved = int(np.any(new_pos != old_pos, axis=1).sum())
-    residual = symmetry_kernel.symmetry_residual(new_pos, pair_rows, midline_rows, col=col, center=center_val)
+    residual = symmetry_kernel.symmetry_residual(new_pos, pair_rows, midline_rows, col=col, center=center)
     return out, {
         "paired": len(pair_rows),
         "midline": len(midline_rows),
@@ -1057,7 +1006,6 @@ def symmetrize(  # noqa: PLR0913
 _RELIEF_KIND = "relief"
 _RELIEF_VERSION = 1
 _RELIEF_FRAMES = frozenset({"tangent", "normal", "world"})
-_RELIEF_SCALE_MODES = frozenset({"preserve", "proportional"})
 _RELIEF_DEFAULT_RADIUS_MULT = 1.5
 _RELIEF_DEFAULT_SMOOTH_ITERS = 2
 _RELIEF_MM_PER_M = 1000.0
@@ -1121,36 +1069,14 @@ def _relief_stats(vectors: NDArray[np.float64]) -> tuple[NDArray[np.bool_], dict
     }
 
 
-def _capture_settings(
-    base: Geometry | None,
-    radius_m: float | None,
-    smooth_iters: int | None,
-    preserve_volume: float,
-    boundary: str,
-) -> tuple[float, int, bool]:
-    if base is not None and not isinstance(base, Geometry):
-        message = f"base must be a Geometry or None, got {type(base).__name__}"
-        raise TypeError(message)
-    if base is not None and (radius_m is not None or smooth_iters is not None):
-        message = "pass either base or smoothing parameters (radius_m / smooth_iters), not both"
-        raise ValueError(message)
-    return _parse_fair_params(
-        preserve_volume,
-        _RELIEF_DEFAULT_SMOOTH_ITERS if smooth_iters is None else smooth_iters,
-        boundary,
-        "surface",
-        iterations_name="smooth_iters",
-    )
-
-
 @register(id="capture_relief", parallel=True)
 def capture_relief(  # noqa: PLR0913
     geometry: Geometry,
     base: Geometry | None = None,
     *,
-    radius_m: float | None = None,
-    smooth_iters: int | None = None,
-    preserve_volume: float = 1.0,
+    radius_m: NonNegative | None = None,
+    smooth_iters: NonNegativeInt | None = None,
+    preserve_volume: UnitInterval = 1.0,
     boundary: Literal["fixed", "free"] = "fixed",
     ids: str | Sequence[int] | selection.Selector | None = None,
     region: str | None = None,
@@ -1180,10 +1106,12 @@ def capture_relief(  # noqa: PLR0913
     >>> report["vertices"], round(report["max_mm"], 1)
     (4, 50.0)
     """
-    if frame not in _RELIEF_FRAMES:
-        message = f"unknown frame {frame!r}; expected 'tangent', 'normal', or 'world'"
+    if base is not None and not isinstance(base, Geometry):
+        message = f"base must be a Geometry or None, got {type(base).__name__}"
+        raise TypeError(message)
+    if base is not None and (radius_m is not None or smooth_iters is not None):
+        message = "pass either base or smoothing parameters (radius_m / smooth_iters), not both"
         raise ValueError(message)
-    preserve, iters, fixed = _capture_settings(base, radius_m, smooth_iters, preserve_volume, boundary)
     explicit = _matched_base(geometry, base) if base is not None else None
     mesh = _relief_mesh(geometry, explicit)
     dense, _ = selection.resolve_point_weights(geometry, ids=ids, region=region, weights=weights)
@@ -1197,19 +1125,19 @@ def capture_relief(  # noqa: PLR0913
         if radius_m is None:
             edges = relief_kernel.edge_pairs(mesh.triangles, mesh.polygon_edges)
             radius_m = _RELIEF_DEFAULT_RADIUS_MULT * relief_kernel.mean_edge_length(mesh.positions, edges)
-        _, radius, _ = _parse_fair_operator("cotangent", radius_m, None)
-        settings.update(source="fair", radius_m=radius, smooth_iters=iters, preserve_volume=preserve)
+        iters = _RELIEF_DEFAULT_SMOOTH_ITERS if smooth_iters is None else smooth_iters
+        settings.update(source="fair", radius_m=radius_m, smooth_iters=iters, preserve_volume=preserve_volume)
         base_pos = mesh.positions
         if len(base_pos):
             deltas, _ = native.fair(
                 geometry.point["position"],
                 mesh.triangles.astype(np.uint32),
                 dense.astype(np.float32),
-                radius_m=radius,
+                radius_m=radius_m,
                 polygon_sizes=geometry.face["size"],
-                preserve_volume=preserve,
+                preserve_volume=preserve_volume,
                 iterations=iters,
-                fix_boundary=fixed,
+                fix_boundary=boundary == "fixed",
             )
             base_pos = base_pos + deltas
 
@@ -1324,7 +1252,7 @@ def apply_relief(  # noqa: PLR0913
     geometry: Geometry,
     relief: Data,
     *,
-    weight: float = 1.0,
+    weight: Finite = 1.0,
     ids: str | Sequence[int] | selection.Selector | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
@@ -1366,10 +1294,6 @@ def apply_relief(  # noqa: PLR0913
     (0.05, 1)
     """
     parsed = _parse_relief_data(relief)
-    weight = symmetry_kernel.validate_finite_float(weight, "weight")
-    if scale_mode not in _RELIEF_SCALE_MODES:
-        message = f"unknown scale_mode {scale_mode!r}, expected 'preserve' or 'proportional'"
-        raise ValueError(message)
     mesh = _relief_mesh(geometry)
     shift = _resolve_shift_query(geometry, (anchor_from, anchor_to, displacement), transport)
     dense, _ = selection.resolve_point_weights(geometry, ids=ids, region=region, weights=weights)

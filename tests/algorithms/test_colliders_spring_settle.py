@@ -706,7 +706,7 @@ def test_spring_settle_root_to_tip_profiles_and_center_reference_frame() -> None
     # Invalid profile length, bool entries, or invalid center rejected cleanly.
     with pytest.raises(ValueError, match="profile"):
         settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], stiffness_force=[1.0, 0.5, 0.2])
-    with pytest.raises(TypeError, match="real numbers"):
+    with pytest.raises(TypeError, match=r"stiffness_force\[0\].*real number.*True"):
         settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], stiffness_force=[True, False])
     with pytest.raises(ValueError, match="center"):
         settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], center="c1")

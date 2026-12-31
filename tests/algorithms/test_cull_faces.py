@@ -663,7 +663,7 @@ def test_cull_faces_validation_errors() -> None:
         mesh.cull_faces(patch, cover, mode="inside", cone_deg=15.0)
     with pytest.raises(ValueError, match="coverage is only valid"):
         mesh.cull_faces(patch, cover, mode="inside", coverage=0.8)
-    with pytest.raises(ValueError, match="coverage must be in"):
+    with pytest.raises(ValueError, match=r"coverage.*in \(0, 1\]"):
         mesh.cull_faces(patch, cover, mode="visibility", coverage=0.0)
     with pytest.raises(ValueError, match="two_sided is only valid"):
         mesh.cull_faces(patch, cover, mode="inside", two_sided=True)
@@ -671,7 +671,7 @@ def test_cull_faces_validation_errors() -> None:
         mesh.cull_faces(patch, cover, mode="rays", clearance_m=0.06, max_distance_m=0.05)
     with pytest.raises(ValueError, match="margin_rings"):
         mesh.cull_faces(patch, cover, margin_rings=-1)
-    with pytest.raises(ValueError, match="margin_rings"):
+    with pytest.raises(TypeError, match="margin_rings"):
         mesh.cull_faces(patch, cover, margin_rings=True)
     with pytest.raises(TypeError, match="clearance_m"):
         mesh.cull_faces(patch, cover, clearance_m=True)

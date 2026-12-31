@@ -7,14 +7,13 @@ import numpy as np
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
-from kata.core.arguments import ABOVE_ZERO, AT_LEAST_ZERO, Finite, NonNegative, NonNegativeInt, real
+from kata.core.arguments import ABOVE_ZERO, AT_LEAST_ZERO, NonNegative, NonNegativeInt, Vec3, real
 from kata.core.value import Data, Geometry
 from kata.kernels import native, normals
 from kata.kernels.garment import draft
 from kata.kernels.mesh import extract, topology
 
 _UINT64_MAX = (1 << 64) - 1
-_VEC3_LEN = 3
 
 
 def _validate_fixed(geometry: Geometry, fixed: str | Sequence[int | str] | selection.Selector) -> list[int]:
@@ -72,7 +71,7 @@ def garment_prepare_soft(  # noqa: PLR0913
     fabric: Data,
     *,
     calibration: Mapping[str, float] | None = None,
-    gravity: Sequence[Finite] = (0.0, -9.81, 0.0),
+    gravity: Vec3 = (0.0, -9.81, 0.0),
     fixed: str | Sequence[int | str] | selection.Selector = (),
     guide_n_m: NonNegative = 0.0,
     thickness_m: NonNegative | None = None,
@@ -99,9 +98,6 @@ def garment_prepare_soft(  # noqa: PLR0913
     """
     props = fabric.value
     density = real(props["density_kg_m2"], "density_kg_m2", ABOVE_ZERO)
-    if len(gravity) != _VEC3_LEN:
-        message = f"gravity needs {_VEC3_LEN} components, got {len(gravity)}"
-        raise ValueError(message)
     gravity_vec = np.asarray(gravity, dtype=np.float64)
     if thickness_m is None:
         thickness_m = real(props["thickness_m"], "thickness_m", AT_LEAST_ZERO)

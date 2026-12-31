@@ -1,16 +1,26 @@
 """Polygon cage queries and edits addressed by stable point and face IDs, or by the names of lines and regions."""
 
 import functools
-import math
 from collections.abc import Iterable, Mapping, Sequence
 from itertools import batched
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import PointRows, points_from, query, register
+from kata.core.arguments import (
+    Finite,
+    NonNegative,
+    NonNegativeInt,
+    Positive,
+    PositiveInt,
+    Range,
+    UInt64,
+    UnitInterval,
+    Vec3,
+)
 from kata.core.value import Geometry, checked_int_array
 from kata.geometry import transfer
 from kata.kernels import native
@@ -29,7 +39,6 @@ type Chain = str | Sequence[int | str]
 type Faces = str | Sequence[int | str]
 type Point = int | str
 type Ring = tuple[str, Mapping[str, Any]]
-type Vector = Sequence[float]
 _EDGE_ARITY = 2
 _MAX_SUBDIVIDE_LEVELS = 3
 # Point IDs that a warning lists.
@@ -44,10 +53,6 @@ _BEND_WEIGHT = 4.0
 _BESIDE = 0.48
 # Cosine of two directions without a smallest rotation between them.
 _OPPOSITE = -0.9999
-_SUBDIVIDE_MODES = frozenset({"3x", "2x"})
-_PATCH_MODES = frozenset({"auto", "stitch", "bridge"})
-_PATCH_UV_MODES = frozenset({"auto", "fit", "patch"})
-_SLIDE_SIDES = frozenset({"auto", "left", "right"})
 _ANGLED_NORMAL_EDITS = frozenset({"bevel", "inset", "roll_in", "subdivide_region", "edge_slide"})
 _SYMMETRY_TOL_M = 1e-4
 
@@ -340,7 +345,11 @@ def trace_loop(cage: Geometry, edge: Chain, mode: Literal["loop", "ring"] = "loo
 
 @register(id="ring_insert", point_sources=_topology_sources)
 def ring_insert(
-    cage: Geometry, *, edge: str | Sequence[Point], fraction: float = 0.5, mirror: bool = False
+    cage: Geometry,
+    *,
+    edge: str | Sequence[Point],
+    fraction: Annotated[float, Range(gt=0, lt=1)] = 0.5,
+    mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Insert an edge loop: cut the whole strip of quads that a seed edge crosses, at a fraction along that edge.
 
@@ -411,9 +420,9 @@ def resample(  # noqa: PLR0913
     cage: Geometry,
     *,
     vertices: Chain,
-    count: int,
+    count: Annotated[int, Range(ge=2)],
     closed: bool = False,
-    transition: int | None = None,
+    transition: NonNegativeInt | None = None,
     all_quad: bool = False,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -621,7 +630,7 @@ def roll_in(  # noqa: PLR0913
     *,
     vertices: Chain,
     rings: Sequence[Ring] = (),
-    offsets: Sequence[Sequence[Vector]] = (),
+    offsets: Sequence[Sequence[Vec3]] = (),
     close: bool = False,
     region: str | None = None,
     mirror: bool = False,
@@ -941,8 +950,8 @@ def patch_replace(  # noqa: PLR0913
     mode: Literal["auto", "stitch", "bridge"] = "auto",
     boundary: Mapping[Point, Point] | Sequence[Sequence[Point]] | None = None,
     uv: Literal["auto", "fit", "patch"] = "auto",
-    point_id_start: int | None = None,
-    face_id_start: int | None = None,
+    point_id_start: UInt64 | None = None,
+    face_id_start: UInt64 | None = None,
     all_quad: bool = True,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -979,12 +988,6 @@ def patch_replace(  # noqa: PLR0913
     >>> rep["mode"], rep["after"]["polygons"]
     ('stitch', 12)
     """
-    if mode not in _PATCH_MODES:
-        message = f"mode must be one of {sorted(_PATCH_MODES)}, got {mode!r}"
-        raise ValueError(message)
-    if uv not in _PATCH_UV_MODES:
-        message = f"uv must be one of {sorted(_PATCH_UV_MODES)}, got {uv!r}"
-        raise ValueError(message)
     replaced = _rows(cage, faces, "face")
     if len(set(replaced)) != len(replaced):
         message = "faces contains duplicate face IDs"
@@ -1053,7 +1056,7 @@ def patch_replace(  # noqa: PLR0913
 
 @register(id="surface_layer", point_sources=_topology_sources)
 def surface_layer(
-    cage: Geometry, *, faces: Faces, offset: Vector, region: str, mirror: bool = False
+    cage: Geometry, *, faces: Faces, offset: Vec3, region: str, mirror: bool = False
 ) -> tuple[Geometry, dict[str, Any]]:
     """Copy selected faces into a new region translated by offset.
 
@@ -1134,7 +1137,7 @@ def subdivide_region(  # noqa: PLR0913
     ids: Faces | None = None,
     region: str | None = None,
     mask: ArrayLike | None = None,
-    levels: int = 1,
+    levels: Annotated[int, Range(ge=1, le=_MAX_SUBDIVIDE_LEVELS)] = 1,
     mode: Literal["3x", "2x"] = "3x",
     smooth: bool = True,
     preserve_boundary: bool = True,
@@ -1161,12 +1164,6 @@ def subdivide_region(  # noqa: PLR0913
     >>> (r["after"]["tri_count"], r["after"]["ngon_count"], r["after"]["valid"])
     (0, 0, True)
     """
-    if isinstance(levels, bool) or not isinstance(levels, int) or not (1 <= levels <= _MAX_SUBDIVIDE_LEVELS):
-        msg = f"levels must be an integer in 1..={_MAX_SUBDIVIDE_LEVELS}, got {levels!r}"
-        raise ValueError(msg)
-    if mode not in _SUBDIVIDE_MODES:
-        msg = f"mode must be one of {sorted(_SUBDIVIDE_MODES)}, got {mode!r}"
-        raise ValueError(msg)
     polygons = _resolve_face_rows(cage, ids=ids, region=region, mask=mask)
     spec = {
         "polygons": polygons,
@@ -1197,8 +1194,8 @@ def inset(  # noqa: PLR0913
     cage: Geometry,
     faces: Faces,
     *,
-    thickness_m: float,
-    depth_m: float = 0.0,
+    thickness_m: NonNegative,
+    depth_m: Finite = 0.0,
     boundary: bool = True,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -1215,20 +1212,12 @@ def inset(  # noqa: PLR0913
     >>> (r["after"]["quad_count"], r["after"]["tri_count"], r["after"]["valid"])
     (5, 0, True)
     """
-    thickness = float(thickness_m)
-    depth = float(depth_m)
-    if not math.isfinite(thickness) or thickness < 0.0:
-        msg = "inset thickness_m must be finite and non-negative"
-        raise ValueError(msg)
-    if not math.isfinite(depth):
-        msg = "inset depth_m must be finite"
-        raise ValueError(msg)
     return _edit(
         cage,
         "inset",
         polygons=_rows(cage, faces, "face"),
-        thickness_m=thickness,
-        depth_m=depth,
+        thickness_m=thickness_m,
+        depth_m=depth_m,
         boundary=bool(boundary),
         mirror=bool(mirror),
     )
@@ -1239,9 +1228,9 @@ def bevel(  # noqa: PLR0913
     cage: Geometry,
     *,
     vertices: Chain,
-    width_m: float,
+    width_m: Positive,
     closed: bool = False,
-    segments: int = 1,
+    segments: Literal[1, 2] = 1,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Bevel a line of edges into a strip of quads (`segments=1`), or lay a support loop on each side (`segments=2`).
@@ -1260,21 +1249,14 @@ def bevel(  # noqa: PLR0913
     >>> (r["after"]["quad_count"], r["after"]["tri_count"], r["after"]["valid"])
     (6, 0, True)
     """
-    width = float(width_m)
-    if not math.isfinite(width) or width <= 0.0:
-        msg = "bevel width_m must be finite and strictly positive"
-        raise ValueError(msg)
-    if segments not in (1, 2):
-        msg = f"bevel segments must be 1 or 2, got {segments}"
-        raise ValueError(msg)
     rows, closed = _chain_rows(cage, vertices, closed=closed)
     return _edit(
         cage,
         "bevel",
         vertices=rows,
-        width_m=width,
+        width_m=width_m,
         closed=bool(closed),
-        segments=int(segments),
+        segments=segments,
         mirror=bool(mirror),
     )
 
@@ -1284,8 +1266,8 @@ def edge_slide(  # noqa: PLR0913
     cage: Geometry,
     *,
     vertices: Chain,
-    factor: float | None = None,
-    distance_m: float | None = None,
+    factor: Finite | None = None,
+    distance_m: Finite | None = None,
     side: Literal["auto", "left", "right"] = "auto",
     even: bool = False,
     clamp: bool = True,
@@ -1310,31 +1292,14 @@ def edge_slide(  # noqa: PLR0913
     >>> round(float(out.point["position"][1, 0]), 2), r["after"]["points"], r["after"]["polygons"]
     (0.55, 6, 2)
     """
-    if side not in _SLIDE_SIDES:
-        msg = f"side must be one of {sorted(_SLIDE_SIDES)}, got {side!r}"
-        raise ValueError(msg)
     if (factor is None) == (distance_m is None):
         msg = "specify exactly one of factor or distance_m"
-        raise ValueError(msg)
-    if isinstance(factor, bool | np.bool_):
-        msg = f"edge_slide factor must be a float, not bool ({factor!r})"
-        raise TypeError(msg)
-    if isinstance(distance_m, bool | np.bool_):
-        msg = f"edge_slide distance_m must be a float, not bool ({distance_m!r})"
-        raise TypeError(msg)
-    factor_val = None if factor is None else float(factor)
-    dist_val = None if distance_m is None else float(distance_m)
-    if factor_val is not None and not math.isfinite(factor_val):
-        msg = "edge_slide factor must be finite"
-        raise ValueError(msg)
-    if dist_val is not None and not math.isfinite(dist_val):
-        msg = "edge_slide distance_m must be finite"
         raise ValueError(msg)
     rows, closed = _chain_rows(cage, vertices, closed=closed)
     spec = {
         "vertices": rows,
-        "factor": factor_val,
-        "distance_m": dist_val,
+        "factor": factor,
+        "distance_m": distance_m,
         "side": side,
         "even": bool(even),
         "clamp": bool(clamp),
@@ -1392,7 +1357,7 @@ def _mirror_crease_targets(
 def crease(
     cage: Geometry,
     *,
-    sharpness: float,
+    sharpness: Annotated[int | float, Range(ge=0, le=3)],
     edges: Edges = (),
     vertices: str | Sequence[Point] = (),
     mirror: bool = False,
@@ -1453,13 +1418,13 @@ def curve_bind(  # noqa: PLR0913
     *,
     vertices: Chain,
     curve: Mapping[str, Any],
-    t: Sequence[float] | None = None,
+    t: Sequence[UnitInterval] | None = None,
     marks: Mapping[str, Point] | None = None,
     pins: str | Sequence[Point] = (),
     plane: Mapping[str, Any] | None = None,
-    divisions: int = 1,
-    level: int = 1,
-    tolerance_m: float | None = None,
+    divisions: PositiveInt = 1,
+    level: PositiveInt = 1,
+    tolerance_m: Positive | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Bind a directed curve to an ordered point chain and refit its limit samples.
 
@@ -1474,7 +1439,7 @@ def curve_bind(  # noqa: PLR0913
         vertices = _along(cage, vertices, curve)
     spec: dict[str, Any] = {
         "vertices": list(map(int, vertices)),
-        "t": None if t is None else list(map(float, t)),
+        "t": t,
         "marks": {}
         if marks is None
         else {str(k): int(cage.point["id"][_point_row(cage, v)]) for k, v in marks.items()},
@@ -1551,7 +1516,7 @@ def bridge_loops(  # noqa: PLR0913
     *,
     loop_a: str | ArrayLike | None = None,
     loop_b: str | ArrayLike | None = None,
-    rows: int = 2,
+    rows: PositiveInt = 2,
     all_quad: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Connect two open boundary loops on two geometries (or one when `b is None`) with a quad transition strip.

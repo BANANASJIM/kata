@@ -4,7 +4,7 @@ import json
 import math
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -1845,7 +1845,8 @@ def test_symmetry_map_quad_mesh_axes_center_and_uint64_ids() -> None:
     assert sym["coverage"] == 1.0
 
     # Non-zero center and alternate axes ('y' and 'z').
-    for axis, center in (("x", 0.5), ("y", -0.25), ("z", 1.25)):
+    planes: tuple[tuple[Literal["x", "y", "z"], float], ...] = (("x", 0.5), ("y", -0.25), ("z", 1.25))
+    for axis, center in planes:
         shifted = _symmetric_quad_patch(axis=axis, center=center, id_base=high_base)
         s = mesh.symmetry_map(shifted, axis=axis, center=center)
         assert s["axis"] == axis
@@ -2182,7 +2183,7 @@ def test_symmetry_map_empty_and_invalid_arguments() -> None:
 
     g = _symmetric_quad_patch()
     with pytest.raises(ValueError, match="axis"):
-        mesh.symmetry_map(g, axis="w")
+        mesh.symmetry_map(g, axis="w")  # type: ignore[arg-type]
     for bad_center in (float("nan"), float("inf")):
         with pytest.raises(ValueError, match="center"):
             mesh.symmetry_map(g, center=bad_center)
@@ -2397,7 +2398,7 @@ def test_seam_check_partial_chain_defects_and_explicit_override() -> None:
         mesh.seam_check(half_open, mirrored_open, loop_a=explicit_ids_a, partial=True)
     with pytest.raises(ValueError, match="expected_open_loops"):
         mesh.seam_check(half_open, mirrored_open, partial=True, expected_open_loops=-1)
-    with pytest.raises(ValueError, match="expected_open_loops"):
+    with pytest.raises(TypeError, match="expected_open_loops"):
         mesh.seam_check(half_open, mirrored_open, partial=True, expected_open_loops=True)
 
     # Disjoint partial seam returns compatible=False with zero shared chains.
@@ -2684,7 +2685,7 @@ def test_intersecting_pairs_detail_diagnostics_and_capping() -> None:
     # Validation errors on max_pairs and touch.
     with pytest.raises(ValueError, match="max_pairs"):
         mesh.intersecting_pairs({"a": quad_a, "b": quad_b}, detail=True, max_pairs=-1)
-    with pytest.raises(ValueError, match="max_pairs"):
+    with pytest.raises(TypeError, match="max_pairs"):
         mesh.intersecting_pairs({"a": quad_a, "b": quad_b}, detail=True, max_pairs=True)
     with pytest.raises(ValueError, match="touch"):
         mesh.intersecting_pairs({"a": quad_a, "b": quad_b}, detail=True, touch=-0.01)

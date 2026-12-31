@@ -1,15 +1,15 @@
 """Draw strokes on a surface, and seat or transfer motion to layers over it."""
 
 import itertools
-import numbers
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal, Required, TypedDict
+from typing import Annotated, Any, Literal, Required, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, register
+from kata.core.arguments import AT_LEAST_ZERO, Finite, NonNegative, Positive, Range, UnitInterval, Vec3, real
 from kata.core.value import Data, Geometry
 from kata.kernels import native
 from kata.kernels import stroke as stroke_kernel
@@ -26,16 +26,16 @@ class Stroke(TypedDict, total=False):
     on: str
     laid: bool
     state: str | Mapping[str, float]
-    width: Widths
-    depth: Widths
-    rear_share: float
-    bevel: float
+    width: Annotated[Widths, AT_LEAST_ZERO] | None
+    depth: Annotated[Widths, AT_LEAST_ZERO] | None
+    rear_share: UnitInterval
+    bevel: UnitInterval
     normals: Literal["skin", "geometry"]
     snap_boundary: bool
-    under: float
-    lift_m: float
+    under: UnitInterval
+    lift_m: NonNegative
     poses: Mapping[str, Places]
-    uv: Sequence[float]
+    uv: Sequence[Finite] | None
 
 
 SIDES = {"L": 1.0, "R": -1.0}
@@ -54,18 +54,10 @@ _STANDS_OFF = 4e-3
 type _Line = stroke_kernel.Drawn | stroke_kernel.Cut
 
 
-def _number(value: Any, what: str, least: float, most: float) -> float:
-    found = float("nan") if isinstance(value, bool | np.bool_) or not isinstance(value, numbers.Real) else float(value)
-    if not np.isfinite(found) or not least <= found <= most:
-        message = f"{what} must be a finite number between {least:g} and {most:g}"
-        raise ValueError(message)
-    return found
-
-
-def _numbers(values: Any, what: str, least: float = -np.inf) -> NDArray[np.float64]:
+def _profile(values: Any, what: str) -> NDArray[np.float64]:
     found = np.atleast_1d(np.asarray(values, dtype=float))
-    if found.ndim != 1 or not len(found) or not np.isfinite(found).all() or found.min() < least:
-        message = f"{what} needs a finite number of {least:g} or more, or several along the stroke"
+    if not len(found):
+        message = f"{what} needs at least one value"
         raise ValueError(message)
     return found
 
@@ -325,7 +317,7 @@ class _Desk:
         )
         self.marks = _curves(driver)
         self.size = float(np.linalg.norm(np.ptp(points, axis=0)))
-        self.lift = _number(lift_m, "lift_m", 0.0, _TOO_LONG * self.size)
+        self.lift = real(lift_m, "lift_m", Range(le=_TOO_LONG * self.size))
         self._made: dict[tuple[str, str], stroke_kernel.Stroke] = {}
         # The names poses were given by, for the states they became.
         self.poses: dict[tuple[str, str], dict[str, str]] = {}
@@ -407,16 +399,16 @@ class _Desk:
         if normals not in ("skin", "geometry"):
             message = "normals must be 'skin' or 'geometry'"
             raise ValueError(message)
-        rear = _number(spec.get("rear_share", 0.0), "rear_share", 0.0, 1.0)
-        bevel = _number(spec.get("bevel", 0.0), "bevel", 0.0, 1.0)
-        under = _number(spec.get("under", 0.0), "under", 0.0, 1.0)
+        rear = spec.get("rear_share", 0.0)
+        bevel = spec.get("bevel", 0.0)
+        under = spec.get("under", 0.0)
         default_lift = (
             _OVER
             if isinstance(base, stroke_kernel.Stroke)
             else self.lift
             + _OVER * sum(self.on_skin(self.strokes[key]) for key in itertools.takewhile(name.__ne__, self.strokes))
         )
-        lift = _number(spec.get("lift_m", default_lift), "lift_m", 0.0, _TOO_LONG * self.size)
+        lift = real(spec.get("lift_m", default_lift), "lift_m", Range(le=_TOO_LONG * self.size))
         return stroke_kernel.Stroke(
             self.surface,
             places,
@@ -441,7 +433,7 @@ class _Desk:
         self, spec: Stroke, given: Sequence[NDArray[np.float64]]
     ) -> tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]:
         """Width and depth, checked with every place for being in metres."""
-        width, depth = (None if spec.get(key) is None else _numbers(spec[key], key, 0.0) for key in ("width", "depth"))
+        width, depth = (None if spec.get(key) is None else _profile(spec[key], key) for key in ("width", "depth"))
         if width is not None and not width.any():
             message = "width is 0 all along, so there is nothing to see"
             raise ValueError(message)
@@ -658,7 +650,7 @@ def _draw(desk: _Desk, sides: Sequence[str]) -> tuple[dict[str, _Line], dict[str
                 grid_name = _grid(name, side)
                 drawn[grid_name] = built
                 earlier.append(built)
-                boxes[grid_name] = box = None if uv is None else _numbers(uv, "uv")
+                boxes[grid_name] = box = None if uv is None else _profile(uv, "uv")
                 if box is not None and len(box) != _BOX:
                     message = "uv needs [u0, v0, u1, v1]"
                     raise ValueError(message)  # noqa: TRY301
@@ -696,8 +688,8 @@ def layer_strip(  # noqa: PLR0913
     strokes: Mapping[str, Stroke],
     mirror: bool = False,
     co_active: Sequence[tuple[str, str]] | None = None,
-    lift_m: float = 0.0003,
-    spacing_m: float = 0.0008,
+    lift_m: NonNegative = 0.0003,
+    spacing_m: Positive = 0.0008,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Draw strokes on a surface from a few points and widths: eyelash, eyeliner, eyelid crease, brow, lips, trim.
 
@@ -812,11 +804,11 @@ def layer_seat(  # noqa: PLR0913
     geometry: Geometry,
     driver: Geometry,
     *,
-    axis: Sequence[float],
-    clearance: float = 0.0,
+    axis: Vec3,
+    clearance: Finite = 0.0,
     base: str | None = None,
     pins: Mapping[str, int] | None = None,
-    tolerance: float = 0.0,
+    tolerance: NonNegative = 0.0,
     region: str | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Seat a rigid base region along the outward axis on a driver region.

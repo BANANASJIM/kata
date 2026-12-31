@@ -1,13 +1,14 @@
 """Soft selection, sculpt brushes, curve-guided strokes and partial point holds."""
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal, Required, TypedDict
+from typing import Annotated, Any, Literal, Required, TypedDict
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
+from kata.core.arguments import Finite, Length, NonNegative, NonNegativeInt, Positive, Range, UnitInterval, Vec3
 from kata.core.selection import finite_real
 from kata.core.value import Data, Geometry, contains_bool
 from kata.geometry import curve_schema, move
@@ -15,9 +16,6 @@ from kata.geometry.folds import check_folds
 from kata.kernels import native
 from kata.kernels.mesh.topology import welded_maximum
 
-_STROKE_BRUSHES = frozenset({"crease", "pinch", "inflate", "flatten", "smooth"})
-_STROKE_DISTANCES = frozenset({"geodesic", "euclidean"})
-_TRANSPORTS = frozenset({"surface", "vertex"})
 _CURVE_NDIM = 2
 _CURVE_MIN_POINTS = 2
 _POINT_DIM = 3
@@ -105,7 +103,7 @@ def _raw_select(  # noqa: PLR0913
     if resolved_faces is not None:
         spec["faces"] = resolved_faces
     if extent is not None:
-        spec["extent"] = finite_real(extent, "extent")
+        spec["extent"] = extent
     if axes is not None:
         spec["axes"] = [[float(v) for v in row] for row in axes]
 
@@ -158,7 +156,7 @@ class SurfaceAnchorSpec(TypedDict):
     """Triangle-index and barycentric coordinate anchor on a surface."""
 
     face: int
-    barycentric: Sequence[float]
+    barycentric: Vec3
 
 
 class PinSpec(TypedDict, total=False):
@@ -173,15 +171,15 @@ class PinSpec(TypedDict, total=False):
 class SoftSelectionSpec(TypedDict, total=False):
     """Live selection specification accepted by `sculpt(selection=...)`."""
 
-    at: Sequence[float]
+    at: Vec3
     anchor: SurfaceAnchorSpec
     landmark: str
     region: str
     faces: Sequence[int] | selection.Selector
-    extent: float
-    shape: Sequence[float]
-    axes: Sequence[Sequence[float]]
-    falloff: Sequence[float]
+    extent: Positive
+    shape: Vec3
+    axes: Annotated[Sequence[Vec3], Length(3)]
+    falloff: Annotated[Sequence[NonNegative], Length(2)]
     geodesic: bool
     mirror: bool
 
@@ -197,37 +195,37 @@ class FrozenWeightsSpec(TypedDict, total=False):
 class SmoothBrushSpec(TypedDict):
     """Parameters for the `smooth` sculpt brush."""
 
-    iterations: int
-    strength: float
+    iterations: NonNegativeInt
+    strength: Finite
 
 
 class FlattenBrushSpec(TypedDict, total=False):
     """Parameters for the `flatten` sculpt brush."""
 
-    normal: Sequence[float] | None
-    through: Sequence[float] | None
+    normal: Vec3 | None
+    through: Vec3 | None
 
 
 class PinchBrushSpec(TypedDict, total=False):
     """Parameters for the `pinch` sculpt brush."""
 
-    strength: Required[float]
-    toward: Sequence[float] | None
+    strength: Required[Finite]
+    toward: Vec3 | None
 
 
 class CreaseBrushSpec(TypedDict, total=False):
     """Parameters for the `crease` sculpt brush."""
 
-    depth_m: Required[float]
-    pinch: float
-    toward: Sequence[float] | None
+    depth_m: Required[Finite]
+    pinch: Finite
+    toward: Vec3 | None
 
 
 class SculptBrushSpec(TypedDict, total=False):
     """Single-key brush variant dictionary for `sculpt(brush=...)`."""
 
-    grab: Sequence[float]
-    inflate: float
+    grab: Vec3
+    inflate: Finite
     smooth: SmoothBrushSpec
     flatten: FlattenBrushSpec
     pinch: PinchBrushSpec
@@ -245,15 +243,15 @@ class FoldPolicySpec(TypedDict, total=False):
 def soft_select(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    at: Sequence[float] | ArrayLike | None = None,
+    at: Vec3 | None = None,
     anchor: SurfaceAnchorSpec | Mapping[str, Any] | None = None,
     landmark: str | None = None,
     region: str | None = None,
     faces: Sequence[int] | ArrayLike | selection.Selector | None = None,
-    extent: float | None = None,
-    shape: Sequence[float] | ArrayLike = (1.0, 1.0, 1.0),
-    axes: Sequence[Sequence[float]] | ArrayLike | None = None,
-    falloff: Sequence[float] | ArrayLike = (0.0, 1.0),
+    extent: Positive | None = None,
+    shape: Vec3 = (1.0, 1.0, 1.0),
+    axes: Annotated[Sequence[Vec3], Length(3)] | None = None,
+    falloff: Annotated[Sequence[NonNegative], Length(2)] = (0.0, 1.0),
     geodesic: bool = True,
     mirror: bool = False,
     pin: PinSpec | selection.Selector | Sequence[int] | Mapping[str, Any] | None = None,
@@ -310,10 +308,10 @@ def _selection_result(
 def proximity_weights(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    near_m: float,
-    far_m: float,
+    near_m: NonNegative,
+    far_m: Positive,
     against: Geometry | Sequence[Geometry] | None = None,
-    exclude_hops: int = 3,
+    exclude_hops: NonNegativeInt = 3,
     facing: Literal["opposing", "any", "same"] | None = None,
     falloff: Literal["smoothstep", "cosine", "linear"] = "smoothstep",
     invert: bool = False,
@@ -346,24 +344,18 @@ def proximity_weights(  # noqa: PLR0913
     >>> len(w["ids"]), round(float(w["weights"][0]), 3), round(float(w["distances_m"][0]), 4)
     (8, 0.5, 0.002)
     """
-    near = finite_real(near_m, "near_m")
-    far = finite_real(far_m, "far_m")
-    hops = _check_nonneg_int(exclude_hops, "exclude_hops")
-    if not isinstance(invert, bool | np.bool_):
-        message = f"invert must be a bool, got {type(invert).__name__}"
-        raise TypeError(message)
     resolved_facing = ("opposing" if against is None else "any") if facing is None else facing
 
     targets = packing.proximity_targets(against, label="against")
     weights, distances = native.proximity_weights(
         packing.selection_mesh(geometry),
-        near,
-        far,
+        near_m,
+        far_m,
         targets=targets,
-        exclude_hops=hops,
+        exclude_hops=exclude_hops,
         facing=resolved_facing,
         falloff=falloff,
-        invert=bool(invert),
+        invert=invert,
     )
     if region is not None:
         weights = weights * selection.region_point_mask(geometry, region).astype(np.float32)
@@ -427,31 +419,6 @@ def _resolve_weights(
     return dense_w, dense_s, missing
 
 
-def _check_nonneg_int(value: Any, name: str) -> int:
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | np.integer):
-        message = f"{name} must be an integer, got {type(value).__name__}"
-        raise TypeError(message)
-    out = int(value)
-    if out < 0:
-        message = f"{name} must be non-negative, got {out}"
-        raise ValueError(message)
-    return out
-
-
-def _check_pair(value: Any, name: str) -> list[float]:
-    if isinstance(value, str | bytes | bytearray) or contains_bool(value):
-        message = f"{name} must be a pair of real numbers"
-        raise TypeError(message)
-    arr = np.asarray(value, dtype=np.float64)
-    if arr.shape != (2,):
-        message = f"{name} must have length 2, got shape {arr.shape}"
-        raise ValueError(message)
-    if not np.isfinite(arr).all():
-        message = f"{name} values must be finite"
-        raise ValueError(message)
-    return [float(arr[0]), float(arr[1])]
-
-
 def _check_curve(curve: Any) -> list[list[float]]:
     if isinstance(curve, str | bytes | bytearray) or contains_bool(curve):
         message = "curve must be a sequence of finite 3D points"
@@ -485,7 +452,7 @@ def sculpt(  # noqa: PLR0913
     brush: SculptBrushSpec | Mapping[str, Any],
     selection: SoftSelectionSpec | selection.Selector | Mapping[str, Any] | None = None,
     weights: FrozenWeightsSpec | Mapping[str, Any] | None = None,
-    scale: float = 1.0,
+    scale: Finite = 1.0,
     pin: PinSpec | selection.Selector | Sequence[int] | Mapping[str, Any] | None = None,
     respect_stiffness: bool = True,
     transport: Literal["surface", "vertex"] = "surface",
@@ -511,7 +478,6 @@ def sculpt(  # noqa: PLR0913
     >>> out.point["position"][0].tolist(), report["moved"]
     ([0.0, 0.0, 0.25], 3)
     """
-    scale = finite_real(scale, "sculpt scale")
     dense_w, dense_s, missing = _resolve_weights(geometry, selection, weights, pin, respect_stiffness=respect_stiffness)
     warnings: list[str] = []
     if missing:
@@ -531,53 +497,6 @@ def sculpt(  # noqa: PLR0913
     if warnings:
         report["warnings"] = warnings
     return out, report
-
-
-def _build_stroke_spec(  # noqa: PLR0913
-    *,
-    curve: ArrayLike,
-    brush: str,
-    radius_m: float,
-    depth_m: float,
-    pinch: float,
-    strength: float,
-    iterations: int,
-    falloff: Sequence[float],
-    taper: Sequence[float],
-    closed: bool,
-    distance: str,
-    mirror: bool,
-    transport: str,
-) -> dict[str, Any]:
-    if brush not in _STROKE_BRUSHES:
-        message = f"unknown stroke brush {brush!r}; expected one of {sorted(_STROKE_BRUSHES)}"
-        raise ValueError(message)
-    if distance not in _STROKE_DISTANCES:
-        message = f"unknown distance mode {distance!r}; expected 'geodesic' or 'euclidean'"
-        raise ValueError(message)
-    if transport not in _TRANSPORTS:
-        message = f"unknown transport {transport!r}; use 'surface' or 'vertex'"
-        raise ValueError(message)
-    if not isinstance(closed, bool | np.bool_):
-        message = f"closed must be a bool, got {type(closed).__name__}"
-        raise TypeError(message)
-    if not isinstance(mirror, bool | np.bool_):
-        message = f"mirror must be a bool, got {type(mirror).__name__}"
-        raise TypeError(message)
-    return {
-        "curve": _check_curve(curve),
-        "brush": brush,
-        "radius_m": finite_real(radius_m, "radius_m"),
-        "depth_m": finite_real(depth_m, "depth_m"),
-        "pinch": finite_real(pinch, "pinch"),
-        "strength": finite_real(strength, "strength"),
-        "iterations": _check_nonneg_int(iterations, "iterations"),
-        "falloff": _check_pair(falloff, "falloff"),
-        "taper": _check_pair(taper, "taper"),
-        "closed": bool(closed),
-        "distance": distance,
-        "mirror": bool(mirror),
-    }
 
 
 def _stroke_line(curve: ArrayLike | Data | Geometry, name: str | None, *, closed: bool) -> tuple[ArrayLike, bool]:
@@ -610,13 +529,13 @@ def stroke(  # noqa: PLR0913
     curve: ArrayLike | Data | Geometry,
     curve_name: str | None = None,
     brush: Literal["crease", "pinch", "inflate", "flatten", "smooth"] = "crease",
-    radius_m: float,
-    depth_m: float = 0.0,
-    pinch: float = 0.5,
-    strength: float = 1.0,
-    iterations: int = 1,
-    falloff: Sequence[float] = (0.0, 1.0),
-    taper: Sequence[float] = (0.0, 0.0),
+    radius_m: Positive,
+    depth_m: Finite = 0.0,
+    pinch: Finite = 0.5,
+    strength: Finite = 1.0,
+    iterations: NonNegativeInt = 1,
+    falloff: tuple[UnitInterval, UnitInterval] = (0.0, 1.0),
+    taper: Annotated[tuple[float, float], Range(ge=0, le=0.5)] = (0.0, 0.0),
     closed: bool = False,
     distance: Literal["geodesic", "euclidean"] = "geodesic",
     mirror: bool = False,
@@ -650,21 +569,20 @@ def stroke(  # noqa: PLR0913
     True
     """
     line, closed = _stroke_line(curve, curve_name, closed=closed)
-    spec = _build_stroke_spec(
-        curve=line,
-        brush=brush,
-        radius_m=radius_m,
-        depth_m=depth_m,
-        pinch=pinch,
-        strength=strength,
-        iterations=iterations,
-        falloff=falloff,
-        taper=taper,
-        closed=closed,
-        distance=distance,
-        mirror=mirror,
-        transport=transport,
-    )
+    spec = {
+        "curve": _check_curve(line),
+        "brush": brush,
+        "radius_m": radius_m,
+        "depth_m": depth_m,
+        "pinch": pinch,
+        "strength": strength,
+        "iterations": iterations,
+        "falloff": falloff,
+        "taper": taper,
+        "closed": closed,
+        "distance": distance,
+        "mirror": mirror,
+    }
     region_faces = None if region is None else selection.region_triangles(geometry, region)
     deltas, stats = native.sculpt_stroke(
         packing.selection_mesh(geometry),

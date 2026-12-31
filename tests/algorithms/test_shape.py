@@ -170,13 +170,13 @@ def test_fair_invalid_arguments_raise(tmp_path: Path) -> None:
         shape.fair(grid, radius_m=-0.1)
     with pytest.raises(ValueError, match="radius_m"):
         shape.fair(grid, radius_m=float("nan"))
-    with pytest.raises(ValueError, match="radius_m"):
+    with pytest.raises(TypeError, match="radius_m"):
         shape.fair(grid, radius_m=True)
     with pytest.raises(ValueError, match="preserve_volume"):
         shape.fair(grid, radius_m=0.1, preserve_volume=1.5)
     with pytest.raises(ValueError, match="iterations"):
         shape.fair(grid, radius_m=0.1, iterations=-1)
-    with pytest.raises(ValueError, match="iterations"):
+    with pytest.raises(TypeError, match="iterations"):
         shape.fair(grid, radius_m=0.1, iterations=True)
     with pytest.raises(ValueError, match="boundary"):
         shape.fair(grid, radius_m=0.1, boundary="clamp")
@@ -195,7 +195,6 @@ def test_fair_invalid_arguments_raise(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="non-negative integers"):
         shape.fair(grid, radius_m=0.1, ids=[-1])
 
-    # Recipe-level Refused (wrong slot type) and Failed (invalid parameter inside Character.apply).
     lib = kata.Library(tmp_path / "lib")
     data_asset = lib.add("meta", kata.Data({"k": 1}), kind="data", **toy.ABOUT)
     geom_asset = lib.add("grid", grid, kind="geometry", **toy.ABOUT)
@@ -203,7 +202,7 @@ def test_fair_invalid_arguments_raise(tmp_path: Path) -> None:
     with pytest.raises(kata.Refused, match="Geometry"):
         c_data.apply(shape.fair, "meta", id="bad_type", radius_m=0.1)
     c_geom = kata.Character(lib).apply(source.load, "grid", id="load_grid", value=geom_asset)
-    with pytest.raises(kata.Failed, match="radius_m") as exc_info:
+    with pytest.raises(kata.Refused, match=r"radius_m.*>= 0.*-0.2") as exc_info:
         c_geom.apply(shape.fair, "grid", id="bad_param", radius_m=-0.2)
     assert isinstance(exc_info.value.__cause__, ValueError)
 
@@ -402,7 +401,7 @@ def test_fair_uniform_validation_and_recipe_roundtrip(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="relax"):
         shape.fair(quads, mode="cotangent", radius_m=0.1, relax=0.5)
     for bad_relax in (-0.1, 1.5, float("nan"), True):
-        with pytest.raises(ValueError, match="relax"):
+        with pytest.raises(TypeError if isinstance(bad_relax, bool) else ValueError, match="relax"):
             shape.fair(quads, mode="uniform", relax=bad_relax)
 
     noop, rep_noop = shape.fair(quads, mode="uniform", relax=0.0)

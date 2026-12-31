@@ -11,15 +11,18 @@ from numpy.typing import NDArray
 
 from kata.core import packing
 from kata.core.algorithm import query, register
+from kata.core.arguments import Finite, NonNegativeInt, real
 from kata.core.value import Data, Geometry
 from kata.kernels import native
 
 type Profile = Mapping[str, Mapping[str, Any]]
-type Mixes = Mapping[str, Mapping[str, float]]
+type Mixes = Mapping[str, Mapping[str, Finite]]
 
 
 @register(id="expression_bind")
-def expression_bind(geometry: Geometry, *, iterations: int, controls: Profile) -> tuple[Geometry, dict[str, Any]]:
+def expression_bind(
+    geometry: Geometry, *, iterations: NonNegativeInt, controls: Profile
+) -> tuple[Geometry, dict[str, Any]]:
     """Bake named controls from basis morphs, landmark curves and moved regions into `morph/expression.<name>`.
 
     To keep a shape you already have as a morph, use `shape.morph`.
@@ -32,12 +35,6 @@ def expression_bind(geometry: Geometry, *, iterations: int, controls: Profile) -
     """
     deltas, residual = native.expression_bind(packing.surface(geometry), iterations, controls)
     return geometry.replace(point=deltas), {"residual_m": residual}
-
-
-def _check_finite(expression: str, what: str, value: float) -> None:
-    if not math.isfinite(value):
-        message = f"expression {expression} has {what} {value}; give a finite number"
-        raise ValueError(message)
 
 
 def _check_pose(name: str, pose: Mapping[str, Any]) -> None:
@@ -55,7 +52,7 @@ def _check_pose(name: str, pose: Mapping[str, Any]) -> None:
                 "expected {'morph': str, 'weight': float, 'slot'?: str}"
             )
             raise ValueError(message)
-        _check_finite(name, f"morph {bind['morph']} weight", bind["weight"])
+        real(bind["weight"], f"expression {name} morph {bind['morph']} weight")
     for joint, turn in pose["joints"].items():
         if not isinstance(turn, Mapping):
             message = (
@@ -70,7 +67,7 @@ def _check_pose(name: str, pose: Mapping[str, Any]) -> None:
                 "expected {'axis': [x, y, z], 'degrees': float}"
             )
             raise ValueError(message)
-        _check_finite(name, f"joint {joint} degrees", turn["degrees"])
+        real(turn["degrees"], f"expression {name} joint {joint} degrees")
 
 
 def _blend(poses: Profile, weights: Mapping[str, float]) -> dict[str, Any]:
@@ -78,7 +75,7 @@ def _blend(poses: Profile, weights: Mapping[str, float]) -> dict[str, Any]:
     rotations: dict[str, Any] = defaultdict(lambda: np.zeros(3))
     for name, weight in weights.items():
         pose = poses[name]
-        _check_finite(name, "mix weight", weight)
+        real(weight, f"expression {name} mix weight")
         _check_pose(name, pose)
         for bind in pose["morphs"]:
             morphs[bind.get("slot"), bind["morph"]] += weight * bind["weight"]

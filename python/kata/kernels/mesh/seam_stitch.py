@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -29,10 +28,6 @@ if TYPE_CHECKING:
     from kata.kernels.mesh.seam_curve import Stencil
     from kata.kernels.mesh.seam_sync import RingBand
 
-_ALIGN_MODES = frozenset({"similarity", "rigid", "none"})
-_STITCH_MODES = frozenset({"weld", "keep_split"})
-_NORMAL_MODES = frozenset({"average", "host", "part"})
-_SKIN_MODES = frozenset({"blend", "host", "part"})
 _VEC3_DIM = 3
 
 
@@ -50,36 +45,6 @@ class SeamStitchOptions:
     transition_rings: int = 2
     sync_uv_orientation: bool = True
     check_subd: bool = False
-
-
-def _validate_options(opts: SeamStitchOptions) -> None:
-    if opts.align not in _ALIGN_MODES:
-        message = f"align must be one of {sorted(_ALIGN_MODES)}, got {opts.align!r}"
-        raise ValueError(message)
-    if opts.mode not in _STITCH_MODES:
-        message = f"mode must be one of {sorted(_STITCH_MODES)}, got {opts.mode!r}"
-        raise ValueError(message)
-    if (
-        isinstance(opts.balance, bool)
-        or not isinstance(opts.balance, int | float)
-        or not math.isfinite(opts.balance)
-        or not (0.0 <= float(opts.balance) <= 1.0)
-    ):
-        message = f"balance must be finite in [0.0, 1.0], got {opts.balance!r}"
-        raise ValueError(message)
-    if opts.normal_mode not in _NORMAL_MODES:
-        message = f"normal_mode must be one of {sorted(_NORMAL_MODES)}, got {opts.normal_mode!r}"
-        raise ValueError(message)
-    if opts.skin_mode not in _SKIN_MODES:
-        message = f"skin_mode must be one of {sorted(_SKIN_MODES)}, got {opts.skin_mode!r}"
-        raise ValueError(message)
-    if (
-        isinstance(opts.transition_rings, bool)
-        or not isinstance(opts.transition_rings, int)
-        or opts.transition_rings < 0
-    ):
-        message = f"transition_rings must be a non-negative integer, got {opts.transition_rings!r}"
-        raise ValueError(message)
 
 
 def _with_changes(sm: SeamMesh, changes: Mapping[str, Mapping[str, Any]]) -> SeamMesh:
@@ -476,7 +441,6 @@ def stitch_seam_tables(
     opts: SeamStitchOptions,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Align, blend, unify normals/skin/UVs, and optionally weld `part` onto `host` along a boundary loop."""
-    _validate_options(opts)
     faces_h, faces_p, loop_h, loop_p = _select_and_orient_loops(host, part, opts)
     ratio = _check_loop_counts(len(loop_h), len(loop_p), mode=opts.mode, check_subd=opts.check_subd)
     if ratio > 1:
