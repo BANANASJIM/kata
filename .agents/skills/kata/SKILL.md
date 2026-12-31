@@ -180,7 +180,7 @@ Making one geometry follow others. Import via `from kata.algorithms.connect impo
 
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
-| `bind` | step | Capture how `driven` sits on its supports; `follow` reads the binding. Each support goes by a name. | — |
+| `bind` | step | Capture how `driven` sits on its supports; `follow` reads the binding. Each support goes by a name. | `BindConnectionSpec.weight: (float \| Sequence[float]) [0, 1]`, `BindCoverSpec.reach_m: float > 0`, `BindCoverSpec.fat_m: float >= 0`, `BindCoverSpec.smooth: int >= 0`, `BindMeetSpec.at: float [0, 1]`, `BindMeetSpec.gap_m: float finite`, `BindMeetSpec.fade_m: float >= 0` |
 | `follow` | step | Carry `driven` with its supports from where the binding captured them. | — |
 
 ### `kata.algorithms.curve`
@@ -237,9 +237,9 @@ Bake expression controls, compose named poses and audit surface motion. Import v
 
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
-| `expression_bind` | step | Bake named controls from basis morphs, landmark curves and moved regions into `morph/expression.<name>`. | — |
-| `expression_check` | query | Audit morph motion against explicit grouped controls and compounds. Joint motion requires a rig and is excluded. | — |
-| `expression_mix` | step | Merge expression tables and mix named poses from morphs, joint turns and other expressions. | — |
+| `expression_bind` | step | Bake named controls from basis morphs, landmark curves and moved regions into `morph/expression.<name>`. | `iterations: int >= 0` |
+| `expression_check` | query | Audit morph motion against explicit grouped controls and compounds. Joint motion requires a rig and is excluded. | `extra: Mapping[str, Mapping[str, float]] finite \| None` |
+| `expression_mix` | step | Merge expression tables and mix named poses from morphs, joint turns and other expressions. | `mixes: Mapping[str, Mapping[str, float]] finite \| None` |
 
 ### `kata.algorithms.face`
 
@@ -249,10 +249,10 @@ Eye, brow and mouth rigs, facial layers and measurements. Import via `from kata.
 | --- | --- | --- | --- |
 | `brow_rig` | step | Move the brow ridges and cheeks while holding the eye rims still. | — |
 | `eye_fit` | query | Read an eye off a drawing: lids traced in pixels from the inner to the outer corner, and boxes around its parts. | — |
-| `eye_gaze` | step | Turn the eyes by degrees or aim at a world point, blink, smile, and take the lids along. | — |
+| `eye_gaze` | step | Turn the eyes by degrees or aim at a world point, blink, smile, and take the lids along. | `yaw: float finite`, `pitch: float finite`, `blink: (float \| tuple[float, float]) [0, 1]`, `mix: Mapping[str, float] finite \| None`, `forward_axis: tuple[float, float, float] finite`, `target: tuple[float, float, float] finite \| None`, `pitch_scale_deg: float > 0 \| None` |
 | `eye_layers` | step | Build the eye behind the lids of a face from `eye_rig`: iris, pupil, highlight, cornea, white, inner lid, shadow. | — |
 | `eye_rig` | step | Make the eyelids of a face blink, smile and follow the gaze, and give it joints for the eyes. | — |
-| `face_measure` | query | Measure an explicit rig, optionally sampling expression closures and iris travel. | — |
+| `face_measure` | query | Measure an explicit rig, optionally sampling expression closures and iris travel. | `pitch_deg: float finite \| None` |
 | `mouth_layers` | step | Build all-quad oral cavity, stylized upper/lower dental arches, and tongue anchored to `whole["mouth"]`. | — |
 | `mouth_rig` | step | Seal the resting lip profile, tag mouth curves, and author VRM 1.0 viseme and expression morphs. | — |
 
@@ -288,8 +288,8 @@ Draw strokes on a surface, and seat or transfer motion to layers over it. Import
 
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
-| `layer_seat` | step | Seat a rigid base region along the outward axis on a driver region. | — |
-| `layer_strip` | step | Draw strokes on a surface from a few points and widths: eyelash, eyeliner, eyelid crease, brow, lips, trim. | — |
+| `layer_seat` | step | Seat a rigid base region along the outward axis on a driver region. | `axis: tuple[float, float, float] finite`, `clearance: float finite`, `tolerance: float >= 0` |
+| `layer_strip` | step | Draw strokes on a surface from a few points and widths: eyelash, eyeliner, eyelid crease, brow, lips, trim. | `lift_m: float >= 0`, `spacing_m: float > 0`, `Stroke.width: (float \| Sequence[float]) >= 0 \| None`, `Stroke.depth: (float \| Sequence[float]) >= 0 \| None`, `Stroke.rear_share: float [0, 1]`, `Stroke.bevel: float [0, 1]`, `Stroke.under: float [0, 1]`, `Stroke.lift_m: float >= 0`, `Stroke.uv: Sequence[float] finite \| None` |
 | `layer_transfer` | step | Take skin and morphs from a driver, at stable face anchors or at the nearest points of one of its regions. | — |
 
 ### `kata.algorithms.mesh`
@@ -332,22 +332,22 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 | `append_chains` | step | Append chains of named model-space pivots under a common parent: bones for fingers, hair, a tail or a skirt. | — |
 | `attach_joints` | step | Hang a branch skeleton's joints below `joint`, or union two disjoint-root skeletons when `joint is None`. | `overlap: Literal['refuse', 'merge', 'replace']` |
 | `cluster_chains` | step | Give the strands that shall move chains of joints below `parent`: locks of hair, a pony tail, ribbons, a skirt. | `symmetry_axis: Optional[Literal['x', 'y', 'z']]` |
-| `eval_pose_driver` | step | Evaluate a fitted pose driver at arbitrary `turns` or `pose` and scalar `controls`. | `space: Literal['model', 'local']` |
-| `fit_colliders` | step | Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames. | `kind: Literal['auto', 'sphere', 'capsule']` |
-| `fit_pose_driver` | step | Fit a pose-space RBF driver over scattered training poses and optional scalar controls. | `kernel: Literal['wendland', 'thin_plate', 'multiquadric']` |
+| `eval_pose_driver` | step | Evaluate a fitted pose driver at arbitrary `turns` or `pose` and scalar `controls`. | `space: Literal['model', 'local']`, `controls: Mapping[str, float] finite \| None` |
+| `fit_colliders` | step | Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames. | `kind: Literal['auto', 'sphere', 'capsule']`, `margin_m: float >= 0`, `max_colliders_per_joint: int >= 1`, `capsule_aspect: float > 1`, `min_weight: float [0, 1]`, `max_shrink_ratio: float [0, 1] \| None` |
+| `fit_pose_driver` | step | Fit a pose-space RBF driver over scattered training poses and optional scalar controls. | `scalar_controls: Mapping[str, Mapping[str, float]] finite \| None`, `morph_weights: Mapping[str, Mapping[str, float]] finite \| None`, `kernel: Literal['wendland', 'thin_plate', 'multiquadric']`, `radius: float > 0 \| None`, `regularization: float >= 0` |
 | `joint_frames` | query | Solve transforms and reach targets from a skeleton or explicit joint frames. | — |
 | `merge_drivers` | step | Merge a branch's rotation drivers into the drivers of the assembled skeleton after `attach_joints`. | `overlap: Literal['refuse', 'merge', 'replace']` |
 | `pose_rigid` | step | Move a rigid geometry from a rest frame or the joint's bind frame. | — |
-| `pose_skeleton` | step | Pose a skeleton with model or local turns, transforms, reach targets, a rig pose or a fitted sample. | `space: Literal['model', 'local']` |
-| `propose_helpers` | step | Propose and append helper joints where linear blend skinning residuals exceed `min_error_m`. | `symmetry_axis: Optional[Literal['x', 'y', 'z']]` |
+| `pose_skeleton` | step | Pose a skeleton with model or local turns, transforms, reach targets, a rig pose or a fitted sample. | `space: Literal['model', 'local']`, `Move.move: tuple[float, float, float] finite`, `Reach.at: tuple[float, float, float] finite`, `Reach.pole: tuple[float, float, float] finite`, `Reach.normal: tuple[float, float, float] finite` |
+| `propose_helpers` | step | Propose and append helper joints where linear blend skinning residuals exceed `min_error_m`. | `max_helpers: int >= 1`, `min_error_m: float >= 0`, `symmetry_axis: Optional[Literal['x', 'y', 'z']]` |
 | `prune_joints` | step | Keep named joints in hierarchy order while preserving model-space frames. | — |
 | `rename_joints` | step | Rename joints without changing the rows. | — |
 | `retarget` | step | Merge weights onto the nearest mapped ancestor and replace the skin palette. | — |
 | `rig_pose` | step | Sample two-axis coupling grids and apply their glide constraints. | — |
 | `rig_refit` | step | Resolve points, joint pivots, centers, regions, landmarks and weighted mixtures before moving any pivot. | — |
-| `sheet_chains` | step | Extract symmetry-paired radial/columnar spring-bone chains from a polygon garment sheet mesh. | `symmetry_axis: Literal['x', 'y', 'z']` |
-| `spring_bones` | step | Make chains of joints sway, bounce and jiggle in a game engine: springs for hair, skirts, ears and tails. | — |
-| `twist_chain` | step | Add evenly spaced twist joints from `parent` to its child joint, with VRM-1.0-valid roll/aim drivers. | `axis: Optional[Literal['X', 'Y', 'Z']]`, `mode: Literal['distal', 'proximal']` |
+| `sheet_chains` | step | Extract symmetry-paired radial/columnar spring-bone chains from a polygon garment sheet mesh. | `chains: int >= 1`, `bones_per_chain: int >= 1`, `symmetry_axis: Literal['x', 'y', 'z']`, `start: float [0, 1)` |
+| `spring_bones` | step | Make chains of joints sway, bounce and jiggle in a game engine: springs for hair, skirts, ears and tails. | `gravity_dir: tuple[float, float, float] finite` |
+| `twist_chain` | step | Add evenly spaced twist joints from `parent` to its child joint, with VRM-1.0-valid roll/aim drivers. | `count: int >= 1`, `axis: Optional[Literal['X', 'Y', 'Z']]`, `weights: Sequence[float] [0, 1] \| None`, `mode: Literal['distal', 'proximal']` |
 | `world_matrices` | query | Return model matrices in joint order. | — |
 
 ### `kata.algorithms.sculpt`
@@ -369,12 +369,12 @@ Materials, per-face assignment, corner normals and outline normals. Import via `
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
 | `assign_material` | step | Assign a `material/<name>` slot path to all faces, chosen faces (stable IDs or names), or a named region. | — |
-| `bake_ao` | step | Bake deterministic hemisphere raycast ambient occlusion into `point["ao"]` in `[0.0, 1.0]`. | — |
+| `bake_ao` | step | Bake deterministic hemisphere raycast ambient occlusion into `point["ao"]` in `[0.0, 1.0]`. | `rays: int >= 1`, `max_distance_m: float > 0`, `seed: int [0, 18446744073709551615]` |
 | `material_from_mtlx` | step | Convert an `.mtlx` XML text (typically from a Library preset asset) into a structured material Data value. | — |
 | `material_set` | step | Create or override fields of a structured `material/<name>` Data value (`open_pbr`, `kata_toon`, `draw`). | — |
-| `outline_normals` | step | Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`. | — |
-| `recompute_normals` | step | Recompute unit `float32` `corner["normal"]` from polygon positions using corner-angle-weighted normals. | — |
-| `transfer_proxy_normals` | step | Transfer smooth stylized shading normals from a proxy surface, analytic dome, or internal Laplacian proxy. | — |
+| `outline_normals` | step | Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`. | `widths: (float \| Mapping[str, float] \| Sequence[float]) >= 0 \| None`, `z_offsets: (float \| Mapping[str, float] \| Sequence[float]) [-3.4028234663852886e+38, 3.4028234663852886e+38] \| None` |
+| `recompute_normals` | step | Recompute unit `float32` `corner["normal"]` from polygon positions using corner-angle-weighted normals. | `angle_deg: float [0, 180.0] \| None` |
+| `transfer_proxy_normals` | step | Transfer smooth stylized shading normals from a proxy surface, analytic dome, or internal Laplacian proxy. | `blend: float [0, 1]`, `blend_weight: (float \| Sequence[float]) [0, 1] \| None`, `smooth_iters: int >= 0`, `max_distance_m: float >= 0 \| None`, `falloff_m: float >= 0`, `radial_center: tuple[float, float, float] finite \| None`, `radial_axes: tuple[float, float, float] > 0 \| None`, `min_dot: float [-1, 1] \| None`, `min_dot_softness: float >= 0`, `crease_angle_deg: float [0, 180.0] \| None`, `flow_up_axis: tuple[float, float, float] finite` |
 
 ### `kata.algorithms.shape`
 
@@ -382,15 +382,15 @@ Changing where points are. Import via `from kata.algorithms.shape import <fn>`.
 
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
-| `apply_relief` | step | Replay detail from `shape.capture_relief` on a deformed surface by stable point ID. | `scale_mode: Literal['preserve', 'proportional']`, `transport: Optional[Literal['geodesic']]` |
+| `apply_relief` | step | Replay detail from `shape.capture_relief` on a deformed surface by stable point ID. | `weight: float finite`, `scale_mode: Literal['preserve', 'proportional']`, `transport: Optional[Literal['geodesic']]` |
 | `capture_offset` | query | Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors. | `match: Literal['auto', 'id', 'topology']` |
-| `capture_relief` | step | Capture surface detail for replay on a reshaped mesh with the same stable point IDs. | `boundary: Literal['fixed', 'free']`, `frame: Literal['tangent', 'normal', 'world']` |
-| `fair` | step | Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation. | `mode: Literal['cotangent', 'uniform']`, `boundary: Literal['fixed', 'free']`, `transport: Literal['surface', 'vertex']` |
+| `capture_relief` | step | Capture surface detail for replay on a reshaped mesh with the same stable point IDs. | `radius_m: float >= 0 \| None`, `smooth_iters: int >= 0 \| None`, `preserve_volume: float [0, 1]`, `boundary: Literal['fixed', 'free']`, `frame: Literal['tangent', 'normal', 'world']` |
+| `fair` | step | Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation. | `radius_m: float >= 0 \| None`, `mode: Literal['cotangent', 'uniform']`, `relax: float [0, 1] \| None`, `preserve_volume: float [0, 1]`, `iterations: int >= 0`, `boundary: Literal['fixed', 'free']`, `transport: Literal['surface', 'vertex']` |
 | `morph` | step | Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, any blendshape. | — |
 | `offset` | step | Move chosen points, named by stable ID, each by its own delta in meters. | `frame: Literal['surface', 'world']`, `transport: Literal['surface', 'vertex']` |
 | `place` | step | Put points where a result says: `result` holds the stable `id` and the `position` of each point it places. | — |
-| `set_stiffness` | step | Set point stiffness from 0 (fully compliant, the default field) to 1 (rigid). | `mode: Literal['replace', 'max', 'min', 'add']` |
-| `symmetrize` | step | Symmetrize vertex positions, normals, `morph/*` deltas, and optional `rest` across `coord[axis] == center`. | `axis: Literal['x', 'y', 'z']`, `source: Literal['average', 'positive', 'negative']` |
+| `set_stiffness` | step | Set point stiffness from 0 (fully compliant, the default field) to 1 (rigid). | `value: float [0, 1]`, `near_m: float >= 0`, `far_m: float > 0`, `mode: Literal['replace', 'max', 'min', 'add']` |
+| `symmetrize` | step | Symmetrize vertex positions, normals, `morph/*` deltas, and optional `rest` across `coord[axis] == center`. | `axis: Literal['x', 'y', 'z']`, `center: float finite`, `source: Literal['average', 'positive', 'negative']`, `blend: float [0, 1]`, `tolerance_m: float > 0` |
 | `transform` | step | Move every point by a 4 by 4 matrix (row-major, applied to column vectors). | — |
 
 ### `kata.algorithms.simulate`

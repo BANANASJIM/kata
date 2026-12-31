@@ -3,13 +3,14 @@
 import itertools
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Literal, NamedTuple, Required, TypedDict
+from typing import Annotated, Any, Literal, NamedTuple, Required, TypedDict
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
+from kata.core.arguments import Finite, NonNegative, Positive, PositiveInt, Range, UnitInterval, Vec3, real
 from kata.core.value import Data, Geometry, Skeleton
 from kata.geometry import move
 from kata.kernels import native
@@ -17,7 +18,7 @@ from kata.kernels import pose_driver as pose_driver_kernel
 from kata.kernels import skin as skin_kernel
 from kata.kernels import spring as spring_kernel
 from kata.kernels import strands as strand_kernel
-from kata.kernels.geometry import normalize_turn, real_float
+from kata.kernels.geometry import normalize_turn
 from kata.kernels.skin import helpers as helper_kernel
 
 type Settings = Mapping[str, Any]
@@ -37,7 +38,6 @@ _SHRUNK = 0.7
 _SMALL_M = 0.02
 _REST_SHIFT_M = 0.003
 _MORPH_ACTIVE_EPS = 1e-9
-_TURN_SPACES = ("model", "local")
 
 
 def _columns(skeleton: Skeleton) -> Settings:
@@ -697,58 +697,19 @@ def _resolve_root_loop_vertices(
     return [int(r) for r in np.unique(rows).tolist()]
 
 
-def _validate_sheet_chains_args(  # noqa: PLR0913
-    geometry: Geometry,
-    *,
-    chains: int,
-    bones_per_chain: int,
-    prefix: str,
-    mirror: bool,
-    symmetry_axis: str,
-    start: float,
-) -> float:
-    if isinstance(chains, bool | np.bool_) or not isinstance(chains, int | np.integer) or int(chains) < 1:
-        message = f"chains must be an integer >= 1, got {chains!r}"
-        raise ValueError(message)
-    if (
-        isinstance(bones_per_chain, bool | np.bool_)
-        or not isinstance(bones_per_chain, int | np.integer)
-        or int(bones_per_chain) < 1
-    ):
-        message = f"bones_per_chain must be an integer >= 1, got {bones_per_chain!r}"
-        raise ValueError(message)
-    if not isinstance(mirror, bool):
-        message = f"mirror must be a bool, got {mirror!r}"
-        raise TypeError(message)
-    if not isinstance(prefix, str) or not prefix:
-        message = f"prefix must be a non-empty string, got {prefix!r}"
-        raise ValueError(message)
-    if symmetry_axis not in ("x", "y", "z"):
-        message = f"symmetry_axis must be 'x', 'y', or 'z'; got {symmetry_axis!r}"
-        raise ValueError(message)
-    start_val = _check_real_number(start, "start")
-    if not (0.0 <= start_val < 1.0):
-        message = f"start must be in [0.0, 1.0), got {start!r}"
-        raise ValueError(message)
-    if "point" not in geometry.corner or len(geometry.face.get("size", ())) == 0:
-        message = "sheet_chains requires a polygon mesh with faces"
-        raise ValueError(message)
-    return start_val
-
-
 @register(id="sheet_chains")
 def sheet_chains(  # noqa: PLR0913
     geometry: Geometry,
     skeleton: Skeleton,
     *,
     parent: str,
-    chains: int = 8,
-    bones_per_chain: int = 4,
+    chains: PositiveInt = 8,
+    bones_per_chain: PositiveInt = 4,
     root_loop: str | Sequence[int] | None = None,
     prefix: str = "spring.sheet",
     mirror: bool = True,
     symmetry_axis: Literal["x", "y", "z"] = "x",
-    start: float = 0.0,
+    start: Annotated[float, Range(ge=0, lt=1)] = 0.0,
 ) -> tuple[dict[str, Skeleton | Data], dict[str, Any]]:
     """Extract symmetry-paired radial/columnar spring-bone chains from a polygon garment sheet mesh.
 
@@ -775,15 +736,12 @@ def sheet_chains(  # noqa: PLR0913
     >>> sorted(out["chains"].value), rep["symmetric"]
     (['L', 'R'], True)
     """
-    start_val = _validate_sheet_chains_args(
-        geometry,
-        chains=chains,
-        bones_per_chain=bones_per_chain,
-        prefix=prefix,
-        mirror=mirror,
-        symmetry_axis=symmetry_axis,
-        start=start,
-    )
+    if not isinstance(prefix, str) or not prefix:
+        message = "prefix must be a nonempty string"
+        raise ValueError(message)
+    if "point" not in geometry.corner or len(geometry.face.get("size", ())) == 0:
+        message = "sheet_chains requires a polygon mesh with faces"
+        raise ValueError(message)
 
     parent_pos = np.zeros(3, dtype=np.float64)
     if parent in skeleton.names:
@@ -795,12 +753,12 @@ def sheet_chains(  # noqa: PLR0913
         np.asarray(geometry.face["size"], dtype=np.uint32),
         _columns(skeleton),
         parent,
-        chains=int(chains),
-        bones_per_chain=int(bones_per_chain),
+        chains=chains,
+        bones_per_chain=bones_per_chain,
         prefix=prefix,
         mirror=mirror,
         symmetry_axis=symmetry_axis,
-        start=start_val,
+        start=start,
         root_vertices=root_vertices,
     )
     out_skeleton = packing.appended_skeleton(skeleton, raw)
@@ -952,12 +910,12 @@ def _joint_subsets(
 
 
 def _twist_shares(count: int, weights: Sequence[float] | None) -> NDArray[np.float64]:
-    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
-        message = f"count must be an integer >= 1, got {count!r}"
-        raise ValueError(message)
     if weights is None:
         return np.arange(1, count + 1) / (count + 1)
-    return selection.parse_unit_weights(weights, count)
+    if len(weights) != count:
+        message = f"weights needs one value per joint, got {len(weights)} for {count}"
+        raise ValueError(message)
+    return np.asarray(weights, dtype=np.float64)
 
 
 def _twist_axis(line: NDArray[np.float64], axis: Literal["X", "Y", "Z"] | None) -> int:
@@ -1047,10 +1005,10 @@ def twist_chain(  # noqa: PLR0913
     parent: str,
     child: str,
     *,
-    count: int = 2,
+    count: PositiveInt = 2,
     prefix: str | None = None,
     axis: Literal["X", "Y", "Z"] | None = None,
-    weights: Sequence[float] | None = None,
+    weights: Sequence[UnitInterval] | None = None,
     base: Data | Settings | None = None,
     mode: Literal["distal", "proximal"] = "distal",
 ) -> dict[str, Skeleton | Data]:
@@ -1073,9 +1031,6 @@ def twist_chain(  # noqa: PLR0913
     >>> out["skeleton"].names[2:], out["drivers"].value["twist.forearm.01"]["roll"]
     (('twist.forearm.01', 'twist.forearm.02'), 'X')
     """
-    if mode not in ("distal", "proximal"):
-        message = f"mode must be 'distal' or 'proximal', got {mode!r}"
-        raise ValueError(message)
     shares = _twist_shares(count, weights)
     above, below = (skin_kernel.joint_index(skeleton.names, name) for name in (parent, child))
     if skeleton.joint["parent"][below] != above:
@@ -1130,34 +1085,6 @@ def twist_chain(  # noqa: PLR0913
     }
 
 
-def _validate_fit_colliders_args(
-    kind: str,
-    max_colliders_per_joint: int,
-    min_weight: float,
-    max_shrink_ratio: float | None,
-) -> float | None:
-    if kind not in ("sphere", "capsule", "auto"):
-        message = f"kind must be 'sphere', 'capsule', or 'auto'; got {kind!r}"
-        raise ValueError(message)
-    if (
-        isinstance(max_colliders_per_joint, bool)
-        or not isinstance(max_colliders_per_joint, int)
-        or max_colliders_per_joint < 1
-    ):
-        message = f"max_colliders_per_joint must be an integer >= 1, got {max_colliders_per_joint!r}"
-        raise ValueError(message)
-    if not np.isfinite(min_weight) or not (0.0 <= float(min_weight) <= 1.0):
-        message = f"min_weight must be in [0, 1], got {min_weight!r}"
-        raise ValueError(message)
-    if max_shrink_ratio is None:
-        return None
-    shrink_cap = _check_real_number(max_shrink_ratio, "max_shrink_ratio")
-    if not (0.0 <= shrink_cap <= 1.0):
-        message = f"max_shrink_ratio must be in [0, 1], got {max_shrink_ratio!r}"
-        raise ValueError(message)
-    return shrink_cap
-
-
 @register(id="fit_colliders")
 def fit_colliders(  # noqa: PLR0913
     geometry: Geometry,
@@ -1166,12 +1093,12 @@ def fit_colliders(  # noqa: PLR0913
     joints: Sequence[str] | Mapping[str, str | Sequence[int]] | None = None,
     regions: Mapping[str, str] | None = None,
     kind: Literal["auto", "sphere", "capsule"] = "auto",
-    margin_m: float = 0.005,
-    max_colliders_per_joint: int = 1,
-    capsule_aspect: float = 1.35,
-    min_weight: float = 0.25,
+    margin_m: NonNegative = 0.005,
+    max_colliders_per_joint: PositiveInt = 1,
+    capsule_aspect: Annotated[float, Range(gt=1)] = 1.35,
+    min_weight: UnitInterval = 0.25,
     clear: Data | Mapping[str, Any] | Sequence[Sequence[str]] | None = None,
-    max_shrink_ratio: float | None = None,
+    max_shrink_ratio: UnitInterval | None = None,
     base: Data | Mapping[str, Any] | None = None,
     groups: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[Data, dict[str, Any]]:
@@ -1205,7 +1132,6 @@ def fit_colliders(  # noqa: PLR0913
     >>> report["sphere_count"], "root_col" in cols.value["colliders"]
     (1, True)
     """
-    shrink_cap = _validate_fit_colliders_args(kind, max_colliders_per_joint, min_weight, max_shrink_ratio)
 
     joint_subsets = _joint_subsets(geometry, skeleton, joints, regions, float(min_weight))
     table = {} if clear is None else strand_kernel.rows(clear.value if isinstance(clear, Data) else clear)
@@ -1232,7 +1158,7 @@ def fit_colliders(  # noqa: PLR0913
         small = [name for name, row in report["per_collider"].items() if row["radius_m"] < _SMALL_M]
         _without_colliders(sb_dict, report, small)
     if table:
-        _clear_chains(sb_dict, report, skeleton, table, margin_m, max_shrink_ratio=shrink_cap)
+        _clear_chains(sb_dict, report, skeleton, table, margin_m, max_shrink_ratio=max_shrink_ratio)
     if base is not None:
         before = _unwrap_plain_mapping(base, "base")
         sb_dict = spring_kernel.merge_spring_bones(
@@ -1410,7 +1336,7 @@ def spring_bones(  # noqa: PLR0913
     stiffness_force: spring_kernel.Profiles | None = None,
     drag_force: spring_kernel.Profiles | None = None,
     gravity_power: spring_kernel.Profiles | None = None,
-    gravity_dir: Sequence[float] = (0.0, -1.0, 0.0),
+    gravity_dir: Vec3 = (0.0, -1.0, 0.0),
     hit_radius: spring_kernel.Profiles | None = None,
     limits: spring_kernel.LimitProfiles | None = None,
     center: str | None = None,
@@ -1611,7 +1537,7 @@ type Rotation = Turn | Sequence[float]
 class Move(TypedDict, total=False):
     """What `transforms` does to a joint: `move` in metres and `rotation`, a `Turn`, XYZ degrees or a quaternion."""
 
-    move: Sequence[float]
+    move: Vec3
     rotation: Rotation
     local: bool
     near: Turn
@@ -1622,9 +1548,9 @@ class Reach(TypedDict, total=False):
 
     middle: Required[str]
     end: Required[str]
-    at: Required[Sequence[float]]
-    pole: Required[Sequence[float]]
-    normal: Sequence[float]
+    at: Required[Vec3]
+    pole: Required[Vec3]
+    normal: Vec3
     orient: Rotation
 
 
@@ -1727,9 +1653,6 @@ def _pose_skeleton(  # noqa: PLR0913
     drivers: Data | Settings | None = None,
     bake: bool = False,
 ) -> Skeleton:
-    if space not in _TURN_SPACES:
-        message = f"space must be 'model' or 'local', got {space!r}"
-        raise ValueError(message)
     sources = (pose is not None, sample is not None, turns is not None, transforms is not None or targets is not None)
     if sum(sources) > 1:
         message = "Choose one of pose, sample, turns or transforms and targets"
@@ -1784,14 +1707,6 @@ def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skel
     return move.by_matrix(geometry, m[:3, :3], m[:3, 3])
 
 
-def _check_real_number(value: Any, label: str) -> float:
-    out = real_float(value)
-    if out is None:
-        message = f"{label} must be a finite real number, got {value!r}"
-        raise ValueError(message)
-    return out
-
-
 def _sample_local_trs(
     skeleton: Skeleton,
     sample: Data | Skeleton,
@@ -1833,11 +1748,10 @@ def _sample_columns(samples: Sequence[str], rows: Mapping[str, Mapping[str, floa
         if not isinstance(row, Mapping):
             message = f"{label}[{sample!r}] must map names to numbers"
             raise TypeError(message)
-        for name, value in row.items():
+        for name in row:
             if not isinstance(name, str) or not name:
                 message = f"{label} needs nonempty names"
                 raise ValueError(message)
-            _check_real_number(value, f"{label}[{sample!r}][{name!r}]")
             columns.add(name)
     return columns
 
@@ -1848,7 +1762,7 @@ def _sample_pose_morphs(sample: Data | Skeleton) -> dict[str, float]:
     found: dict[str, float] = {}
     for bind in sample.value.get("morphs", ()):
         name = str(bind["morph"])
-        found[name] = found.get(name, 0.0) + _check_real_number(bind["weight"], f"weight of {name!r}")
+        found[name] = found.get(name, 0.0) + real(bind["weight"], f"weight of {name!r}")
     return found
 
 
@@ -1902,23 +1816,6 @@ def _validate_driver_joints(
     return driver_list, driver_idx, driven_list, driven_idx
 
 
-def _validate_kernel_params(kernel: str, radius: float | None, regularization: float) -> tuple[float | None, float]:
-    if kernel not in pose_driver_kernel.KERNELS:
-        message = f"kernel must be one of {pose_driver_kernel.KERNELS}, got {kernel!r}"
-        raise ValueError(message)
-    parsed_radius = None
-    if radius is not None:
-        parsed_radius = _check_real_number(radius, "radius")
-        if parsed_radius <= 0.0:
-            message = f"radius must be > 0, got {radius!r}"
-            raise ValueError(message)
-    parsed_reg = _check_real_number(regularization, "regularization")
-    if parsed_reg < 0.0:
-        message = f"regularization must be >= 0, got {regularization!r}"
-        raise ValueError(message)
-    return parsed_radius, parsed_reg
-
-
 @register(id="fit_pose_driver")
 def fit_pose_driver(  # noqa: PLR0913
     skeleton: Skeleton,
@@ -1927,11 +1824,11 @@ def fit_pose_driver(  # noqa: PLR0913
     driven_joints: Sequence[str] = (),
     morphs: Sequence[str] = (),
     samples: Mapping[str, Data | Skeleton] | None = None,
-    scalar_controls: Mapping[str, Mapping[str, float]] | None = None,
-    morph_weights: Mapping[str, Mapping[str, float]] | None = None,
+    scalar_controls: Mapping[str, Mapping[str, Finite]] | None = None,
+    morph_weights: Mapping[str, Mapping[str, Finite]] | None = None,
     kernel: Literal["wendland", "thin_plate", "multiquadric"] = "wendland",
-    radius: float | None = None,
-    regularization: float = 1e-4,
+    radius: Positive | None = None,
+    regularization: NonNegative = 1e-4,
     clamp_morphs: bool = True,
     **named_samples: Data | Skeleton,
 ) -> tuple[Data, dict[str, Any]]:
@@ -1964,11 +1861,7 @@ def fit_pose_driver(  # noqa: PLR0913
     if not resolved_samples:
         message = "fit_pose_driver needs at least one training sample"
         raise ValueError(message)
-    if not isinstance(clamp_morphs, bool):
-        message = f"clamp_morphs must be a bool, got {clamp_morphs!r}"
-        raise TypeError(message)
     driver_list, driver_idx, driven_list, driven_idx = _validate_driver_joints(skeleton, driver_joints, driven_joints)
-    parsed_radius, parsed_reg = _validate_kernel_params(kernel, radius, regularization)
     sample_names = list(resolved_samples)
     control_rows = scalar_controls or {}
     control_names = sorted(_sample_columns(sample_names, control_rows, "scalar_controls"))
@@ -2011,8 +1904,8 @@ def fit_pose_driver(  # noqa: PLR0913
     )
     fit_opts = pose_driver_kernel.RbfOptions(
         kernel=kernel,
-        radius=parsed_radius,
-        regularization=parsed_reg,
+        radius=radius,
+        regularization=regularization,
         clamp_morphs=clamp_morphs,
     )
     fitted, center_names, metrics = pose_driver_kernel.fit_driver(fit_inputs, fit_opts)
@@ -2089,7 +1982,7 @@ def eval_pose_driver(  # noqa: PLR0913
     turns: Mapping[str, Turn | EulerTurn] | None = None,
     space: Literal["model", "local"] = "model",
     pose: Data | Skeleton | None = None,
-    controls: Mapping[str, float] | None = None,
+    controls: Mapping[str, Finite] | None = None,
     clamp_morphs: bool | None = None,
 ) -> tuple[Data, dict[str, Any]]:
     """Evaluate a fitted pose driver at arbitrary `turns` or `pose` and scalar `controls`.
@@ -2112,24 +2005,18 @@ def eval_pose_driver(  # noqa: PLR0913
     if turns is not None and pose is not None:
         message = "Choose turns or pose, not both"
         raise ValueError(message)
-    if clamp_morphs is not None and not isinstance(clamp_morphs, bool):
-        message = f"clamp_morphs must be a bool or None, got {clamp_morphs!r}"
-        raise TypeError(message)
     fitted, meta = _unpack_pose_driver(driver)
     driver_joints, driven_joints = meta["driver_joints"], meta["driven_joints"]
     morph_names, control_names = meta["morphs"], meta["controls"]
     driver_idx = [skin_kernel.joint_index(skeleton.names, name) for name in driver_joints]
     driven_idx = [skin_kernel.joint_index(skeleton.names, name) for name in driven_joints]
 
-    if controls is not None and not isinstance(controls, Mapping):
-        message = "controls must map names to finite numbers"
-        raise TypeError(message)
     given_controls = controls or {}
     if unknown := sorted(set(given_controls) - set(control_names)):
         message = f"unknown control(s) {unknown}; driver controls are {control_names}"
         raise ValueError(message)
     control_vals = np.array(
-        [_check_real_number(given_controls.get(name, 0.0), f"controls[{name!r}]") for name in control_names],
+        [given_controls.get(name, 0.0) for name in control_names],
         dtype=np.float64,
     )
     if isinstance(turns, Mapping) and (overlap := sorted(set(turns) & set(driven_joints))):
@@ -2247,8 +2134,8 @@ def propose_helpers(  # noqa: PLR0913
     geometry: Geometry,
     skeleton: Skeleton,
     *,
-    max_helpers: int = 4,
-    min_error_m: float = 0.002,
+    max_helpers: PositiveInt = 4,
+    min_error_m: NonNegative = 0.002,
     symmetry_axis: Literal["x", "y", "z"] | None = "x",
     region: str | None = None,
     **samples: Data,
@@ -2271,16 +2158,6 @@ def propose_helpers(  # noqa: PLR0913
     >>> [entry["name"] for entry in rep["added"]]
     ['helper.root.0']
     """
-    if isinstance(max_helpers, bool | np.bool_) or not isinstance(max_helpers, int | np.integer) or max_helpers < 1:
-        message = f"max_helpers must be an integer >= 1, got {max_helpers!r}"
-        raise ValueError(message)
-    threshold = _check_real_number(min_error_m, "min_error_m")
-    if threshold < 0.0:
-        message = f"min_error_m must be >= 0, got {min_error_m!r}"
-        raise ValueError(message)
-    if symmetry_axis is not None and symmetry_axis not in helper_kernel.SYMMETRY_AXES:
-        message = f"symmetry_axis must be 'x', 'y', 'z', or None; got {symmetry_axis!r}"
-        raise ValueError(message)
     if not samples:
         message = "propose_helpers needs at least one skin_sample Data"
         raise ValueError(message)
@@ -2312,7 +2189,7 @@ def propose_helpers(  # noqa: PLR0913
     proposals, summary = helper_kernel.propose_helper_clusters(
         cluster_inputs,
         max_helpers=int(max_helpers),
-        min_error_m=threshold,
+        min_error_m=min_error_m,
         symmetry_axis=symmetry_axis,
     )
     extended = skeleton

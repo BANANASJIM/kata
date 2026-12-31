@@ -2,13 +2,14 @@
 
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal, Required, TypedDict
+from typing import Annotated, Any, Literal, Required, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import register
+from kata.core.arguments import UNIT, Finite, NonNegative, NonNegativeInt, Positive, UnitInterval
 from kata.core.value import Data, Geometry
 from kata.kernels import native
 from kata.kernels.mesh.meet import sources_before_meet
@@ -26,7 +27,7 @@ class BindConnectionSpec(TypedDict, total=False):
     support: Required[str]
     point_ids: Required[str | Sequence[int | str]]
     kind: Literal["stick", "pivot", "slide"]
-    weight: float | Sequence[float]
+    weight: Annotated[float | Sequence[float], UNIT]
     morphs: Sequence[str] | Mapping[str, Any]
 
 
@@ -36,9 +37,9 @@ class BindMeetSpec(TypedDict, total=False):
     id: str
     a: Required[str | Sequence[int | str]]
     b: Required[str | Sequence[int | str]]
-    at: float
-    gap_m: float
-    fade_m: float
+    at: UnitInterval
+    gap_m: Finite
+    fade_m: NonNegative
     morph: str | None
 
 
@@ -57,12 +58,12 @@ class BindCoverSpec(TypedDict, total=False):
     """Surface coverage capture settings for `connect.bind`."""
 
     supports: Required[Sequence[str]]
-    reach_m: Required[float]
-    fat_m: float
+    reach_m: Required[Positive]
+    fat_m: NonNegative
     point_ids: str | Sequence[int | str] | None
     fixed: str | Sequence[int | str]
     patches: Mapping[str, Mapping[str, Any]]
-    smooth: int
+    smooth: NonNegativeInt
     details: bool
 
 

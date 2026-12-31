@@ -717,7 +717,8 @@ def test_bind_and_follow_named_selection_parity_and_guards() -> None:
 def test_bind_errors_name_the_nested_connection(field: str, bad: Any, path: str) -> None:  # noqa: ANN401
     first = {"id": "a", "support": "base", "point_ids": [10]}
     second = {"id": "b", "support": "base", "point_ids": [11, 12], field: bad}
-    with pytest.raises(ValueError, match=re.escape("spec.connections[1]." + path)):
+    error = TypeError if field == "weight" else ValueError
+    with pytest.raises(error, match=re.escape("connections[1]." + path)):
         connect.bind(SKIN, base=BASE, connections=[first, second])
 
 

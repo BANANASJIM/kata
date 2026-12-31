@@ -1027,7 +1027,7 @@ def test_transfer_proxy_normals_distance_falloff_and_radial_dome() -> None:
         shading.transfer_proxy_normals(dome, proxy, radial_center=[0.0, 0.0, 0.0])
     with pytest.raises(ValueError, match="radial_center"):
         shading.transfer_proxy_normals(dome, radial_axes=[1.0, 1.0, 1.0])
-    with pytest.raises(ValueError, match="strictly positive"):
+    with pytest.raises(ValueError, match=r"radial_axes\[1\].*> 0"):
         shading.transfer_proxy_normals(dome, radial_center=[0.0, 0.0, 0.0], radial_axes=[1.0, 0.0, 1.0])
 
 
@@ -1190,7 +1190,7 @@ def test_outline_normals_per_point_widths_and_seam_welding() -> None:
     assert out.point["outline_width"].dtype == np.float32
 
     # Validation rejects negative, NaN, bool, wrong length, and 2D arrays.
-    with pytest.raises(ValueError, match=r"finite and >= 0\.0"):
+    with pytest.raises(ValueError, match=r"widths\[0\].*>= 0"):
         shading.outline_normals(mesh, widths=[-0.1, 0.5, 0.5, 0.5, 0.5, 0.5])
     with pytest.raises(ValueError, match="finite"):
         shading.outline_normals(mesh, widths=[float("nan")] * 6)
@@ -1198,7 +1198,7 @@ def test_outline_normals_per_point_widths_and_seam_welding() -> None:
         shading.outline_normals(mesh, widths=np.ones(6, dtype=bool))
     with pytest.raises(ValueError, match="does not match point count"):
         shading.outline_normals(mesh, widths=[1.0, 0.5])
-    with pytest.raises(ValueError, match="1D"):
+    with pytest.raises(TypeError, match=r"widths\[0\].*real number"):
         shading.outline_normals(mesh, widths=np.ones((6, 1), dtype=np.float32))
 
 
@@ -1503,7 +1503,7 @@ def test_outline_normals_z_offsets_polymorphic_welding_and_validation() -> None:
         shading.outline_normals(mesh, z_offsets=[float("inf")] * 6)
     with pytest.raises(ValueError, match="does not match point count"):
         shading.outline_normals(mesh, z_offsets=[0.001, 0.002])
-    with pytest.raises(ValueError, match="1D"):
+    with pytest.raises(TypeError, match=r"z_offsets\[0\].*real number"):
         shading.outline_normals(mesh, z_offsets=np.zeros((6, 1), dtype=np.float32))
 
 
@@ -1555,9 +1555,9 @@ def test_transfer_proxy_normals_blend_weight_and_backfacing_ratio() -> None:
             shading.transfer_proxy_normals(quad, proxy_up, blend_weight=bad)
     with pytest.raises(ValueError, match="does not match point count"):
         shading.transfer_proxy_normals(quad, proxy_up, blend_weight=[0.5, 0.5])
-    with pytest.raises(ValueError, match=r"in \[0\.0, 1\.0\]"):
+    with pytest.raises(ValueError, match=r"blend_weight\[2\].*in \[0, 1\]"):
         shading.transfer_proxy_normals(quad, proxy_up, blend_weight=[0.0, 0.5, 1.2, 0.0])
-    with pytest.raises(ValueError, match="1D"):
+    with pytest.raises(TypeError, match=r"blend_weight\[0\].*real number"):
         shading.transfer_proxy_normals(quad, proxy_up, blend_weight=np.ones((4, 1), dtype=np.float32))
 
 

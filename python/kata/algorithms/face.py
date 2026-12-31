@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_by_output, points_from, query, register
+from kata.core.arguments import Finite, Positive, UnitInterval, Vec3, integer, real, reals
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 
@@ -340,14 +341,7 @@ def _validate_mouth_design(design: Mapping[str, Any] | None) -> dict[str, Any] |
                 raise TypeError(message)
             clean[key] = bool(value)
         else:
-            if not _is_real_scalar(value):
-                message = f"design[{key!r}] must be a finite real number, got {type(value).__name__}"
-                raise TypeError(message)
-            scalar = float(value)
-            if not math.isfinite(scalar):
-                message = f"design[{key!r}] must be finite, got {value!r}"
-                raise ValueError(message)
-            clean[key] = scalar
+            clean[key] = real(value, f"design[{key!r}]")
     return clean
 
 
@@ -358,17 +352,7 @@ def _validate_lip_point(name: str, pt: Any) -> list[float]:
     if len(pt) not in _MOUTH_COORD_DIMS:
         message = f"lips[{name!r}] points must have 2 or 3 coordinates"
         raise ValueError(message)
-    coords: list[float] = []
-    for coord in pt:
-        if not _is_real_scalar(coord):
-            message = f"lips[{name!r}] coordinates must be finite real numbers, got {type(coord).__name__}"
-            raise TypeError(message)
-        c = float(coord)
-        if not math.isfinite(c):
-            message = f"lips[{name!r}] coordinates must be finite"
-            raise ValueError(message)
-        coords.append(c)
-    return coords
+    return reals(pt, f"lips[{name!r}] coordinates")
 
 
 def _validate_lip_line(name: str, line: Any) -> list[list[float]]:
@@ -478,10 +462,7 @@ def _validate_mouth_tessellation(tessellation: str | Mapping[str, Any] | None) -
                 raise TypeError(message)
             clean[key] = value
         else:
-            if not isinstance(value, int | np.integer) or isinstance(value, bool | np.bool_):
-                message = f"tessellation[{key!r}] must be an integer, got {type(value).__name__}"
-                raise TypeError(message)
-            clean[key] = int(value)
+            clean[key] = integer(value, f"tessellation[{key!r}]")
     return clean
 
 
@@ -489,7 +470,7 @@ def _mouth_width(face: Geometry) -> float:
     mouth = face.whole.get("mouth")
     if isinstance(mouth, Mapping) and isinstance(mouth.get("meta"), Mapping):
         width = mouth["meta"].get("width")
-        if _is_real_scalar(width) and float(width) > 0.0:
+        if isinstance(width, int | float | np.integer | np.floating) and not isinstance(width, bool) and width > 0:
             return float(width)
     return 0.03
 
@@ -766,9 +747,6 @@ def _drive_mouth_attachments(
 def _prepare_mouth_source(
     face: Geometry, clean_lips: Mapping[str, Any], keep_existing: object
 ) -> tuple[Geometry, bool]:
-    if not isinstance(keep_existing, bool | np.bool_):
-        message = f"keep_existing must be a bool, got {type(keep_existing).__name__}"
-        raise TypeError(message)
     keep = bool(keep_existing)
     if keep:
         return face, True
@@ -1045,7 +1023,7 @@ def face_measure(  # noqa: PLR0913
     strict: bool = False,
     measure_travel: bool = False,
     joints: Mapping[str, str] | None = None,
-    pitch_deg: float = 15.0,
+    pitch_deg: Finite | None = 15.0,
 ) -> dict[str, Any]:
     """Measure an explicit rig, optionally sampling expression closures and iris travel.
 
@@ -1099,52 +1077,6 @@ _UNILATERAL_FOLLOW_KEYS = frozenset(
         "eye.look_down.R",
     }
 )
-
-
-def _is_real_scalar(value: Any) -> bool:
-    return isinstance(value, int | float | np.integer | np.floating) and not isinstance(value, bool | np.bool_)
-
-
-def _parse_blink(blink: Any) -> tuple[float, float, bool]:
-    if _is_real_scalar(blink):
-        value = float(blink)
-        if not (math.isfinite(value) and 0.0 <= value <= 1.0):
-            message = "blink must be in [0, 1]"
-            raise ValueError(message)
-        return value, value, True
-    if (isinstance(blink, Sequence) and not isinstance(blink, (str, bytes)) and len(blink) == _EYE_PAIR) or (
-        isinstance(blink, np.ndarray) and blink.ndim == 1 and len(blink) == _EYE_PAIR
-    ):
-        left, right = blink[0], blink[1]
-        if not (_is_real_scalar(left) and _is_real_scalar(right)):
-            message = "blink values must be numbers in [0, 1]"
-            raise ValueError(message)
-        left_f, right_f = float(left), float(right)
-        if not (math.isfinite(left_f) and math.isfinite(right_f) and 0.0 <= left_f <= 1.0 and 0.0 <= right_f <= 1.0):
-            message = "blink values must be in [0, 1]"
-            raise ValueError(message)
-        return left_f, right_f, False
-    message = "blink must be a float in [0, 1] or a (left, right) pair"
-    raise ValueError(message)
-
-
-def _validate_gaze_params(
-    yaw: float,
-    pitch: float,
-    blink: float | Sequence[float] | NDArray[Any],
-    target: Sequence[float] | None,
-    pitch_scale_deg: float,
-) -> tuple[float, float, bool]:
-    if not (_is_real_scalar(yaw) and _is_real_scalar(pitch) and math.isfinite(yaw) and math.isfinite(pitch)):
-        message = "yaw and pitch must be finite"
-        raise ValueError(message)
-    if target is not None and (yaw or pitch):
-        message = "choose either target or yaw and pitch"
-        raise ValueError(message)
-    if not (_is_real_scalar(pitch_scale_deg) and math.isfinite(pitch_scale_deg) and pitch_scale_deg > 0):
-        message = "pitch_scale_deg must be finite and positive"
-        raise ValueError(message)
-    return _parse_blink(blink)
 
 
 def _set_paired_follow(weights: dict[str, float], available: Mapping[str, Any], key: str, value: float) -> None:
@@ -1249,9 +1181,6 @@ def _mixed(
         if name not in available:
             message = f"no expression {name!r}; expressions has {sorted(available)}"
             raise ValueError(message)
-        if not (_is_real_scalar(weight) and math.isfinite(weight)):
-            message = f"mix {name} needs a finite number"
-            raise ValueError(message)
         joints = available[name].get("joints", {})
         if name.removesuffix(".L").removesuffix(".R") in _GAZE_OWN or joints.keys() & set(eyes.values()):
             message = f"{name} is what yaw, pitch and blink are for; mix takes the others"
@@ -1295,14 +1224,14 @@ def eye_gaze(  # noqa: PLR0913
     skeleton: Skeleton,
     expressions: Data | None = None,
     *,
-    yaw: float = 0.0,
-    pitch: float = 0.0,
-    blink: float | Sequence[float] = 0.0,
-    mix: Mapping[str, float] | None = None,
-    forward_axis: Sequence[float] = (0.0, 0.0, 1.0),
-    target: Sequence[float] | None = None,
+    yaw: Finite = 0.0,
+    pitch: Finite = 0.0,
+    blink: UnitInterval | tuple[float, float] = 0.0,
+    mix: Mapping[str, Finite] | None = None,
+    forward_axis: Vec3 = (0.0, 0.0, 1.0),
+    target: Vec3 | None = None,
     joints: Mapping[str, str] | None = None,
-    pitch_scale_deg: float | None = None,
+    pitch_scale_deg: Positive | None = None,
 ) -> Data:
     """Turn the eyes by degrees or aim at a world point, blink, smile, and take the lids along.
 
@@ -1324,7 +1253,10 @@ def eye_gaze(  # noqa: PLR0913
     """
     available = expressions.value if expressions else {}
     pitch_scale_deg, turn_deg = _gaze_scale(expressions, pitch_scale_deg)
-    blink_l, blink_r, symmetric_blink = _validate_gaze_params(yaw, pitch, blink, target, pitch_scale_deg)
+    if target is not None and (yaw or pitch):
+        message = "choose either target or yaw and pitch"
+        raise ValueError(message)
+    blink_l, blink_r, symmetric_blink = (blink, blink, True) if isinstance(blink, float) else (*blink, False)
     world = native.world_matrices(packing.from_skeleton(skeleton))
     turns = {}
     vertical: dict[str, float] = {}

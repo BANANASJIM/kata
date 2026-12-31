@@ -755,7 +755,7 @@ def test_eye_layers_disabled_role_not_delivered_and_nan_validation(head: Geometr
         face.eye_gaze(skeleton, pitch_scale_deg=float("nan"))
     with pytest.raises(ValueError, match="pitch_scale_deg"):
         face.eye_gaze(skeleton, pitch_scale_deg=float("inf"))
-    with pytest.raises(ValueError, match="yaw and pitch"):
+    with pytest.raises(ValueError, match=r"yaw.*finite"):
         face.eye_gaze(skeleton, yaw=float("nan"))
 
     # eye_fit rejects non-finite depth calibration, non-finite boxes, and zero/NaN iris diameter for glints.
@@ -826,7 +826,7 @@ def test_unilateral_blink_arc_and_asymmetric_eye_gaze(head: Geometry) -> None:
 
     with pytest.raises(ValueError, match="blink"):
         face.eye_gaze(skeleton, blink=(0.5, 1.5))
-    with pytest.raises(ValueError, match="blink"):
+    with pytest.raises(TypeError, match="blink"):
         face.eye_gaze(skeleton, blink=np.bool_(1))
 
 
@@ -1210,13 +1210,13 @@ def test_mouth_negative_input_validation(head: Geometry) -> None:
         face.mouth_rig(head, design={"cavity_depth": True})
     with pytest.raises(TypeError, match="must be a bool"):
         face.mouth_rig(head, design={"seal_rest": 1})
-    with pytest.raises(ValueError, match="must be finite"):
+    with pytest.raises(ValueError, match=r"cavity_depth.*finite"):
         face.mouth_rig(head, design={"cavity_depth": float("nan")})
     with pytest.raises(ValueError, match="design has no"):
         face.mouth_rig(head, design={"not_a_key": 1.0})
-    with pytest.raises(TypeError, match="coordinates must be finite real numbers"):
+    with pytest.raises(TypeError, match=r"coordinates\[0\].*finite real number"):
         face.mouth_rig(head, lips={"mouth.aa": [[True, 0.0], [0.02, 0.0]]})
-    with pytest.raises(ValueError, match="coordinates must be finite"):
+    with pytest.raises(ValueError, match=r"coordinates\[0\].*finite"):
         face.mouth_rig(head, lips={"mouth.aa": [[float("nan"), 0.0], [0.02, 0.0]]})
     with pytest.raises(TypeError, match="must be a bool"):
         face.mouth_rig(head, opening={"mirror": 1})

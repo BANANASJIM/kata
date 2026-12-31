@@ -150,10 +150,11 @@ class Constraint:
             return None
         if isinstance(given, Mapping):
             if self.fields:
-                result = dict(given)
-                for key in self.fields.keys() & given.keys():
-                    result[key] = self.fields[key].check(f"{name}.{key}", given[key], owner=owner)
-                return result
+                # Records can be echoed in reports. Preserve their original numbers and containers.
+                for key, rule in self.fields.items():
+                    if key in given:
+                        rule.check(f"{name}.{key}", given[key], owner=owner)
+                return given
             if self.values:
                 return {
                     key: self.values.check(f"{name}[{reprlib.repr(key)}]", item, owner=owner)
@@ -173,7 +174,8 @@ class Constraint:
         return self._single(label, given)
 
     def _single(self, name: str, given: Any) -> Any:
-        value = given.item() if isinstance(given, np.generic) and given.dtype.kind in "iufbU" else given
+        scalar = isinstance(given, np.generic) or (isinstance(given, np.ndarray) and given.ndim == 0)
+        value = given.item() if scalar and given.dtype.kind in "iufbU" else given
         if self.options:
             if any(type(value) is type(opt) and value == opt for opt in self.options):
                 return value

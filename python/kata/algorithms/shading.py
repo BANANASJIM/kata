@@ -3,13 +3,25 @@
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, register
+from kata.core.arguments import (
+    AT_LEAST_ZERO,
+    NonNegative,
+    NonNegativeInt,
+    Positive,
+    PositiveInt,
+    Range,
+    UInt64,
+    UnitInterval,
+    Vec3,
+    real,
+)
 from kata.core.material_schema import (
     ALPHA_MODES,
     BLEND_MODES,
@@ -35,6 +47,9 @@ from kata.kernels import materialx, native
 from kata.kernels import normals as normals_kernel
 
 _MAX_CREASE_ANGLE_DEG = 180.0
+_CreaseAngle = Annotated[float, Range(ge=0, le=_MAX_CREASE_ANGLE_DEG)]
+_Channels = float | Mapping[str, float] | Sequence[float]
+_FLOAT_MAX = float(np.finfo(np.float32).max)
 _VEC2_DIM = 2
 _VEC3_DIM = 3
 _VEC4_DIM = 4
@@ -45,82 +60,12 @@ _ID_MATCH_BBOX_RATIO = 0.25
 _ID_MATCH_MIN_NORMAL_DOT = 0.5
 
 
-def _parse_real_scalar(value: Any, name: str) -> float:
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
-        message = f"{name} must be a real number, got {type(value).__name__}"
-        raise TypeError(message)
-    result = float(value)
-    if not math.isfinite(result):
-        message = f"{name} must be finite, got {value!r}"
-        raise ValueError(message)
-    return result
-
-
-def _validate_nonneg_float(value: Any, name: str) -> float:
-    result = _parse_real_scalar(value, name)
-    if result < 0.0:
-        message = f"{name} must be finite and >= 0.0, got {value!r}"
-        raise ValueError(message)
-    return result
-
-
-def _coerce_real_1d(value: Any, name: str) -> NDArray[np.float64]:
-    if isinstance(value, str | bytes | bytearray) or not isinstance(value, Sequence | np.ndarray):
-        message = f"{name} must be a 1D real numeric sequence"
-        raise TypeError(message)
-    if isinstance(value, np.ndarray):
-        if value.ndim != 1:
-            message = f"{name} must be 1D, got shape {value.shape}"
-            raise ValueError(message)
-        if value.dtype == np.dtype(bool) or np.issubdtype(value.dtype, np.complexfloating):
-            message = f"{name} must contain real numbers"
-            raise TypeError(message)
-        if value.dtype == np.dtype(object):
-            return np.array([_parse_real_scalar(item, name) for item in value.tolist()], dtype=np.float64)
-        if np.issubdtype(value.dtype, np.number):
-            return np.asarray(value, dtype=np.float64)
-        message = f"{name} must contain real numbers"
-        raise TypeError(message)
-    if any(isinstance(item, Sequence | np.ndarray) and not isinstance(item, str | bytes | bytearray) for item in value):
-        message = f"{name} must be a 1D real numeric sequence"
-        raise ValueError(message)
-    return np.array([_parse_real_scalar(item, name) for item in value], dtype=np.float64)
-
-
-def _validate_vec3(value: Any, name: str, *, positive: bool = False, nonzero: bool = False) -> NDArray[np.float64]:
-    arr = _coerce_real_1d(value, name)
-    if arr.shape != (_VEC3_DIM,):
-        message = f"{name} must have length 3, got shape {arr.shape}"
-        raise ValueError(message)
-    if not bool(np.isfinite(arr).all()):
-        message = f"{name} must be finite"
-        raise ValueError(message)
-    if positive and not bool((arr > 0.0).all()):
-        message = f"{name} entries must be strictly positive"
-        raise ValueError(message)
-    if nonzero and float(np.linalg.norm(arr)) <= _NORM_EPS:
-        message = f"{name} must be non-zero"
-        raise ValueError(message)
-    return arr
-
-
-def _parse_nonneg_point_widths(raw: Any, n_points: int) -> NDArray[np.float32]:
-    arr = _coerce_real_1d(raw, "widths")
+def _point_widths(raw: Sequence[float], n_points: int) -> NDArray[np.float32]:
+    arr = np.asarray(raw, dtype=np.float64)
     if arr.shape != (n_points,):
         message = f"widths array length ({len(arr)}) does not match point count ({n_points})"
         raise ValueError(message)
-    if not (bool(np.isfinite(arr).all()) and bool((arr >= 0.0).all())):
-        message = "widths array values must be finite and >= 0.0"
-        raise ValueError(message)
     return np.asarray(arr, dtype=np.float32)
-
-
-def _z_offset(value: Any, name: str) -> float:
-    offset = _parse_real_scalar(value, name)
-    if abs(offset) > float(np.finfo(np.float32).max):
-        message = f"{name} must fit a finite float32"
-        raise ValueError(message)
-    return offset
 
 
 def _resolve_outline_z_mapping(
@@ -128,9 +73,8 @@ def _resolve_outline_z_mapping(
     z_offsets: Mapping[str, float],
     inverse: NDArray[np.intp],
 ) -> NDArray[np.float32]:
-    validated = [(name, _z_offset(val, f"z_offsets[{name!r}]")) for name, val in z_offsets.items()]
     if len(inverse) == 0:
-        for name, _ in validated:
+        for name in z_offsets:
             selection.region_face_mask(geometry, name)
         return np.empty(0, dtype=np.float32)
     n_groups = int(inverse.max()) + 1
@@ -138,7 +82,7 @@ def _resolve_outline_z_mapping(
     counts = np.zeros(n_groups, dtype=np.int64)
     face_of_corner = np.repeat(np.arange(len(geometry.face["size"])), geometry.face["size"])
     corner_points = geometry.corner["point"]
-    for name, val in validated:
+    for name, val in z_offsets.items():
         region_mask = selection.region_face_mask(geometry, name)
         pts = corner_points[region_mask[face_of_corner]]
         if len(pts) > 0:
@@ -156,19 +100,12 @@ def _resolve_outline_z(
 ) -> NDArray[np.float32]:
     if isinstance(z_offsets, Mapping):
         return _resolve_outline_z_mapping(geometry, z_offsets, inverse)
-    if isinstance(z_offsets, bool | np.bool_):
-        message = f"z_offsets must be a real number, mapping, or 1D sequence, got {type(z_offsets).__name__}"
-        raise TypeError(message)
     n_points = len(inverse)
     if isinstance(z_offsets, int | float | np.integer | np.floating):
-        scalar = _z_offset(z_offsets, "z_offsets")
-        return np.full(n_points, np.float32(scalar), dtype=np.float32)
-    arr = _coerce_real_1d(z_offsets, "z_offsets")
+        return np.full(n_points, np.float32(z_offsets), dtype=np.float32)
+    arr = np.asarray(z_offsets, dtype=np.float64)
     if arr.shape != (n_points,):
         message = f"z_offsets array length ({len(arr)}) does not match point count ({n_points})"
-        raise ValueError(message)
-    if not bool((np.abs(arr) <= np.finfo(np.float32).max).all()):
-        message = "z_offsets array values must be finite float32 numbers"
         raise ValueError(message)
     if n_points == 0:
         return np.empty(0, dtype=np.float32)
@@ -184,17 +121,11 @@ def _resolve_outline_z(
 def _resolve_blend_weight(blend_weight: float | ArrayLike | None, n_points: int) -> NDArray[np.float64] | float:
     if blend_weight is None:
         return 1.0
-    if isinstance(blend_weight, bool | np.bool_):
-        message = f"blend_weight must be a real number or 1D sequence in [0.0, 1.0], got {type(blend_weight).__name__}"
-        raise TypeError(message)
-    if isinstance(blend_weight, int | float | np.integer | np.floating):
-        return selection.validate_unit_float(blend_weight, "blend_weight")
-    arr = _coerce_real_1d(blend_weight, "blend_weight")
+    if isinstance(blend_weight, float):
+        return blend_weight
+    arr = np.asarray(blend_weight, dtype=np.float64)
     if arr.shape != (n_points,):
         message = f"blend_weight array length ({len(arr)}) does not match point count ({n_points})"
-        raise ValueError(message)
-    if not (bool(np.isfinite(arr).all()) and bool((arr >= 0.0).all()) and bool((arr <= 1.0).all())):
-        message = "blend_weight array values must be finite and in [0.0, 1.0]"
         raise ValueError(message)
     return arr
 
@@ -236,7 +167,7 @@ def _transition_number(fields: Mapping[str, Any], key: str) -> float | None:
         return None
     label = f"kata_toon.shadow_transition.{key}"
     with np.errstate(over="ignore"):
-        number = float(np.float32(_parse_real_scalar(value, label)))
+        number = float(np.float32(real(value, label)))
     if not math.isfinite(number):
         message = f"{label} must be finite in float32, got {value!r}"
         raise ValueError(message)
@@ -271,7 +202,7 @@ def _check_parallax(fields: Any) -> None:
             f'{{"image": "image/<name>"}}; got {fields!r}'
         )
         raise ValueError(message)
-    depth = _parse_real_scalar(fields["depth"], f"{label}.depth")
+    depth = real(fields["depth"], f"{label}.depth")
     if not 0.0 <= depth <= 1.0:
         message = f"{label}.depth is a share of the width of the picture, 0 to 1, got {depth:g}"
         raise ValueError(message)
@@ -312,7 +243,7 @@ def _check_stencil(stencil: Any) -> None:
                 raise TypeError(message)
             label = f"draw.stencil.passes.{pass_id}"
             _check_stencil_state(label, cfg, STENCIL_PASS_KEYS)
-            opacity = _parse_real_scalar(cfg.get("opacity", 1.0), f"{label}.opacity")
+            opacity = real(cfg.get("opacity", 1.0), f"{label}.opacity")
             if not 0.0 <= opacity <= 1.0:
                 message = f"{label}.opacity must be in [0, 1], got {opacity:g}"
                 raise ValueError(message)
@@ -390,19 +321,6 @@ def _polygon_corner_data(geometry: Geometry) -> normals_kernel.CornerData:
     return normals_kernel.polygon_corner_data(positions, corner_pts, sizes)
 
 
-def _validate_crease_angle(angle_deg: float | None) -> float | None:
-    if angle_deg is None:
-        return None
-    if isinstance(angle_deg, bool | np.bool_) or not isinstance(angle_deg, int | float | np.integer | np.floating):
-        message = f"angle_deg must be a real number, got {type(angle_deg).__name__}"
-        raise TypeError(message)
-    value = float(angle_deg)
-    if not math.isfinite(value) or not (0.0 <= value <= _MAX_CREASE_ANGLE_DEG):
-        message = f"angle_deg must be finite and in [0.0, 180.0], got {angle_deg!r}"
-        raise ValueError(message)
-    return value
-
-
 def _smooth_outline_normals(geometry: Geometry, inverse: NDArray[np.intp]) -> NDArray[np.float32]:
     if len(inverse) == 0:
         return np.empty((0, _VEC3_DIM), dtype=np.float32)
@@ -410,17 +328,6 @@ def _smooth_outline_normals(geometry: Geometry, inverse: NDArray[np.intp]) -> ND
     corner_pts = np.asarray(geometry.corner.get("point", ()), dtype=np.intp)
     unit, _ = normals_kernel.smooth_group_normals(data.weighted, inverse[corner_pts], int(inverse.max()) + 1)
     return np.asarray(unit[inverse], dtype=np.float32)
-
-
-def _validate_nonneg_int(value: Any, name: str) -> int:
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | np.integer):
-        message = f"{name} must be a non-negative integer, got {type(value).__name__}"
-        raise TypeError(message)
-    result = int(value)
-    if result < 0:
-        message = f"{name} must be a non-negative integer, got {value!r}"
-        raise ValueError(message)
-    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -837,8 +744,8 @@ def assign_material(
 def outline_normals(
     geometry: Geometry,
     *,
-    widths: float | Mapping[str, float] | ArrayLike | None = None,
-    z_offsets: float | Mapping[str, float] | ArrayLike | None = None,
+    widths: Annotated[_Channels, AT_LEAST_ZERO] | None = None,
+    z_offsets: Annotated[_Channels, Range(ge=-_FLOAT_MAX, le=_FLOAT_MAX)] | None = None,
 ) -> Geometry:
     """Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`.
 
@@ -865,29 +772,24 @@ def outline_normals(
     updates: dict[str, Any] = {"outline_normal": _smooth_outline_normals(geometry, inverse)}
     if widths is not None:
         if isinstance(widths, Mapping):
-            validated = [(name, _validate_nonneg_float(width, f"widths[{name!r}]")) for name, width in widths.items()]
             if len(positions) == 0:
-                for name, _ in validated:
+                for name in widths:
                     selection.region_face_mask(geometry, name)
                 updates["outline_width"] = np.empty(0, dtype=np.float32)
             else:
                 group_widths = np.full(int(inverse.max()) + 1, np.inf, dtype=np.float32)
                 face_of_corner = np.repeat(np.arange(len(geometry.face["size"])), geometry.face["size"])
                 corner_points = geometry.corner["point"]
-                for name, width in validated:
+                for name, width in widths.items():
                     region_mask = selection.region_face_mask(geometry, name)
                     pts = corner_points[region_mask[face_of_corner]]
                     np.minimum.at(group_widths, inverse[pts], np.float32(width))
                 group_widths[np.isinf(group_widths)] = np.float32(1.0)
                 updates["outline_width"] = group_widths[inverse]
-        elif isinstance(widths, bool | np.bool_):
-            message = f"widths must be a non-negative real number, mapping, or 1D sequence, got {type(widths).__name__}"
-            raise TypeError(message)
-        elif isinstance(widths, int | float | np.integer | np.floating):
-            scalar = _validate_nonneg_float(widths, "widths")
-            updates["outline_width"] = np.full(len(positions), np.float32(scalar), dtype=np.float32)
+        elif isinstance(widths, float):
+            updates["outline_width"] = np.full(len(positions), np.float32(widths), dtype=np.float32)
         else:
-            per_point = _parse_nonneg_point_widths(widths, len(positions))
+            per_point = _point_widths(widths, len(positions))
             if len(positions) == 0:
                 updates["outline_width"] = np.empty(0, dtype=np.float32)
             else:
@@ -903,7 +805,7 @@ def outline_normals(
 def recompute_normals(
     geometry: Geometry,
     *,
-    angle_deg: float | None = None,
+    angle_deg: _CreaseAngle | None = None,
     weld: bool = True,
 ) -> Geometry:
     """Recompute unit `float32` `corner["normal"]` from polygon positions using corner-angle-weighted normals.
@@ -918,12 +820,11 @@ def recompute_normals(
     >>> recompute_normals(g).corner["normal"][0].tolist()
     [0.0, 0.0, 1.0]
     """
-    angle_val = _validate_crease_angle(angle_deg)
     corner_pts = np.asarray(geometry.corner.get("point", ()), dtype=np.intp)
     if len(corner_pts) == 0:
         return geometry.replace(corner={"normal": np.empty((0, _VEC3_DIM), dtype=np.float32)})
     data = _polygon_corner_data(geometry)
-    if angle_val == 0.0:
+    if angle_deg == 0.0:
         return geometry.replace(corner={"normal": normals_kernel.finalize_corner_normals(data.face_normal, data)})
 
     positions = np.asarray(geometry.point["position"], dtype=np.float32)
@@ -935,10 +836,10 @@ def recompute_normals(
         groups = corner_pts
         n_groups = len(positions)
 
-    if angle_val is None or angle_val == _MAX_CREASE_ANGLE_DEG:
+    if angle_deg is None or angle_deg == _MAX_CREASE_ANGLE_DEG:
         unit, _ = normals_kernel.smooth_group_normals(data.weighted, groups, n_groups)
         return geometry.replace(corner={"normal": normals_kernel.finalize_corner_normals(unit[groups], data)})
-    normals = normals_kernel.crease_corner_normals(data, groups, math.cos(math.radians(angle_val)))
+    normals = normals_kernel.crease_corner_normals(data, groups, math.cos(math.radians(angle_deg)))
     return geometry.replace(corner={"normal": normals})
 
 
@@ -990,16 +891,6 @@ def _validate_proxy_source(
             raise ValueError(message)
 
 
-def _validate_min_dot(min_dot: float | None) -> float | None:
-    if min_dot is None:
-        return None
-    val = _parse_real_scalar(min_dot, "min_dot")
-    if not (-1.0 <= val <= 1.0):
-        message = f"min_dot must be finite and in [-1.0, 1.0], got {min_dot!r}"
-        raise ValueError(message)
-    return val
-
-
 def _validate_transfer_options(  # noqa: PLR0913
     geometry: Geometry,
     proxy: Geometry | None,
@@ -1018,34 +909,28 @@ def _validate_transfer_options(  # noqa: PLR0913
     transfer_tangent: bool,
     write_outline: bool,
 ) -> _TransferOptions:
-    blend_val = selection.validate_unit_float(blend, "blend")
-    iters_val = _validate_nonneg_int(smooth_iters, "smooth_iters")
-    for flag_val, flag_name in (
-        (write_outline, "write_outline"),
-        (transfer_flow, "transfer_flow"),
-        (transfer_tangent, "transfer_tangent"),
-    ):
-        if not isinstance(flag_val, bool | np.bool_):
-            message = f"{flag_name} must be a bool, got {type(flag_val).__name__}"
-            raise TypeError(message)
+    axis = np.asarray(flow_up_axis, dtype=np.float64)
+    if float(np.linalg.norm(axis)) <= _NORM_EPS:
+        message = "flow_up_axis must be nonzero"
+        raise ValueError(message)
     _validate_proxy_source(proxy, radial_center, radial_axes)
     if bool(transfer_flow) and "uv" not in geometry.corner and len(geometry.corner.get("point", ())) > 0:
         message = "transfer_flow requires corner['uv'] on geometry; pass transfer_tangent=True for 3D tangents"
         raise ValueError(message)
     return _TransferOptions(
-        blend=blend_val,
-        smooth_iters=iters_val,
-        max_distance_m=None if max_distance_m is None else _validate_nonneg_float(max_distance_m, "max_distance_m"),
-        falloff_m=_validate_nonneg_float(falloff_m, "falloff_m"),
-        radial_center=None if radial_center is None else _validate_vec3(radial_center, "radial_center"),
-        radial_axes=None if radial_axes is None else _validate_vec3(radial_axes, "radial_axes", positive=True),
-        min_dot=_validate_min_dot(min_dot),
-        min_dot_softness=_validate_nonneg_float(min_dot_softness, "min_dot_softness"),
-        crease_angle_deg=_validate_crease_angle(crease_angle_deg),
-        transfer_flow=bool(transfer_flow),
-        flow_up_axis=_validate_vec3(flow_up_axis, "flow_up_axis", nonzero=True),
-        transfer_tangent=bool(transfer_tangent),
-        write_outline=bool(write_outline),
+        blend=blend,
+        smooth_iters=smooth_iters,
+        max_distance_m=max_distance_m,
+        falloff_m=falloff_m,
+        radial_center=None if radial_center is None else np.asarray(radial_center, dtype=np.float64),
+        radial_axes=None if radial_axes is None else np.asarray(radial_axes, dtype=np.float64),
+        min_dot=min_dot,
+        min_dot_softness=min_dot_softness,
+        crease_angle_deg=crease_angle_deg,
+        transfer_flow=transfer_flow,
+        flow_up_axis=axis,
+        transfer_tangent=transfer_tangent,
+        write_outline=write_outline,
     )
 
 
@@ -1189,18 +1074,18 @@ def transfer_proxy_normals(  # noqa: PLR0913
     geometry: Geometry,
     proxy: Geometry | None = None,
     *,
-    blend: float = 1.0,
-    blend_weight: float | ArrayLike | None = None,
-    smooth_iters: int = 8,
-    max_distance_m: float | None = None,
-    falloff_m: float = 0.0,
-    radial_center: Sequence[float] | None = None,
-    radial_axes: Sequence[float] | None = None,
-    min_dot: float | None = None,
-    min_dot_softness: float = 0.2,
-    crease_angle_deg: float | None = None,
+    blend: UnitInterval = 1.0,
+    blend_weight: UnitInterval | Sequence[float] | None = None,
+    smooth_iters: NonNegativeInt = 8,
+    max_distance_m: NonNegative | None = None,
+    falloff_m: NonNegative = 0.0,
+    radial_center: Vec3 | None = None,
+    radial_axes: tuple[Positive, Positive, Positive] | None = None,
+    min_dot: Annotated[float, Range(ge=-1, le=1)] | None = None,
+    min_dot_softness: NonNegative = 0.2,
+    crease_angle_deg: _CreaseAngle | None = None,
     transfer_flow: bool = False,
-    flow_up_axis: Sequence[float] = (0.0, 1.0, 0.0),
+    flow_up_axis: Vec3 = (0.0, 1.0, 0.0),
     transfer_tangent: bool = False,
     ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
@@ -1344,9 +1229,9 @@ def bake_ao(
     geometry: Geometry,
     *,
     occluders: Geometry | Sequence[Geometry] = (),
-    rays: int = 32,
-    max_distance_m: float = 0.25,
-    seed: int = 0,
+    rays: PositiveInt = 32,
+    max_distance_m: Positive = 0.25,
+    seed: UInt64 = 0,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Bake deterministic hemisphere raycast ambient occlusion into `point["ao"]` in `[0.0, 1.0]`.
 
@@ -1361,17 +1246,6 @@ def bake_ao(
     >>> round(float(out.point["ao"].mean()), 4), report["rays"]
     (1.0, 16)
     """
-    if isinstance(rays, bool | np.bool_) or not isinstance(rays, int | np.integer) or int(rays) < 1:
-        message = f"rays must be an integer >= 1, got {rays!r}"
-        raise ValueError(message)
-    if isinstance(seed, bool | np.bool_) or not isinstance(seed, int | np.integer) or int(seed) < 0:
-        message = f"seed must be a non-negative integer, got {seed!r}"
-        raise ValueError(message)
-    max_dist = _parse_real_scalar(max_distance_m, "max_distance_m")
-    if max_dist <= 0.0:
-        message = f"max_distance_m must be > 0.0, got {max_distance_m!r}"
-        raise ValueError(message)
-
     if "position" not in geometry.point or "point" not in geometry.corner or len(geometry.face.get("size", ())) == 0:
         message = (
             "bake_ao requires a polygonal geometry with at least one face "
@@ -1387,14 +1261,14 @@ def bake_ao(
         triangles,
         occluder_positions=occ_pos,
         occluder_triangles=occ_tris,
-        rays=int(rays),
-        max_distance_m=max_dist,
-        seed=int(seed),
+        rays=rays,
+        max_distance_m=max_distance_m,
+        seed=seed,
     )
     report: dict[str, Any] = {
-        "rays": int(rays),
-        "max_distance_m": max_dist,
-        "seed": int(seed),
+        "rays": rays,
+        "max_distance_m": max_distance_m,
+        "seed": seed,
         "occluder_triangles": 0 if occ_tris is None else len(occ_tris),
         "mean_ao": float(ao.mean()) if len(ao) else 1.0,
         "min_ao": float(ao.min()) if len(ao) else 1.0,
