@@ -1,5 +1,8 @@
 """Check the saved cage and its evaluated triangles independently of the fit report."""
 
+import re
+from typing import Any, Literal
+
 import numpy as np
 import pytest
 
@@ -197,3 +200,151 @@ def test_probe_precision_is_preserved_after_translation() -> None:
     reconstructed = np.array([weights[int(pid)] for pid in cage.point["id"]]) @ cage.point["position"]
     np.testing.assert_allclose(reconstructed, expected, rtol=0, atol=1e-10)
     np.testing.assert_allclose(spot["at_m"], expected, rtol=0, atol=1e-10)
+
+
+def _rolled(degrees: float) -> kata.Geometry:
+    """A sheet whose last three rows, narrow ones, roll over by an angle."""
+    turn = np.radians(degrees)
+    lip = 0.0005 * np.arange(1, 4)[:, None] * [np.cos(turn), -np.sin(turn)] + [0.03, 0]
+    rows = np.concatenate([[[0.01 * k, 0] for k in range(4)], lip])
+    cage: kata.Geometry = surface.subd_cage([[[0.01 * i, y, z] for i in range(7)] for y, z in rows])
+    return cage
+
+
+@pytest.mark.parametrize(
+    "held", ["none", "point", "settle", "point, settle", "fixed", "stiffness", "meets", "boundary_locks"]
+)
+def test_a_curve_that_a_constraint_holds_back_names_the_constraint(held: str) -> None:
+    start = _rolled(0)
+    ids = start.point["id"].reshape(7, 7)
+    place = surface.subd_evaluate(_rolled(140), level=2)[0].point["position"][:49].reshape(7, 7, 3)
+    goals = {name: {"points": place[row].tolist(), "start": ids[row]} for name, row in (("seam", 3), ("rim", 6))}
+    settings: dict[str, Any] = {"backend": "cpu", "curves": goals, "tolerance_m": 5e-5, "settle": "settle" in held}
+    named = {name: name for name in held.split(", ")}
+    locks: dict[str, Literal["fixed"]] = {}
+    if "point" in held:
+        settings["points"] = {int(ids[5, 3]): place[5, 3].tolist()}
+        named["point"] = f"point {ids[5, 3]}"
+    if held == "fixed":
+        settings["fixed"] = ids[:3].ravel()
+    if held == "stiffness":
+        start = start.replace(point={"stiffness": np.repeat([1, 0], [21, 28]).astype(np.float32)})
+    if held == "meets":
+        settings["meets"] = [{"a": ids[4], "b": ids[5], "gap_m": 4e-4, "mode": "clear"}]
+    if held == "boundary_locks":
+        edges = np.array([[0, 7], [7, 14]], dtype=np.uint32)
+        start = start.replace(edge={"point": edges, "region/side": np.ones(2, dtype=bool)})
+        locks["side"] = "fixed"
+    _, report = surface.subd_fit(start, settings=settings, boundary_locks=locks)
+    warnings = report.get("warnings", [])
+    if held == "none":
+        assert max(curve["max_m"] for curve in report["curves"].values()) < 5e-5
+        assert warnings == []
+        return
+    assert report["curves"]["rim"]["max_m"] > 1e-3
+    (warning,) = [word for word in warnings if "does not reach rim" in word]
+    culprits = warning.split("held back by ")[1]
+    assert all(name in culprits for name in named.values())
+    assert ("settle=False" in culprits) == ("settle" in held)
+    assert not any("too few cage faces" in word for word in warnings)
+
+
+@pytest.mark.parametrize("settle", [False, True])
+def test_a_curve_too_fine_for_the_cage_is_not_blamed_on_a_point_beside_it(*, settle: bool) -> None:
+    cage = _grid(7)
+    ids = cage.point["id"].reshape(7, 7)
+    wave = [[0.005 * i, 0.03, 0.002 * (i % 2)] for i in range(13)]
+    settings = {
+        "curves": {"wave": {"points": wave, "start": ids[3]}},
+        "points": {int(ids[3, 3]): [0.03, 0.03, 0]},
+        "tolerance_m": 1e-4,
+        "settle": settle,
+    }
+    _, report = surface.subd_fit(cage, settings=settings)
+    (warning,) = [word for word in report["warnings"] if "does not reach wave" in word]
+    assert "too few cage faces" in warning
+
+
+@pytest.mark.parametrize("away", [False, True])
+def test_stiffness_that_takes_back_a_part_of_the_move_is_named(*, away: bool) -> None:
+    """All over it stops the surface half way. In a far row it lets no triangle of the whole cage turn over."""
+    start = _rolled(0) if away else _grid(7)
+    ids = start.point["id"].reshape(7, 7)
+    if away:
+        place = surface.subd_evaluate(_rolled(140), level=2)[0].point["position"][:49].reshape(7, 7, 3)
+        lines = {f"row{row}": {"points": place[row].tolist(), "start": ids[row]} for row in (3, 6)}
+        goals: list[dict[str, Any]] = [{"curves": lines}]
+        values = np.repeat([0.01, 0], [7, 42])
+    else:
+        arch = [[0.01 * i, 0.03, 0.005 * np.sin(np.pi * i / 6)] for i in range(7)]
+        goals = [{"curves": {"arch": {"points": arch, "start": ids[3]}}}, {"points": {int(ids[3, 3]): arch[3]}}]
+        values = np.full(49, 0.5)
+    stiff = start.replace(point={"stiffness": values.astype(np.float32)})
+    for settings in goals:
+        settings["tolerance_m"] = 1e-4
+        _, report = surface.subd_fit(stiff, settings=settings, respect_stiffness=False)
+        assert not any("does not reach" in word for word in report.get("warnings", []))
+        _, report = surface.subd_fit(stiff, settings=settings)
+        (warning,) = [word for word in report["warnings"] if "does not reach" in word]
+        assert ("anywhere no triangle" if away else "only a part of the way") in warning
+        assert "respect_stiffness=False" in warning
+
+
+def test_steps_that_each_make_a_part_of_the_miss_are_named_by_the_largest() -> None:
+    """Stiffness stops the pull, takes back a part of the move and guards what is left, none of which makes half."""
+    start = _rolled(0)
+    ids = start.point["id"].reshape(7, 7)
+    place = surface.subd_evaluate(_rolled(120), level=2)[0].point["position"][:49].reshape(7, 7, 3)
+    lines = {f"row{row}": {"points": place[row].tolist(), "start": ids[row]} for row in (3, 6)}
+    stiff = start.replace(point={"stiffness": np.repeat([0, 0.4, 0], [21, 14, 14]).astype(np.float32)})
+    settings = {"curves": lines, "tolerance_m": 5e-5}
+    _, report = surface.subd_fit(stiff, settings=settings, respect_stiffness=False)
+    assert "warnings" not in report
+    _, report = surface.subd_fit(stiff, settings=settings)
+    (warning,) = [word for word in report["warnings"] if "row3 at" in word and "does not reach" in word]
+    assert "stiffness" in warning
+    assert not any("too few" in word for word in report["warnings"])
+
+
+def test_many_constraints_give_few_warnings() -> None:
+    n = 25
+    cage = _grid(n)
+    ids = cage.point["id"].reshape(n, n)
+    curves = {
+        f"row{r}": {"points": [[0.01 * i, 0.01 * r + 0.018, 0] for i in range(n)], "start": ids[r]}
+        for r in range(2, n - 2, 2)
+    }
+    points = {int(ids[r, i]): [0.01 * i, 0.01 * r, 0] for r in range(1, n, 2) for i in range(n)}
+    _, report = surface.subd_fit(cage, settings={"curves": curves, "points": points, "tolerance_m": 1e-4})
+    held = [word for word in report["warnings"] if "held back by point" in word]
+    assert 1 <= len(held) <= 3
+    assert any(re.search(r"and \d+ more, beside which", word) for word in held)
+
+
+def test_a_lock_on_the_line_of_a_curve_is_named_as_the_lock() -> None:
+    cage = _grid(5)
+    cage = cage.replace(edge={"point": [[i, i + 1] for i in range(4)], "region/side": np.ones(4, dtype=bool)})
+    goal = {"points": [[0.01 * i, 0, 0.002] for i in range(5)], "start": "side"}
+    _, report = surface.subd_fit(cage, settings={"curves": {"line": goal}}, boundary_locks={"side": "fixed"})
+    (warning,) = [word for word in report["warnings"] if "does not reach line" in word]
+    assert "boundary_locks holds the cage there" in warning
+    assert "reach_m" not in warning
+
+
+def test_separate_is_named_where_it_takes_a_layer_off_its_curve() -> None:
+    rows = [[[0.01 * i, 0.01 * j, z] for i in range(5)] for z in (0.0, 0.004) for j in range(5)]
+    sheets = surface.subd_cage(rows)
+    corners = sheets.corner["point"].reshape(-1, 4)
+    corners = corners[(corners // 25).min(1) == (corners // 25).max(1)]
+    layers = kata.Geometry.polygons(sheets.point["position"], corners.ravel(), 4)
+    layers = layers.replace(face={"region/top": corners[:, 0] >= 25})
+    line = {"points": [[0.01 * i, 0.02, 0.001] for i in range(5)], "start": layers.point["id"][35:40]}
+    settings = {
+        "curves": {"line": line},
+        "fixed": layers.point["id"][:25],
+        "separate": {"region": "top", "clearance_m": 0.003, "passes": 4},
+        "tolerance_m": 1e-4,
+    }
+    _, report = surface.subd_fit(layers, settings=settings)
+    (warning,) = [word for word in report["warnings"] if "does not reach line" in word]
+    assert "lower its clearance_m" in warning

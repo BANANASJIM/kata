@@ -124,7 +124,7 @@ fn smooth(
         let positions: Vec<_> = (0..x.len()).map(|i| quantize(x[i], dx[i] * part[i], limit)).collect();
         let samples = surface.positions(&positions);
         let mut bad = folding_controls(cage, surface, (x, &positions), (before, &samples), |_| true);
-        bad.retain(|&i| active[i] != DMat3::ZERO && part[i] > 0.);
+        bad.retain(|&i, _| active[i] != DMat3::ZERO && part[i] > 0.);
         if bad.is_empty() {
             let damped = hits.iter().filter(|&&n| n > 0).count();
             let fraction = if damped == 0 {
@@ -143,7 +143,7 @@ fn smooth(
         }
 
         if round < FOLD_ROUNDS {
-            for i in bad {
+            for i in bad.into_keys() {
                 hits[i] += 1;
                 if hits[i] >= LOCK_AFTER_HITS {
                     active[i] = DMat3::ZERO;
@@ -154,7 +154,7 @@ fn smooth(
             (dx, pull, clamped) = within(terms, &active, x, limit, &base)?;
         } else {
             // If folds keep spreading to new controls, stop re-solving and shorten only the remaining trouble spots.
-            for i in bad {
+            for i in bad.into_keys() {
                 hits[i] = hits[i].max(1);
                 part[i] = if round < FOLD_ROUNDS + HALVINGS {
                     part[i] / 2.

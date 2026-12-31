@@ -9,6 +9,7 @@ use super::{
     Edge, Goal, Grid, MIDDLE, Row, Site,
     against::{Against, OffTargetCurve},
     apply, float,
+    held::{Course, Leg, Stops},
     lines::{Line, Mark, Start, View},
     meets::Mode,
     twins::flip,
@@ -219,10 +220,7 @@ impl Goal<'_> {
                 .collect();
             all.extend(line.marks().map(|mark| {
                 let c = mark.point;
-                let steps = path.windows(2).map(|e| e[0] + project_segment(c - e[0], e[1] - e[0]));
-                let near = |p: &DVec3| p.distance_squared(c);
-                let on = steps.enumerate().min_by(|a, b| near(&a.1).total_cmp(&near(&b.1)));
-                let (k, on) = on.expect("a curve has sites");
+                let (k, on) = passes(&path, c);
                 (view.map_or(on, |view| view.closest(c)), mark, track[k].2)
             }));
             Ok(all)
@@ -301,12 +299,12 @@ impl Goal<'_> {
     }
 
     /// Add to a report what an agent needs to act on: what is wrong, where, and what to do about it. `near` is the cage
-    /// on which curves without a start found their places, and `history` how the pull went.
+    /// on which curves without a start found their places, and `course` is how the pull went.
     pub(super) fn review(
         &self,
         look: &Look,
         near: &[DVec3],
-        history: &[Value],
+        course: &Course,
         report: &mut Value,
     ) -> Result<(), String> {
         let Look { sites, x, tracks, .. } = look;
@@ -331,19 +329,14 @@ impl Goal<'_> {
             } else {
                 let off_target = look.off_target_curves(self)?;
                 warnings.extend(self.off_target_warning(off_target));
-                let held = self.held(history);
-                let missed = self.missed(look, &conflicts, &explained, report, &held);
-                let (stopped, off) = self.apart(look, &held)?;
+                let missed = self.missed(look, &conflicts, &explained, report, course);
+                let (short, off) = self.apart(look, course)?;
                 let point_miss = report
                     .get("points")
                     .and_then(|points| points["max_m"].as_f64())
                     .unwrap_or_default();
                 let miss = tracks.iter().flatten().map(miss).fold(point_miss, f64::max);
-                let [first, second] = if off > miss {
-                    [stopped, missed]
-                } else {
-                    [missed, stopped]
-                };
+                let [first, second] = if off > miss { [short, missed] } else { [missed, short] };
                 warnings.extend(first.into_iter().chain(second));
                 warnings.extend(self.ridges(look, &bends[0])?);
             }
@@ -360,7 +353,7 @@ impl Goal<'_> {
         if let Some(meets) = report["meets"].as_array() {
             warnings.extend(self.meet_warnings(look, meets));
         }
-        warnings.extend(self.unsettled(report, history));
+        warnings.extend(self.unsettled(report, &course.history));
         warnings.extend(self.idle_rules());
         report["loose"] = self.loose(look)?;
         warnings.extend(self.dragged(report));
@@ -375,21 +368,12 @@ impl Goal<'_> {
         if self.settings.details {
             report["corners"] = self.corners(look)?;
             report["strain"] = self.strain(tracks, x);
-            report["history"] = json!(history);
+            report["history"] = json!(course.history);
         }
         if !warnings.is_empty() {
             report["warnings"] = json!(warnings);
         }
         Ok(())
-    }
-
-    /// Controls that did not move in the last step, because faces would have turned over.
-    fn held(&self, history: &[Value]) -> BTreeSet<usize> {
-        let ids = history.last().and_then(|stage| stage["held_point_ids"].as_array());
-        let ids: BTreeSet<_> = ids.into_iter().flatten().filter_map(Value::as_u64).collect();
-        (0..self.cage.point_ids.len())
-            .filter(|&i| ids.contains(&self.cage.point_ids[i]))
-            .collect()
     }
 
     /// A single chain can leave a miss along the last edge at an extraordinary vertex.
@@ -444,18 +428,21 @@ impl Goal<'_> {
         covered
     }
 
-    fn point_misses(&self, look: &Look, held: &BTreeSet<usize>, far: &mut BTreeMap<Cause, Vec<(f64, String)>>) {
+    fn point_misses(&self, look: &Look, course: &Course, far: &mut BTreeMap<Cause, Vec<(f64, String)>>) {
         for point in &self.point_goals {
             let row = &look.grid.surface.rows[point.control];
             let p = apply(row, look.x);
             let gap = point.goal - p;
             let dist = gap.length();
-            let stopped = row.iter().any(|(i, w)| *w != 0. && held.contains(i));
+            let stopped = course.holds(row);
             if dist > point.tolerance && (stopped || dist > OVER * point.tolerance) {
-                let cause = if stopped {
-                    Cause::Turn
-                } else {
-                    self.cause(row, gap, false)
+                let cause = match course
+                    .blame(row, |x| apply(row, x).distance(point.goal))
+                    .map(Cause::after)
+                {
+                    Some(Some(cause)) => cause,
+                    _ if stopped => Cause::Turn,
+                    _ => self.cause(row, gap, false),
                 };
                 let place = format!(
                     "point {} {} ({})",
@@ -475,9 +462,10 @@ impl Goal<'_> {
         conflicts: &[Conflict],
         explained: &BTreeSet<[&str; 2]>,
         report: &Value,
-        held: &BTreeSet<usize>,
+        course: &Course,
     ) -> Vec<String> {
         let mut far = BTreeMap::<Cause, Vec<(f64, String)>>::new();
+        let mut stops = Stops::new(self, course);
         let mut pole_ends = Vec::new();
         let mut turned = Vec::new();
         // What follows from a line that ends on the wrong one needs no word of its own.
@@ -519,12 +507,19 @@ impl Goal<'_> {
                     about(miss(first))
                 );
                 let beyond = !line.looped() && !(ends[0]..=ends[1]).contains(&line.fraction(worst.1.t));
-                let cause = match self.cause(&worst.2.row, worst.1.point - worst.0, worst.2.border) {
-                    _ if beyond => Cause::Past,
-                    Cause::Stiff if miss(worst) < EXACT * line.extent => Cause::Exact,
-                    cause => cause,
+                let (site, gone) = (worst.2, miss(worst));
+                let cause = match taken_away(look, line, site_track, worst, course) {
+                    Some(Leg::Pull) if stops.add(&site.row, worst.0, gone, &place) => None,
+                    Some(leg) => Some(Cause::after(leg).unwrap_or(Cause::Turn)),
+                    None if beyond => Some(Cause::Past),
+                    None => Some(match self.cause(&site.row, worst.1.point - worst.0, site.border) {
+                        Cause::Stiff if gone < EXACT * line.extent => Cause::Exact,
+                        cause => cause,
+                    }),
                 };
-                far.entry(cause).or_default().push((miss(worst), place));
+                if let Some(cause) = cause {
+                    far.entry(cause).or_default().push((gone, place));
+                }
             }
             let normals = &report["curves"][line.name]["normals"];
             if normals["mean_deg"].as_f64() > normals["tolerance_deg"].as_f64() {
@@ -532,7 +527,7 @@ impl Goal<'_> {
                 turned.push(format!("{} at {control}", line.name));
             }
         }
-        self.point_misses(look, held, &mut far);
+        self.point_misses(look, course, &mut far);
         let known = |c: &&Conflict| {
             let [a, b] = c.curves.map(|c| c.0);
             explained.contains(&[a, b]) || explained.contains(&[b, a])
@@ -556,6 +551,7 @@ impl Goal<'_> {
                 format!("the surface does not reach {}: {}", list(names), cause.advice()),
             )
         }));
+        misses.extend(stops.words());
         misses.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut warnings: Vec<_> = misses.into_iter().map(|m| m.1).collect();
         if !turned.is_empty() {
@@ -1446,7 +1442,7 @@ impl Goal<'_> {
     fn cause(&self, row: &Row, gap: DVec3, border: bool) -> Cause {
         let middle = apply(row, &self.cage.positions);
         if !self.can_move(row, gap) {
-            Cause::Held
+            Cause::Held(self.holding(row))
         } else if self.twins.is_some() && !self.beside(middle) && gap.x.abs() > FREE * gap.length() {
             Cause::Off
         } else if border {
@@ -1700,6 +1696,30 @@ fn blame(conflicts: Vec<&Conflict>) -> Vec<(f64, String)> {
     out
 }
 
+/// The step of the pull that took the surface away from a curve, at one place of its track or of the curve itself.
+fn taken_away(look: &Look, line: &Line, track: &Track, place: &(DVec3, Mark, &Site), course: &Course) -> Option<Leg> {
+    let (p, mark, site) = place;
+    let on_track = *p == apply(&site.row, look.x);
+    course.blame(&site.row, |x| {
+        if on_track {
+            let p = apply(&site.row, x);
+            return p.distance(line.compare(site, p).point);
+        }
+        let path: Vec<_> = track.iter().map(|t| apply(&t.2.row, x)).collect();
+        passes(&path, mark.point).1.distance(mark.point)
+    })
+}
+
+/// Where a path is nearest to a point, with the place there.
+fn passes(path: &[DVec3], point: DVec3) -> (usize, DVec3) {
+    let steps = path
+        .windows(2)
+        .map(|e| e[0] + project_segment(point - e[0], e[1] - e[0]));
+    let near = |p: &DVec3| p.distance_squared(point);
+    let on = steps.enumerate().min_by(|a, b| near(&a.1).total_cmp(&near(&b.1)));
+    on.expect("a curve has sites")
+}
+
 fn miss((p, mark, _): &(DVec3, Mark, &Site)) -> f64 {
     p.distance(mark.point)
 }
@@ -1726,7 +1746,11 @@ fn mean(values: impl ExactSizeIterator<Item = f64>) -> f64 {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Cause {
     Turn,
-    Held,
+    /// These constraints leave the controls no way there.
+    Held(Vec<&'static str>),
+    Damped,
+    Watched,
+    Separated,
     Off,
     Past,
     Stiff,
@@ -1734,10 +1758,30 @@ enum Cause {
 }
 
 impl Cause {
-    const fn advice(&self) -> &'static str {
+    /// Why a step after the pull took the surface away.
+    const fn after(leg: Leg) -> Option<Self> {
+        match leg {
+            Leg::Pull => None,
+            Leg::Damp => Some(Self::Damped),
+            Leg::DampGuard => Some(Self::Watched),
+            Leg::Separate => Some(Self::Separated),
+        }
+    }
+
+    fn advice(self) -> String {
         match self {
+            Self::Held(names) => {
+                let or = if names.contains(&"fixed, slides or reach_m") { " or raise reach_m" } else { "" };
+                return format!("{} holds the cage there; free those points{or}", names.join(", "));
+            }
             Self::Turn => "a triangle would turn over. Move the goal closer or free neighbouring controls",
-            Self::Held => "fixed, slides or reach_m holds the cage there; free those points or raise reach_m",
+            Self::Damped => {
+                "stiffness between 0 and 1 lets the cage go only a part of the way there; lower it, or give respect_stiffness=False"
+            }
+            Self::Watched => {
+                "with a stiffness between 0 and 1 anywhere no triangle of the cage may turn over, and one would there; make it 0 or 1, or give respect_stiffness=False"
+            }
+            Self::Separated => "separate pushed the surface off there; lower its clearance_m",
             Self::Off => "the mirror image pulls that point the other way; put it on x = 0",
             Self::Past => {
                 "the curve goes on past the border of the cage or the end of its start; shorten it, or make the start as long"
@@ -1749,6 +1793,7 @@ impl Cause {
                 "other curves, or too few cage faces, hold it back there; look at that place, then correct a curve or add an edge loop"
             }
         }
+        .into()
     }
 }
 
