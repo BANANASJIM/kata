@@ -259,6 +259,11 @@ def render_skill() -> str:
             "Use `names` with `only` or `hide` to identify visible regions. |"
         ),
         (
+            "| See where a named line starts | `pic = kata.render(values, camera, look={'names': 'head:lip*'})` "
+            "marks the start and direction of `topology.trace_loop`. "
+            "`pic.report.value['unlabeled_lines']` lists skipped lines by part and explains why. |"
+        ),
+        (
             "| Find the cage points of a row | "
             "`kata.render(values, camera, look={'cage': slot})` draws each with its ID -> "
             "`topology.trace_loop(cage, [116, 117])` |"

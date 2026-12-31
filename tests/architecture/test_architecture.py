@@ -63,7 +63,7 @@ ALLOWED = {
         "core.store",
         "kernels",
     },
-    "view": {"core.events", "core.value", "core.packing", "kernels"},
+    "view": {"core.events", "core.value", "core.packing", "core.selection", "kernels"},
     "inspect": {"core.value", "view"},
     "sheets": {"core.events", "core.packing", "core.store", "core.value", "inspect", "kernels", "view"},
     "algorithms": {
