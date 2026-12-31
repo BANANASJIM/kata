@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 import kata
 from kata.algorithms import mesh, rig, simulate, skin, source, surface
@@ -143,12 +144,6 @@ def test_compress_rejects_invalid_min_weight(bad: float) -> None:
         skin.skin_compress(weighted(), min_weight=bad)
 
 
-@pytest.mark.parametrize("bad", [0, 1, "yes", None])
-def test_compress_requires_boolean_weld_seams(bad: Any) -> None:  # noqa: ANN401
-    with pytest.raises(TypeError, match="weld_seams"):
-        skin.skin_compress(weighted(), weld_seams=bad)
-
-
 @pytest.mark.gpu
 def test_compress_keeps_a_split_sheet_closed_when_posed() -> None:
     left = [0.3, 0.25, 0.2, 0.126, 0.124]
@@ -182,6 +177,175 @@ def test_compress_keeps_a_split_sheet_closed_when_posed() -> None:
     assert report["seam_vertices_welded"] == 4
     np.testing.assert_allclose(report["mass"], 1, atol=1e-6)
     np.testing.assert_allclose(report["dropped"], [0.124, 0.124, 0.124, 0.126, 0.126, 0.124])
+
+
+def closed_mouth(*, cut_lips: bool) -> tuple[Geometry, list[tuple[str, int, int]]]:
+    """Two lips that touch along y = 0 and go on into the mouth, and the name (lip, row, column) of each point.
+
+    A seam runs down the middle of the upper lip. With `cut_lips` one also runs along the line where the lips meet, and
+    parts each lip from its inside. The copies of a point differ a little in weight.
+    """
+    profile = [(2.0, 0.0), (1.0, 0.0), (0.0, 0.3), (0.3, -1.0), (0.5, -2.0)]
+    line, middle, columns = 2, 2, 5
+    copies: dict[tuple[str, int, int, bool, bool], int] = {}
+    faces = []
+    for lip in ("upper", "lower"):
+        for row, column in itertools.product(range(len(profile) - 1), range(columns - 1)):
+            face = [
+                copies.setdefault(
+                    (
+                        lip,
+                        r,
+                        c,
+                        lip == "upper" and c == middle and column >= middle,
+                        cut_lips and r == line and row >= line,
+                    ),
+                    len(copies),
+                )
+                for r, c in ((row, column), (row + 1, column), (row + 1, column + 1), (row, column + 1))
+            ]
+            faces.append(face if lip == "upper" else face[::-1])
+    names = [key[:3] for key in copies]
+    side = {"upper": 1.0, "lower": -1.0}
+    jaw = [
+        (0.1 if lip == "upper" else 0.13 + 0.4 * min(column, columns - 1 - column)) + 0.004 * (right + inside)
+        for lip, _, column, right, inside in copies
+    ]
+    lips = Geometry.polygons([[c, side[lip] * profile[r][0], profile[r][1]] for lip, r, c in names], faces, 4)
+    weights = [[1 - share, share] for share in jaw]
+    return lips.replace(point={"skin_joint": [[0, 1]] * len(names), "skin_weight": weights}), names
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("cut_lips", [False, True])
+def test_compress_closes_seams_and_leaves_closed_lips_apart(*, cut_lips: bool) -> None:
+    lips, names = closed_mouth(cut_lips=cut_lips)
+    packed, report = skin.skin_compress(lips)
+
+    def jaw(g: Geometry) -> dict[tuple[str, int, int], list[float]]:
+        found: dict[tuple[str, int, int], list[float]] = {}
+        for name, share in zip(names, (g.point["skin_weight"] * (g.point["skin_joint"] == 1)).sum(1), strict=True):
+            found.setdefault(name, []).append(float(share))
+        return found
+
+    before, after = jaw(lips), jaw(packed)
+    assert max(map(np.ptp, before.values())) > 0.003
+    for name, shares in after.items():
+        assert len(set(shares)) == 1
+        assert min(before[name]) - 1e-6 <= shares[0] <= max(before[name]) + 1e-6
+    copied = [len(shares) for shares in before.values() if len(shares) > 1]
+    assert (report["seam_groups_welded"], report["seam_vertices_welded"]) == (len(copied), sum(copied))
+
+
+def limb_and_flat_lips() -> tuple[Geometry, Skeleton, dict[str, NDArray[np.int64]]]:
+    """A limb with a seam down its length, whose weights were smoothed on each side of the seam, and beside it two flat
+    lips that meet with their borders, the lower one ever more on the jaw from the corners to the middle. Then the rows
+    of the points on the seam and on the borders of the lips, one side after the other."""
+    rest: Skeleton = rig.append_chains(chains=[[("head", [0, 0, 0]), ("jaw", [1, 0, 0])]])
+    around, rings, columns = 12, 21, 9
+    angle = 2 * np.pi * np.arange(around + 1) / around
+    along = np.repeat(np.linspace(0, 2, rings), around + 1)
+    limb = np.stack([along, np.tile(0.2 * np.cos(angle), rings), np.tile(0.2 * np.sin(angle), rings)], axis=1)
+    limb_jaw = np.clip((along - 0.9 + 0.3 * np.tile(np.sin(angle), rings)) / 0.2, 0, 1)
+    across = np.linspace(-1, 1, columns)
+    lips = np.array([[x, 2 + side * h, 0] for side in (1, -1) for h in (0, 0.5) for x in across])
+    lips_jaw = np.concatenate([np.zeros(2 * columns), np.tile(1 - np.abs(across), 2)])
+
+    def grid(first: int, rows: int, width: int, *, flip: bool = False) -> list[list[int]]:
+        quads = [
+            [first + r * width + c for r, c in ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1))]
+            for i, j in itertools.product(range(rows - 1), range(width - 1))
+        ]
+        return [quad[::-1] for quad in quads] if flip else quads
+
+    start = len(limb)
+    faces = [
+        *grid(0, rings, around + 1),
+        *grid(start, 2, columns, flip=True),
+        *grid(start + 2 * columns, 2, columns),
+    ]
+    jaw = np.concatenate([limb_jaw, lips_jaw])
+    both = Geometry.polygons(np.concatenate([limb, lips]), faces, 4).replace(
+        point={"skin_joint": [[0, 1]] * len(jaw), "skin_weight": np.stack([1 - jaw, jaw], axis=1)},
+        whole={"joints": rest.names},
+    )
+    smoothed, _ = skin.smooth_weights(both, rest, ids=np.arange(start), iterations=10)
+    rows = np.arange(start).reshape(rings, -1)
+    border = start + np.arange(columns)
+    return smoothed, rest, {"seam": rows[:, [0, -1]].T.ravel(), "lips": np.concatenate([border, border + 2 * columns])}
+
+
+def jaw_share(g: Geometry, rows: NDArray[np.int64]) -> NDArray[np.float64]:
+    """What two sides of a border have on the jaw, one row for each side."""
+    share = (np.asarray(g.point["skin_weight"], float) * (np.asarray(g.point["skin_joint"]) == 1)).sum(1)
+    return np.asarray(share[rows].reshape(2, -1))
+
+
+@pytest.mark.gpu
+def test_compress_asks_when_a_border_can_be_a_seam_or_a_mouth() -> None:
+    g, _, rows = limb_and_flat_lips()
+    given = {name: jaw_share(g, at) for name, at in rows.items()}
+    assert np.abs(np.diff(given["seam"], axis=0)).max() > 0.2
+    assert np.abs(np.diff(given["lips"], axis=0)).max() == 1
+
+    # Nobody said what they are, so both stay as they are, and the report asks.
+    out, report = skin.skin_compress(g)
+    for name, at in rows.items():
+        np.testing.assert_allclose(jaw_share(out, at), given[name], atol=0.005)
+    assert "near (0, 2000, 0) mm" in report["warnings"][0]
+    assert set(report["seams_undecided"]) < {*rows["seam"].tolist(), *rows["lips"].tolist()}
+
+    for told in (rows["seam"].tolist(), {"exclude": rows["lips"].tolist()}):
+        out, report = skin.skin_compress(g, weld_seams=told)
+        assert np.ptp(jaw_share(out, rows["seam"]), axis=0).max() == 0
+        np.testing.assert_allclose(jaw_share(out, rows["lips"]), given["lips"], atol=1e-6)
+        assert report["seams_undecided"] == []
+        assert "warnings" not in report
+
+    out, report = skin.skin_compress(g, weld_seams=True)
+    assert all(np.ptp(jaw_share(out, at), axis=0).max() == 0 for at in rows.values())
+    assert "warnings" not in report
+    out, report = skin.skin_compress(g, weld_seams=False)
+    assert report["seam_vertices_welded"] == 0
+    assert "warnings" not in report
+
+    one_side = rows["seam"][: len(rows["seam"]) // 2].tolist()
+    _, report = skin.skin_compress(g, weld_seams=one_side)
+    assert "only one side" in report["warnings"][0]
+
+
+@pytest.mark.gpu
+def test_compress_takes_the_name_of_the_lips_and_tells_of_points_without_weights() -> None:
+    g, _, rows = limb_and_flat_lips()
+    lips = rows["lips"].reshape(2, -1)
+    line = np.concatenate([np.stack([side[:-1], side[1:]], axis=1) for side in lips])
+    named = g.replace(edge={"point": line, "region/lips": np.ones(len(line), bool)})
+    out, report = skin.skin_compress(named, weld_seams={"exclude": ["lips"]})
+    assert np.ptp(jaw_share(out, rows["seam"]), axis=0).max() == 0
+    np.testing.assert_allclose(jaw_share(out, rows["lips"]), jaw_share(g, rows["lips"]), atol=1e-6)
+    assert "warnings" not in report
+
+    weights = np.array(g.point["skin_weight"])
+    weights[lips] = 0
+    assert not set(skin.skin_compress(g.replace(point={"skin_weight": weights}))[1]["seams_undecided"]) & {*lips.flat}
+    weights[lips[0]] = [1, 0]
+    _, report = skin.skin_compress(g.replace(point={"skin_weight": weights}))
+    assert {*lips.flat} <= set(report["seams_undecided"])
+    assert "by 100%" in report["warnings"][0]
+
+
+@pytest.mark.gpu
+def test_compress_leaves_flat_lips_apart_that_follow_other_joints() -> None:
+    lips = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 0], [0, -1, 0], [1, 0, 0]], [[0, 1, 2], [3, 4, 5]]
+    ).replace(
+        point={"skin_joint": [[0]] * 3 + [[1]] * 3, "skin_weight": np.ones((6, 1))},
+        whole={"skin_joints": ["head", "jaw"]},
+    )
+    out, report = skin.skin_compress(lips, limit=2)
+    assert report["seam_vertices_welded"] == 0
+    assert report["seams_undecided"] == [0, 1, 3, 5]
+    np.testing.assert_array_equal(out.point["skin_joint"][:, 0], [0] * 3 + [1] * 3)
 
 
 @pytest.mark.gpu

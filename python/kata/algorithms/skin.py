@@ -1,11 +1,12 @@
 """Skin weights, posed samples and surface errors."""
 
 import itertools
+import operator
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -1225,27 +1226,50 @@ def smooth_weights(  # noqa: PLR0913
     return _with_skin(geometry, skeleton, smoothed[0], smoothed[1]), report
 
 
+def _undecided_seams(geometry: Geometry, undecided: Sequence[tuple[int, float]], *, named: bool) -> str:
+    row, apart = max(undecided, key=operator.itemgetter(1))
+    place = ", ".join(f"{1000 * x:.0f}" for x in geometry.point["position"][row])
+    if named:
+        return (
+            f"{len(undecided)} points lie on the border of a seam of which `weld_seams` has only one side, such as "
+            f"near ({place}) mm. They keep their own weights. Give the points on both sides"
+        )
+    return (
+        f"{len(undecided)} points lie on borders that meet and differ in weight, most near ({place}) mm, by "
+        f"{apart:.0%}. They keep their own weights. If the borders are a seam, such as a UV seam, it opens when "
+        "posed: pass weld_seams=True, or the points on seams if not all are. If they only touch, as lips do, pass "
+        "weld_seams=False"
+    )
+
+
 @register(id="skin_compress")
 def skin_compress(
     geometry: Geometry,
     *,
     limit: int = 4,
     min_weight: float = 0.0,
-    weld_seams: bool = True,
+    weld_seams: bool | str | ArrayLike | Mapping[str, Any] | None = None,
     rest: Skeleton | None = None,
     **poses: Skeleton,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Rank influences and measure the loss at each supplied pose.
 
-    By default, points connected by distances up to 1e-5 m share one row of pooled weights.
-    Set `weld_seams=False` for coincident surfaces that should move independently.
+    A seam in an imported mesh, such as a UV seam, has a copy of each of its points on either side. They need one row
+    of weights, or the seam opens when posed. Closed lips lie on each other in the same way and need their own. Where
+    faces go on around the place, as they do from the lips into the mouth, nothing is shared. Where two borders lie on
+    each other, up to 1e-5 m apart, their shape does not tell a seam from lips. Those whose weights are the same to 1%
+    share one, which changes neither. The others keep their own, and `warnings` says where. Decide those with
+    `weld_seams`: `True` if all of them are seams, `False` if none is, or the points on seams, with the copies on both
+    sides. Give those as IDs, as the name of a line or a landmark, or as a selector such as `{"exclude": ["lips"]}`,
+    but not as a region of faces.
+
     After summing duplicate joints, discard shares of the total below `min_weight` (in [0, 1)).
     Keep the strongest joint if all positive shares fall below the cutoff. Ties favor smaller
     joint IDs. Normalize the remaining top `limit` weights.
 
     `mass` is each point's original total and `dropped` is its original weight on joints absent
     from the output. `seam_groups_welded` and `seam_vertices_welded` count shared groups and
-    their members. Positions and topology stay unchanged.
+    their members, and `seams_undecided` lists the IDs that `warnings` is about. Positions and topology stay unchanged.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0]], []).replace(point={"skin_joint":[[0]],"skin_weight":[[1.]]})
@@ -1258,12 +1282,19 @@ def skin_compress(
     ):
         message = f"min_weight must be finite and in [0, 1), got {min_weight!r}"
         raise ValueError(message)
-    if not isinstance(weld_seams, bool):
-        message = f"weld_seams must be a bool, got {weld_seams!r}"
-        raise TypeError(message)
-    report = native.skin_compress(_mesh(geometry), limit, min_weight=float(min_weight), weld_seams=weld_seams)
+    if weld_seams is None:
+        cut = None
+    elif isinstance(weld_seams, bool):
+        cut = [weld_seams] * len(geometry.point["id"])
+    else:
+        cut = _smooth_selection(geometry, cast("str | ArrayLike", weld_seams), None).tolist()
+    report = native.skin_compress(_mesh(geometry), limit, min_weight=float(min_weight), cut=cut)
+    undecided = report.pop("undecided")
     result = _weighted(geometry, report)
     report["point_ids"] = geometry.point["id"].tolist()
+    report["seams_undecided"] = [report["point_ids"][row] for row, _ in undecided]
+    if undecided:
+        report["warnings"] = [_undecided_seams(geometry, undecided, named=cut is not None)]
     errors = [
         skin_kernel.pose_error_stats(
             name,

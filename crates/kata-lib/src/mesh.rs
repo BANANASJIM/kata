@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    f64::consts::TAU,
+};
 
 use glam::{DVec3, Vec3};
 pub use kata_model::position_remap;
@@ -66,6 +69,52 @@ pub fn sheet_remap(
         *first = u32::try_from(side).expect("rows fit u32");
     }
     Ok(first)
+}
+
+/// Below this angle, two faces that lie on one another belong to surfaces that touch, not to the two sides of one.
+const TOUCHING: f64 = 1e-3;
+
+/// Pairs of points that a cut, such as a texture seam, made out of one: the ends of border edges that lie on one another
+/// and run opposite ways, as the two sides of a cut do.
+///
+/// Where surfaces only touch, as closed lips do, they go on around the edge and have no border. If several are cut along
+/// one line, a border belongs with the next one through the inside of its own surface.
+#[must_use]
+pub fn cut_pairs(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<[u32; 2]> {
+    let place = seam_remap(positions);
+    let sides = || faces.iter().flat_map(|&[a, b, c]| [[a, b, c], [b, c, a], [c, a, b]]);
+    let mut uses: HashMap<_, u32> = HashMap::new();
+    for [u, v, _] in sides() {
+        *uses.entry(edge_key(u, v)).or_default() += 1;
+    }
+    let mut borders: BTreeMap<[u32; 2], Vec<[u32; 3]>> = BTreeMap::new();
+    for side @ [u, v, _] in sides() {
+        let ends = [u, v].map(|i| place[i as usize]);
+        if uses[&edge_key(u, v)] == 1 && ends[0] != ends[1] {
+            borders.entry(ends).or_default().push(side);
+        }
+    }
+    let at = |i: u32| Vec3::from(positions[i as usize]).as_dvec3();
+    let mut pairs = Vec::new();
+    for (&[start, end], sides) in &borders {
+        let Some(others) = borders.get(&[end, start]) else {
+            continue;
+        };
+        let axis = (at(end) - at(start)).normalize();
+        for &[u, v, w] in sides {
+            let across = (at(w) - at(u)).reject_from_normalized(axis);
+            let inwards = across.cross(axis);
+            let turn = |&[_, back, w]: &[u32; 3]| {
+                let other = at(w) - at(back);
+                let angle = other.dot(inwards).atan2(other.dot(across));
+                if angle < TOUCHING { angle + TAU } else { angle }
+            };
+            if let Some(&[a, b, _]) = others.iter().min_by(|a, b| turn(a).total_cmp(&turn(b))) {
+                pairs.extend([[u, b], [v, a]]);
+            }
+        }
+    }
+    pairs
 }
 
 /// The part of the shortest border edge at a border point within which a point of another part is the same point.
