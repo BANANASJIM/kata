@@ -372,6 +372,16 @@ def test_a_name_that_could_mean_two_things_is_refused() -> None:
         shape.fair(tube.replace(whole={"landmarks": inside}), ids="tip", **fair)
 
 
+def test_the_points_of_a_line_come_in_the_order_of_their_ids_whichever_way_it_was_named() -> None:
+    line = [*_row(3)[:3], _row(4)[2]]
+    for way in (line, line[::-1]):
+        bent, _ = mesh.tag_region(_tube(), "bent", line=way)
+        assert topo.trace_loop(bent, "bent")["point_ids"] == line
+    first, second = line[:2]
+    assert topo.trace_loop(bent, (first, second))["point_ids"][:2] == [first, second]
+    assert topo.trace_loop(bent, (second, first))["point_ids"][:2] == [second, first]
+
+
 def test_a_line_lists_its_own_points_and_one_of_its_edges_the_whole_loop() -> None:
     line = [*_row(3)[:3], _row(4)[2]]
     bent, _ = mesh.tag_region(_tube(), "bent", line=line)

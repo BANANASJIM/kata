@@ -257,7 +257,6 @@ impl Reader<'_> {
         let first = self.start.unwrap_or(self.cage);
         let vertices = chain.iter().map(|&i| first.first[i]).collect();
         let spec = Spec::on(vertices, curve, tolerance);
-        // Rounding can also close an open curve whose endpoints nearly coincide.
         if let Some(start) = self.start
             && let Err(why) = Line::new(&called, &spec, start)
         {

@@ -3,7 +3,7 @@
 import itertools
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -634,7 +634,8 @@ def test_a_surface_that_passes_through_itself_at_a_fold_is_said() -> None:
     crossing = between["back", "front"]
     assert not crossing["on_start"]
     assert set(crossing["face_ids"]) <= set(cage.face["id"].tolist())
-    assert _warned(report, "the surface passes through itself where the start does not: ")
+    [warning] = _warned(report, "the surface passes through itself where the start does not: ")
+    assert "lips or lids drawn to one place" in warning
 
 
 @pytest.mark.parametrize("seed", [0, 6])
@@ -1044,7 +1045,7 @@ def test_curves_read_off_a_cage_pull_the_start_to_it() -> None:
     assert odd["nearest"] == "front"
     assert odd["at_m"][2] > 0.05
     assert len(odd["warnings"]) == 1
-    assert re.search(r"does not give this cage again: .*; front from settings lies about 6 mm off", odd["warnings"][0])
+    assert re.search(r"not give this cage again: .*; front from settings lies about [67] mm off", odd["warnings"][0])
     # With a finer tolerance there are more of them, and each holds to it.
     fine = surface.subd_curves(laid, start=cage, settings=settings, tolerance_m=2e-4)
     assert len(fine["curves"]) > len(found["curves"])
@@ -1472,7 +1473,7 @@ def test_mirror_keeps_both_sides_in_step_at_a_tight_spot() -> None:
 
     def height(x: float, y: float) -> float:
         near = np.exp(-((x + 0.035) ** 2 + (y + 0.035) ** 2) / 0.002**2)
-        return float(0.012 + 0.004 * near * np.sin((x + y) / 0.0008))
+        return float(0.012 + 0.006 * near * np.sin((x + y) / 0.0008))
 
     fine = np.unique(np.concatenate([np.linspace(-0.08, 0.08, 61), np.linspace(-0.042, -0.028, 101)]))
     target = surface.subd_cage([[[float(x), float(y), height(x, y)] for x in fine] for y in fine])
@@ -1933,7 +1934,7 @@ def test_subd_curves_partial_fit_coincident_limit_endpoints_do_not_close_an_open
     laid = start.replace(point={"position": pos})
     found = surface.subd_curves(laid, lines=[], start=start, tolerance_m=0.0005)
     assert found["added"]
-    assert any("omitted" in w and "closed chain" in w for w in found["warnings"])
+    assert found["warnings"] == []
     surface.subd_fit(start, settings={"curves": found["curves"]})
 
 
@@ -2208,3 +2209,40 @@ def test_subd_measure_at_and_subd_curves_prefix_and_selectors() -> None:
         surface.subd_curves(tagged, "mid", tolerance_m={"low": 0.001, "region/low": 0.002})
     with pytest.raises(ValueError, match="non-empty region name"):
         surface.subd_curves(tagged, "region/")
+
+
+def _slit(rows: Sequence[float], across: Sequence[float], line: Sequence[tuple[int, int]]) -> kata.Geometry:
+    """A flat sheet with a named line through places (row, column)."""
+    cage: kata.Geometry = surface.subd_cage([[[x, y, 0.0] for x in across] for y in rows])
+    corners = cage.corner["point"].reshape(-1, 4)
+    edges = np.unique(np.sort(np.concatenate([corners[:, [k, (k + 1) % 4]] for k in range(4)]), axis=1), axis=0)
+    chain = [row * len(across) + column for row, column in line]
+    wanted = {tuple(sorted(pair)) for pair in itertools.pairwise(chain)}
+    return cage.replace(edge={"point": edges, "region/lips": np.array([tuple(e) in wanted for e in edges.tolist()])})
+
+
+def test_an_open_curve_may_end_where_it_starts() -> None:
+    # Two lips that touch: a line goes along one, round the corner and back along the other.
+    line = [(1, 2), (1, 3), (1, 4), (2, 4), (3, 4), (3, 3), (3, 2)]
+    apart, shut = (_slit(rows, range(5), line) for rows in ([0, 1, 2, 3, 4], [0, 1, 2, 1, 0]))
+    found = surface.subd_curves(shut, "lips", start=apart)
+    assert found["warnings"] == []
+    curve = found["curves"]["lips"]["curve"]
+    ends = [curve["controls"][curve["order"][k]] for k in (0, -1)]
+    assert not curve["closed"]
+    assert ends[0] == ends[1]
+    pulled, _ = surface.subd_fit(apart, settings={"curves": {"lips": {"curve": curve}}})
+    limit = surface.subd_evaluate(pulled, level=1)[0].point["position"]
+    np.testing.assert_allclose(limit[[7, 17]], ends, atol=0.05)
+
+
+def test_half_a_line_round_two_lips_takes_one_side_of_it() -> None:
+    ring = [(1, 1), (1, 2), (1, 3), (2, 3), (3, 3), (3, 2), (3, 1), (2, 1), (1, 1)]
+    cage = _slit(range(5), range(-2, 3), ring)
+    places = [[0.0, 2.0, 0.0], [0.7, 2.1, 0.0], [1.2, 2.0, 0.0], [0.7, 1.9, 0.0], [0.0, 2.0, 0.0]]
+    order = [f"p{k}" for k in range(5)]
+    lips = {"order": order, "controls": dict(zip(order, places, strict=True))}
+    pulled, _ = surface.subd_fit(cage, settings={"curves": {"lips": {"curve": lips}}, "mirror": True})
+    limit = surface.subd_evaluate(pulled, level=1)[0].point["position"].reshape(-1, 3)[:25].reshape(5, 5, 3)
+    np.testing.assert_allclose(limit[[1, 3], 2], [[0, 2, 0]] * 2, atol=0.05)
+    np.testing.assert_allclose(limit[2, [1, 3], 0], [-1.2, 1.2], atol=0.1)

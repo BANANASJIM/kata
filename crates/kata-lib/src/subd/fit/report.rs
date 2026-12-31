@@ -662,7 +662,7 @@ impl Goal<'_> {
             .collect();
         (!new.is_empty()).then(|| {
             format!(
-                "the surface passes through itself where the start does not: {}; look there, then check the start of the curves around it, or add one that guides those faces",
+                "the surface passes through itself where the start does not: {}; look there, then check the start of the curves around it, or add one that guides those faces. The two lines of lips or lids drawn to one place do this, too",
                 list(new)
             )
         })
@@ -1194,9 +1194,10 @@ impl Goal<'_> {
             .filter(|(name, rule)| rule.fair.is_some() && self.has_faces(name))
             .map(|(name, _)| name.clone())
             .collect();
-        if !fair.is_empty() && self.targets.is_empty() && self.stages.iter().all(|stage| stage.fair == 0.) {
+        let unsaid = if self.targets.is_empty() { 0. } else { 1. };
+        if !fair.is_empty() && self.stages.iter().all(|stage| stage.fair.unwrap_or(unsaid) == 0.) {
             out.push(format!(
-                "the fair of {} does nothing: without a target it multiplies the fair of a stage, and no stage has one",
+                "the fair of {} does nothing: it multiplies the fair of a stage, and no stage has one",
                 list(fair)
             ));
         }
@@ -1624,11 +1625,12 @@ pub(super) fn whereabouts(p: DVec3, edge_m: f64) -> String {
 
 /// A distance in one digit, so that a warning stays the same until what it is about changes.
 pub(super) fn about(m: f64) -> String {
+    let digit = |mm: f64| 10_f64.powf(mm.max(f64::MIN_POSITIVE).log10().floor());
     let mm = m * f64::from(kata_model::MM_PER_M);
-    let digit = 10_f64.powf(mm.max(f64::MIN_POSITIVE).log10().floor());
+    let round = (mm / digit(mm)).round() * digit(mm);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let places = (-digit.log10()).max(0.).round() as usize;
-    format!("about {:.places$} mm", (mm / digit).round() * digit)
+    let places = (-digit(round).log10()).max(0.).round() as usize;
+    format!("about {round:.places$} mm")
 }
 
 /// What to do about curves that miss each other. Where they do by less than anyone draws to, no curve is wrong, and

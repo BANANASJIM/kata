@@ -36,6 +36,7 @@ use super::{
     solve::{self, Term},
 };
 use crate::cage::polar_rotation;
+use crate::mesh::boundary_loops;
 use crate::project::{Projection, Projector, gpu::Batch};
 use crate::topology::edge_key;
 pub(super) use regularize::fair_strips;
@@ -86,9 +87,13 @@ const LET_GO: f64 = 4.;
 const LOOSEST: f64 = 1e-3;
 /// How much further than the nearest place, and than an edge of the cage, one that faces the same way may be.
 const AROUND: f64 = 4.;
-/// Fairing beside a target that a region multiplies where the stage has none. Found by eye on two heads of a game: it
-/// evens out their facets, 0.3 also softens the edge of the jaw, and 0.03 keeps more of the groove above the lip.
+/// Fairing beside a target that a region multiplies where the stage has none. Found by eye on the head of a game with its
+/// facets: with 0.3 of it some still show on the skull. From there on it also draws out the corners of the lips, so small
+/// forms want less.
 const LAID_FAIR: f64 = 0.1;
+/// Part of that where no region says anything: enough to keep a smooth target smooth where curves pulled the rows apart.
+/// A third of it leaves grooves, and ten times as much softens lips.
+const SMOOTH: f64 = 0.01;
 /// Tolerance of a feature region as a part of the general one.
 const FEATURE: f64 = 0.3;
 
@@ -106,7 +111,8 @@ enum Backend {
 pub struct Stage {
     pub level: u32,
     iterations: usize,
-    fair: f64,
+    /// Where a stage does not say, beside a target a standard one.
+    fair: Option<f64>,
     hinge: f64,
     bend: f64,
     stretch: f64,
@@ -120,7 +126,7 @@ impl Default for Stage {
         Self {
             level: 2,
             iterations: 8,
-            fair: 0.,
+            fair: None,
             hinge: 0.,
             bend: 0.01,
             stretch: 0.002,
@@ -264,7 +270,7 @@ impl Settings {
             if s.iterations == 0
                 || s.step_m <= 0.
                 || s.huber_m <= 0.
-                || s.fair < 0.
+                || s.fair.is_some_and(|fair| fair < 0.)
                 || s.hinge < 0.
                 || s.bend < 0.
                 || s.stretch < 0.
@@ -352,6 +358,8 @@ struct Goal<'a> {
     owner: Vec<usize>,
     /// Empty without a target surface.
     targets: Vec<Projector>,
+    /// Edges where the target ends. Only curves need them.
+    rims: Vec<[DVec3; 2]>,
     lines: Vec<Line<'a>>,
     meet_chains: Vec<(Vec<usize>, Vec<usize>)>,
     point_goals: Vec<PointGoal>,
@@ -366,6 +374,10 @@ struct Goal<'a> {
     twins: Option<Twins>,
     locks: boundary::Locks,
     free: Vec<DMat3>,
+    /// Probes that lay between two walls of the target before the pull, with a triangle of each wall.
+    torn: Vec<(usize, [usize; 2])>,
+    /// Whether on some face at least half of the probes with a place on the target were torn.
+    adrift: bool,
     /// For each cage face whether it lies beside a hard constraint.
     constrained: Vec<bool>,
     /// The start as a whole brought to its curves. The pull goes from here.
@@ -373,6 +385,16 @@ struct Goal<'a> {
     whole: Whole,
     /// For each line, how its points move along the curve to meet the curves they cross.
     pins: Vec<Smooth>,
+}
+
+/// How a face of the cage lies to the target, in the order in which one sample of it outdoes another.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Lie {
+    /// The target has nothing for it.
+    Beside,
+    /// All that it has places for could go to either of two walls, so nothing pulls it, not even its own shape.
+    Between,
+    On,
 }
 
 /// How the start moved as a whole.
@@ -475,6 +497,7 @@ impl<'a> Goal<'a> {
             patches: Vec::new(),
             owner: Vec::new(),
             targets: Vec::new(),
+            rims: Vec::new(),
             lines,
             meet_chains,
             point_goals,
@@ -485,6 +508,8 @@ impl<'a> Goal<'a> {
             twins,
             locks: boundary::Locks::default(),
             free,
+            torn: Vec::new(),
+            adrift: false,
             constrained: Vec::new(),
             rest: cage.positions.clone(),
             whole: Whole::still("it is compared as it is"),
@@ -786,6 +811,9 @@ impl<'a> Goal<'a> {
         self.patches = patches;
         self.owner = owner;
         self.targets = targets;
+        if !self.lines.is_empty() {
+            self.rims = rims(target);
+        }
         Ok(())
     }
 
@@ -1410,6 +1438,17 @@ fn claim_faces(owner: &mut [usize], patches: &[Patch], patch_idx: usize, faces: 
     }
 }
 
+/// The edges where a mesh ends.
+fn rims(mesh: &Mesh) -> Vec<[DVec3; 2]> {
+    let place = |&i: &u32| double(mesh.positions[i as usize]);
+    let mut out = Vec::new();
+    for ends in boundary_loops(&mesh.positions, &mesh.indices) {
+        let next = ends.iter().cycle().skip(1);
+        out.extend(ends.iter().zip(next).map(|(a, b)| [place(a), place(b)]));
+    }
+    out
+}
+
 /// The faces of the target that a region of the cage goes to.
 fn target_part(target: &Mesh, region: &str) -> Result<Projector, String> {
     if region != UNMARKED || target.regions.contains_key(region) {
@@ -1556,18 +1595,24 @@ impl Goal<'_> {
         points
     }
 
-    /// The faces of the cage that a target pulls.
-    fn laid(&self, grid: &Grid, hits: &[Option<Hit>]) -> Vec<bool> {
-        let mut laid = vec![false; self.cage.faces.len()];
-        for (probe, hit) in grid.probes.iter().zip(hits) {
-            laid[probe.polygon] |= probe.weight > 0. && hit.is_some();
+    /// How each face of the cage lies to the target.
+    fn lies(&self, grid: &Grid, hits: &[Option<Hit>], between: &[Option<[usize; 2]>]) -> Vec<Lie> {
+        let mut lies = vec![Lie::Beside; self.cage.faces.len()];
+        for ((probe, hit), between) in grid.probes.iter().zip(hits).zip(between) {
+            let lie = &mut lies[probe.polygon];
+            if between.is_some() {
+                *lie = (*lie).max(Lie::Between);
+            } else if probe.weight > 0. && hit.is_some() {
+                *lie = Lie::On;
+            }
         }
-        laid
+        lies
     }
 
     /// Rows, weights and goals that keep the result smooth: how it bends away from the start, and how the shape bends.
-    /// The standard fairing is only for the faces that are `laid`, for it would shrink the others.
-    fn prior(&self, stage: &Stage, laid: &[bool]) -> Vec<(Row, DMat3, DVec3)> {
+    /// The standard fairing is only for the faces on a target, for it would shrink the others. There the points may slide,
+    /// so the rows even out; a start alone keeps the spacing it has.
+    fn prior(&self, stage: &Stage, lies: &[Lie]) -> Vec<(Row, DMat3, DVec3)> {
         let rest = &self.rest;
         let barriers = barrier_edges(self.cage, &self.folds, &[]);
         let mut out: Vec<_> = regularizers(self.cage, stage, &barriers)
@@ -1577,14 +1622,28 @@ impl Goal<'_> {
                 (row, DMat3::IDENTITY * weight, goal)
             })
             .collect();
-        let mut rules = self.settings.regions.iter();
-        let standard = stage.fair == 0.
-            && !self.targets.is_empty()
-            && rules.any(|(name, rule)| rule.fair.is_some() && self.has_faces(name));
-        let strength = if standard { LAID_FAIR } else { stage.fair };
+        let standard = if self.targets.is_empty() { 0. } else { LAID_FAIR };
+        let strength = stage.fair.unwrap_or(standard);
         if strength > 0. {
-            let rows = fair_strips_with_barriers(self.cage, &barriers);
-            let fair = self.region_fair(|face| if standard && !laid[face] { 0. } else { 1. });
+            let mut slides = vec![true; self.cage.positions.len()];
+            for (lie, face) in lies.iter().zip(&self.cage.faces) {
+                for &i in face {
+                    slides[i] &= *lie == Lie::On;
+                }
+            }
+            let rows = fair_strips_with_barriers(self.cage, &barriers, |ids| ids.iter().all(|&i| slides[i]));
+            let mut rules = self.settings.regions.iter();
+            let named = rules.any(|(name, rule)| rule.fair.is_some() && self.has_faces(name));
+            let mut fair = self.region_fair(|face| match stage.fair {
+                None if lies[face] != Lie::On => 0.,
+                None if !named => SMOOTH,
+                _ => 1.,
+            });
+            for (_, face) in lies.iter().zip(&self.cage.faces).filter(|k| *k.0 == Lie::Between) {
+                for &i in face {
+                    fair[i] = 0.;
+                }
+            }
             out.extend(rows.into_iter().map(|row| {
                 let scale = row.iter().map(|&(i, _)| fair[i]).fold(f64::INFINITY, f64::min);
                 (row, DMat3::IDENTITY * (strength * scale), DVec3::ZERO)
@@ -1617,7 +1676,8 @@ impl Goal<'_> {
         let mut held = Vec::new();
         let mut pos = grid.surface.positions(x);
         let hits = search.as_mut().map_or(Ok(Vec::new()), |s| s.hits(self, grid, &pos))?;
-        let prior = self.prior(stage, &self.laid(grid, &hits));
+        let between = self.between(grid, &pos, &hits);
+        let prior = self.prior(stage, &self.lies(grid, &hits, &between));
         let guard = (searching || self.constrained.contains(&true)).then(|| Guard::new(self, grid, output, searching));
         let mut aims = Vec::new();
         let mut firmness = vec![1.; self.point_goals.len()];
@@ -1651,8 +1711,11 @@ impl Goal<'_> {
             }
             let mut terms: Vec<_> = curves.iter().chain(&prior).map(term).collect();
             let ease = self.ease(grid, &hits);
-            for (probe, hit) in grid.probes.iter().zip(hits) {
-                let Some(hit) = hit else { continue };
+            let between = self.between(grid, &pos, &hits);
+            for ((probe, hit), between) in grid.probes.iter().zip(hits).zip(between) {
+                let Some(hit) = hit.filter(|_| between.is_none()) else {
+                    continue;
+                };
                 let d = pos[probe.sample].distance(hit.point);
                 let robust = stage.huber_m / d.max(stage.huber_m);
                 terms.push(Term {
@@ -1963,6 +2026,7 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
         report["projector"] = json!(search.name());
     }
     if settings.details {
+        goal.torn.clear();
         let look = Look::new(&goal, &grid, &sites, &cage.positions)?;
         report["before"] = goal.audit(&look, target)?;
     }

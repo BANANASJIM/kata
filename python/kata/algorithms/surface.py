@@ -1050,10 +1050,9 @@ def _one_side(cage: Geometry, chain: list[int]) -> list[int]:
 
 def _on_one_side(curve: Mapping[str, Any]) -> bool:
     """Whether an open curve lies on the side of positive x."""
-    order, controls = curve.get("order") or [None], curve["controls"]
-    if curve.get("closed") or controls.get(order[0]) == controls.get(order[-1]):
+    if curve.get("closed"):
         return False
-    across = [x for x, _, _ in controls.values()]
+    across = [x for x, _, _ in curve["controls"].values()]
     return bool(min(across) >= -_ON_MIDDLE * max(map(abs, across)))
 
 
@@ -1469,8 +1468,10 @@ def _wall_faces(report: dict[str, Any], target: Geometry | None) -> None:
         return
     for result in (report, report.get("before", {})):
         if walls := result.get("wall_conflicts"):
-            rows = packing.triangle_faces(target)[walls["target_triangles"]]
-            walls["target_face_ids"] = target.face["id"][rows].tolist()
+            faces = target.face["id"][packing.triangle_faces(target)]
+            walls["target_face_ids"] = faces[walls["target_triangles"]].tolist()
+            if chosen := walls.pop("chosen_triangles", None):
+                walls["chosen_face_ids"] = faces[chosen].tolist()
 
 
 @register(id="subd_fit", point_sources=points_from("cage"))
@@ -1503,13 +1504,17 @@ def subd_fit(  # noqa: PLR0913
 
     **Curves.** Pass a `curve_set` or a Geometry with named edge lines in `curves` (e.g. `curves=Live("guides")` in a
     recipe), or map names to goals in `settings["curves"]`. A goal is a `curve` (as from `curve_trace`, `curve_fit` or
-    `subd_curves`), `points` (places that a smooth line passes, called "0", "1", ... with the first repeated at the end
-    to close it) or a `target_region` (a named line of `target.edge`), and takes:
+    `subd_curves`; it goes round a loop only if it says `closed`, not where its ends touch), `points` (places that a
+    smooth line passes, called "0", "1", ... with the first repeated at the end to close it) or a `target_region` (a
+    named line of `target.edge`), and takes:
 
     - `start`: the line of the cage that goes there: a name or sequence of names in `edge["region/<name>"]`, an edge
       `Selector`, stable IDs of a chain of points as from `topology.trace_loop`, or a curve drawn on the start with
       `curve_trace`. Leave it out where the line has the name of the curve. With neither, the curve takes the nearest
-      place, which can be the wrong one.
+      place, which can be the wrong one. The two ends of the line go to the two ends of the curve, so both have to
+      end at the same feature, such as the corner of an eye or of the mouth, the root of an ear or of the nose. If the
+      line of the start stops short of the root of the nose and the curve runs up to it, every row beside them goes
+      aslant. No warning can tell that from other proportions.
     - `at`: control names mapped to the cage point ID, landmark/single-point name, or single-point `Selector` that
       goes there. Seldom needed: ends go to ends, lines that cross go to where their curves meet, and the points
       between keep the spacing of the start.
@@ -1527,9 +1532,11 @@ def subd_fit(  # noqa: PLR0913
     **Target.** Each place goes to the nearest one that faces the same way, unless that belongs to another part of the
     cage. What has none, as a skull beside a target that is only a face, keeps the shape of the start and moves with the
     rest; `regions` counts it as `beside`. The target lets go over the last edges before a large part like that. A soft
-    ridge there, which the report names, means that it goes another way than the start: cut it back. Where two walls
-    that face the same way compete, the curves alone place what is between them, and `wall_conflicts` gives the `count`,
-    the `face_ids` and one example (`at_m`, `target_triangles`, `target_face_ids`).
+    ridge there, which the report names, means that it goes another way than the start: cut it back. What lies between
+    two walls that face the same way goes with the faces beside it, and stays where the curves put it if nothing beside
+    it knows better. `wall_conflicts` tells the `count` of such samples, how many are still `between`, the `face_ids`,
+    the `chosen_face_ids` of the target that the others went to, and one example (`at_m`, `target_triangles`,
+    `target_face_ids`). A warning comes only where some are still in between, or were half of a face.
 
     `settings["regions"]` maps a face region of the cage to a rule. "unmarked" stands for the faces without a region, of
     the cage and of the target:
@@ -1537,9 +1544,14 @@ def subd_fit(  # noqa: PLR0913
     - `weight`: 0 frees the faces from the target, as inside a mouth that it does not have.
     - `target`: the only region of the target to go to, where the wrong one of two close walls wins.
     - `fair`: how evenly the shape turns. It multiplies the `fair` of each stage, or beside a target a standard one
-      where the stage has none. Once any region has one, the rest of what lies on the target has 1, which evens out the
-      facets of a game model. Give less to keep small forms, as of a nose and lips, and under 0.3 where a ring has only
-      6 to 8 edges, as a finger, which gets thinner. Where regions meet the smaller one counts.
+      where the stage does not give any. Leave it out for a smooth target: what lies on it then has 0.01, which keeps it
+      smooth, though a form only one row of faces wide comes out a little softer; to keep that give it 0 and the other
+      regions 0.01. A game model has facets: once any region has a `fair`, the rest of what lies on the target has 1,
+      which evens them out, and more only leaves the target. It also evens out narrow rows there, and what lies beside
+      the target slides along. Give 0.02 to 0.1 to small forms, as a nose, lips and ears,
+      and under 0.3 where a ring has only 6 to 8 edges, as a finger, which gets thinner. Where regions meet the smaller
+      one counts. A face that lies between two walls of the target altogether gets none, whatever is given. A step in
+      the target narrower than a row of the cage comes out as a slit, which `waves` names; more fair there closes it.
 
     **Constraints.** To change a line of a finished cage, add a step with that curve alone and `reach_m`: points further
     from it over the surface stay. Changed among many others, as those of `subd_curves`, it leaves a crease between it
