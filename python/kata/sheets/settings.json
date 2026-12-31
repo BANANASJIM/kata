@@ -22,6 +22,18 @@
     "paper": [20, 24, 30],
     "rows": ["#f2f2f5", "#7fe0d4", "#ffc36b", "#d3a6ff"]
   },
+  "overlay": {
+    "fill": [55, 73, 86],
+    "peak": [255, 210, 55],
+    "radius_px": 6,
+    "inset": 0.043,
+    "sections": 15,
+    "rays": 80,
+    "max_radius_ratio": 1.85,
+    "angle_limit_deg": 1,
+    "min_branch_fraction": 0.78,
+    "min_section_fraction": 0.66
+  },
   "change": {
     "seen": 5,
     "reach": 0.06,

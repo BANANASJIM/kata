@@ -566,3 +566,174 @@ def test_since_keeps_the_strongest_change_per_pixel_at_each_depth() -> None:
     places, total = changes.places({"front": (plane, pairs)}, SETTINGS["change"])
     assert total == 180 + 100 + 200
     assert sorted(p.amount for p in places) == [100, 180, 200]
+
+
+@pytest.mark.gpu
+def test_overlay_reuses_coverage_and_marks_each_side_without_a_third_render() -> None:
+    square = kata.Geometry.polygons([[x, y, 0] for y in (0, 1) for x in (0, 1)], [0, 1, 3, 2], 4)
+    models = {"source": square, "mine": square.replace(point={"position": square.point["position"] + [0.25, 0, 0]})}
+    views = {"front": (0, 0), "turned": (30, 0)}
+    first = kata.sheet(models, views, size=(100, 80))
+    board = kata.sheet(models, views, overlay=("source", "mine"), size=first.size)
+    assert _counts(first) == (4, 0)
+    assert _counts(board) == (0, 4)
+    a, b = (board.mask(cell) for cell in board.cells if cell.view == "front")
+    assert (a & ~b).any()
+    assert (b & ~a).any()
+    whole = board.report.value["overlay"]["whole"]
+    for direction in ("forward", "reverse"):
+        assert whole[direction]["uncovered"]["max_m"] == 0.25
+        assert whole[direction]["max_m"] == 0
+    x, y = board.report.value["overlay"]["cells"]["front"]
+    rgb = board.image.pixels[y : y + 80, x : x + 100]
+    assert (rgb[a & ~b] == [255, 0, 0]).all()
+    assert (rgb[b & ~a] == [0, 255, 255]).all()
+    assert (rgb[a & b] == 255).all(axis=1).any()
+    assert board.pick(x + 50, y + 40) is None
+    assert board.pick(board.cells[0].x + 50, board.cells[0].y + 40) == first.pick(
+        first.cells[0].x + 50, first.cells[0].y + 40
+    )
+
+
+@pytest.mark.gpu
+def test_overlay_keeps_the_larger_direction_and_both_ends_of_each_gap() -> None:
+    # The reference has a peak the result omits. The result rises on the other side.
+    reference = kata.Geometry.polygons(
+        [[x, y, 0] for x in (0, 1, 2) for y in (0, 1)] + [[0.5, 0.5, 0.25]],
+        [[0, 2, 6], [2, 3, 6], [3, 1, 6], [1, 0, 6], [2, 4, 3], [3, 4, 5]],
+        face_ids=[51, 52, 53, 54, 77, 78],
+    )
+    result = kata.Geometry.polygons(
+        [[x, y, z] for x, z in ((0, 0), (1, 0), (2, 0.125)) for y in (0, 1)],
+        [[0, 2, 3, 1], [2, 4, 5, 3]],
+        4,
+        point_ids=np.arange(10, 16),
+        face_ids=[98, 10],
+    ).replace(face={"region/left": [True, False], "region/right": [False, True]})
+    board = kata.sheet(
+        {"a": reference, "b": result}, {"front": (0, 0)}, overlay=("a", "b"), tolerance_m=0.2, size=(80, 60)
+    )
+    report = board.report.value["overlay"]
+    whole = report["whole"]
+    assert whole["worst"] == "reverse"
+    assert whole["max_m"] == 0.25
+    assert whole["forward"]["max_m"] == 0.125
+    assert whole["forward"]["p95_m"] == 0.125
+    assert whole["forward"]["point_id"] in (14, 15)
+    assert whole["forward"]["nearest_face_id"] in (77, 78)
+    left, right = (report["regions"][name] for name in ("left", "right"))
+    assert left["max_m"] == 0.25
+    assert left["forward"]["max_m"] == 0
+    assert left["reverse"]["nearest_face_id"] == 98
+    assert left["reverse"]["nearest_regions"] == ("left",)
+    assert left["reverse"]["at"] == (0.5, 0.5, 0.25)
+    assert left["reverse"]["nearest"] == (0.5, 0.5, 0)
+    assert left["reverse"]["over"] > 0
+    assert right["max_m"] == 0.125
+    assert right["worst"] == "forward"
+    assert right["forward"]["over"] == 0
+    assert (board.image.pixels == SETTINGS["overlay"]["peak"]).all(axis=2).any()
+
+
+@pytest.mark.gpu
+def test_overlay_measures_common_sections_and_rejects_an_open_or_wide_one() -> None:
+    def tube(slope: float, start: float) -> kata.Geometry:
+        # The flare at one end leads into a wider piece on the reference alone.
+        rings = [(start, 3), (0, 1), (2, 1)]
+        points = [[slope * z + x, y, z] for z, width in rings for x, y in [(-1, -1), (width, -1), (width, 1), (-1, 1)]]
+        faces = [[j + i, j + (i + 1) % 4, j + (i + 1) % 4 + 4, j + i + 4] for j in (0, 4) for i in range(4)]
+        return kata.Geometry.polygons(points, faces, 4)
+
+    segments = {"shaft": [[0, 0, -0.09], [0, 0, 1.5]], "outside": [[0, 0, 3], [0, 0, 4]]}
+    board = kata.sheet(
+        {"ref": tube(0, -0.1), "mine": tube(0.1, -0.01)},
+        {"side": (90, 0)},
+        overlay=("ref", "mine"),
+        segments=segments,
+        size=(80, 64),
+    )
+    angles = board.report.value["overlay"]["segments"]
+    shaft = angles["shaft"]
+    assert shaft["angle_deg"] == pytest.approx(np.degrees(np.arctan(0.1)), abs=0.1)
+    assert board.report.value["overlay"]["over_angle"] == ("shaft",)
+    assert shaft["max_m"] == pytest.approx(0.15, abs=0.001)
+    assert shaft["forward"]["samples"] == shaft["used"] * SETTINGS["overlay"]["rays"]
+    assert len(shaft["excluded"]) == 1
+    first = shaft["excluded"][0]
+    assert first["index"] == 0
+    assert first["reference"]["reason"] == "long ray"
+    assert first["result"]["reason"] == "open"
+    assert max(first["reference"]["lengths_m"]) > 2.7
+    assert all(length is None for length in first["result"]["lengths_m"])
+    assert angles["outside"]["angle_deg"] is None
+    assert angles["outside"]["used"] == 0
+
+
+@pytest.mark.gpu
+def test_overlay_separates_measured_and_inferred_points_after_row_alignment() -> None:
+    ref = kata.Geometry.polygons([[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], [0, 1, 2, 3], 4)
+    mine = kata.Geometry.polygons(
+        [[0.75, -0.25, 0.25], [1.25, -0.25, 0], [1.25, 0.25, 0], [0.75, 0.25, 0]],
+        [0, 1, 2, 3],
+        4,
+        point_ids=[17, 18, 19, 20],
+    )
+    above = mine.point["position"][:, 1] >= 0
+    board = kata.sheet(
+        {"ref": ref, "mine": mine},
+        {"front": (0, 0)},
+        overlay=("ref", "mine"),
+        rows={"mine": {"origin": [1, 0, 0], "scale": 2}},
+        regions={"measured": above, "inferred": ~above, "one": [17]},
+        size=(92, 84),
+    )
+    groups = board.report.value["overlay"]["regions"]
+    assert groups["measured"]["forward"]["p95_m"] == 0
+    assert groups["inferred"]["forward"]["max_m"] == 0.5
+    assert groups["one"]["forward"]["at"] == (-0.5, -0.5, 0.5)
+    clipped = kata.sheet(
+        {"ref": ref, "mine": mine},
+        {"front": (0, 0)},
+        overlay=("ref", "mine"),
+        look={"clip": {"normal": [0, 1, 0], "origin": [0, 0, 0]}},
+        rows={"mine": {"origin": [1, 0, 0], "scale": 2}},
+        regions={"inferred": ~above},
+        size=(92, 84),
+    )
+    assert clipped.report.value["overlay"]["whole"]["forward"]["samples"] == 2
+    assert clipped.report.value["overlay"]["regions"]["inferred"]["forward"]["max_m"] is None
+
+
+@pytest.mark.gpu
+def test_overlay_checks_which_branch_a_full_ring_hits() -> None:
+    points = [[x, y, z] for z in (0, 1) for x, y in [(-1, -1), (1, -1), (1, 1), (-1, 1)]]
+    faces = [[i, (i + 1) % 4, (i + 1) % 4 + 4, i + 4] for i in range(4)]
+    both = kata.Geometry.polygons(np.vstack((points, np.add(points, [3, 0, 0]))), [*faces, *(np.asarray(faces) + 8)], 4)
+    labelled = both.replace(face={"region/left": [True] * 4 + [False] * 4})
+    board = kata.sheet(
+        {"ref": both, "mine": labelled},
+        {"front": (0, 0)},
+        overlay=("ref", "mine"),
+        segments={
+            key: {"along": [[x, 0, 0.2], [x, 0, 0.8]], "region": "left"} for key, x in [("correct", 0), ("other", 3)]
+        },
+        size=(80, 60),
+    )
+    branches = board.report.value["overlay"]["segments"]
+    assert branches["correct"]["angle_deg"] == 0
+    assert branches["other"]["angle_deg"] is None
+    assert branches["other"]["used"] == 0
+    assert branches["other"]["excluded"][0]["result"]["reason"] == "off branch"
+    assert set(branches["other"]["excluded"][0]["result"]["face_ids"]) == {4, 5, 6, 7}
+
+
+def test_overlay_checks_the_pair_and_selections_before_drawing() -> None:
+    models = {"a": _block(), "b": _block()}
+    with pytest.raises(ValueError, match="two different rows"):
+        kata.sheet(models, overlay=("a", "a"))
+    with pytest.raises(ValueError, match="need overlay"):
+        kata.sheet(models, regions={"one": [1]})
+    with pytest.raises(ValueError, match="one boolean"):
+        kata.sheet(models, overlay=("a", "b"), regions={"bad": np.array([True])})
+    with pytest.raises(ValueError, match="distinct endpoints"):
+        kata.sheet(models, overlay=("a", "b"), segments={"bad": [[1, 1, 1], [1, 1, 1]]})

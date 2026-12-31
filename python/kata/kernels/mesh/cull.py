@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from kata.kernels import native
+from kata.kernels.geometry import ring_directions
 from kata.kernels.mesh import extract as mesh_extract
 from kata.kernels.mesh.topology import (
     EPS,
@@ -191,22 +191,6 @@ def _orthonormal_basis(normals: NDArray[np.float64]) -> tuple[NDArray[np.float64
     return tangent, bitangent
 
 
-def _ring_directions(
-    normals: NDArray[np.float64],
-    tangent: NDArray[np.float64],
-    bitangent: NDArray[np.float64],
-    tilt_deg: float,
-    count: int,
-) -> NDArray[np.float64]:
-    theta = math.radians(tilt_deg)
-    cos_t, sin_t = math.cos(theta), math.sin(theta)
-    angles = np.linspace(0.0, 2.0 * math.pi, count, endpoint=False)
-    cos_a = np.cos(angles)[None, :, None]
-    sin_a = np.sin(angles)[None, :, None]
-    ring = cos_t * normals[:, None, :] + sin_t * (cos_a * tangent[:, None, :] + sin_a * bitangent[:, None, :])
-    return np.asarray(ring / np.linalg.norm(ring, axis=2, keepdims=True), dtype=np.float64)
-
-
 def _ray_directions(normals: NDArray[np.float64], cone_deg: float, *, multi_ring: bool) -> NDArray[np.float64]:
     """Build `(M, K, 3)` unit ray directions: central normal plus one or two deterministic rings."""
     if cone_deg <= 0.0:
@@ -214,8 +198,8 @@ def _ray_directions(normals: NDArray[np.float64], cone_deg: float, *, multi_ring
     tangent, bitangent = _orthonormal_basis(normals)
     parts = [normals[:, None, :]]
     if multi_ring:
-        parts.append(_ring_directions(normals, tangent, bitangent, 0.5 * cone_deg, _MID_RING_RAYS))
-    parts.append(_ring_directions(normals, tangent, bitangent, cone_deg, _OUTER_RING_RAYS))
+        parts.append(ring_directions(normals, tangent, bitangent, 0.5 * cone_deg, _MID_RING_RAYS))
+    parts.append(ring_directions(normals, tangent, bitangent, cone_deg, _OUTER_RING_RAYS))
     return np.concatenate(parts, axis=1)
 
 

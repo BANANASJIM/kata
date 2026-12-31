@@ -16,7 +16,9 @@ from kata.core import events
 from kata.core.value import Data, Image
 from kata.inspect import orbit_camera
 from kata.kernels import native
-from kata.sheets.pictures import SETTINGS, Drawing, Model, read_model
+from kata.kernels.camera import MM_PER_M
+from kata.sheets import deviations
+from kata.sheets.pictures import SETTINGS, Drawing, Model, read_model, silhouettes
 from kata.sheets.rows import Row, RowSettings, length
 from kata.sheets.since import close_in
 from kata.view import (
@@ -62,7 +64,9 @@ class Sheet:
 
     `report.value["cells"][model][view]` says `"drawn"` or `"cached"` for each picture on the sheet. The totals
     `drawn` and `cached` include the extra `checks` counted separately with `since`. The report also gives the
-    renderer's `warnings`, `losses` and `defaults`, and with `since` the places that `changed`.
+    renderer's `warnings`, `losses` and `defaults`, and with `since` the places that `changed`. For an `overlay`,
+    `report.value["overlay"]` has the surface measurements and the top left of each overlay in `cells` by view.
+    Only the original model cells support `pick` and `mask`.
     """
 
     image: Image
@@ -78,6 +82,10 @@ class Sheet:
     def save(self, file: str | Path) -> None:
         """Write the sheet as a PNG."""
         Path(file).write_bytes(self.png)
+
+    def mask(self, cell: Cell) -> NDArray[np.bool_]:
+        """The foreground in one of `sheet.cells`, a boolean array (height, width) from the cached part IDs."""
+        return self._pictures[cell].part >= 0
 
     def pick(self, x: int, y: int) -> dict[str, Any] | None:
         """The `model` and `view` at a pixel of the sheet, with what `Picture.pick` tells of the place seen there.
@@ -263,38 +271,56 @@ def _filled(views: Mapping[str, dict[str, Any]], size: tuple[int, int]) -> dict[
     return full
 
 
+def _banner(width: int, text: str, row: int, ruler: int = 0, units: str = "") -> NDArray[np.uint8]:
+    letters = len(text) + (len(units) + 2 if ruler else 0)
+    font = max(min(_LAYOUT["font_px"], int((width - 2 * _LAYOUT["gap_px"] - ruler) / (_LETTER * letters))), 1)
+    return render_text_banner(
+        (width, _LAYOUT["label_px"]),
+        text,
+        background=tuple(_LAYOUT["paper"]),
+        color=_LAYOUT["rows"][row % len(_LAYOUT["rows"])],
+        font_px=font,
+        ruler=(ruler, units) if ruler else None,
+    )
+
+
 def _compose(
-    models: Mapping[str, Model], views: Mapping[str, dict[str, Any]], drawing: Drawing, columns: int
+    models: Mapping[str, Model],
+    views: Mapping[str, dict[str, Any]],
+    drawing: Drawing,
+    columns: int,
+    comparison: dict[str, Any] | None,
 ) -> tuple[NDArray[np.uint8], dict[Cell, Shot]]:
     width, height = drawing.size
     gap, bar, between = _LAYOUT["gap_px"], _LAYOUT["label_px"], _LAYOUT["band_gap_px"]
     bands = [list(views)[first : first + columns] for first in range(0, len(views), columns)]
-    band = len(models) * (bar + height + gap) + between
+    stride = bar + height + gap
+    band = (len(models) + (comparison is not None)) * stride + between
     paper = np.full((len(bands) * band - between + gap, columns * (width + gap) + gap, 3), _LAYOUT["paper"], np.uint8)
     pictures = {}
     ruler = (
         round(width * _LAYOUT["scale_bar_fraction"]) if any(model.row.scale != 1 for model in models.values()) else 0
     )
-    for (up, names), (row, name) in itertools.product(enumerate(bands), enumerate(models)):
-        color = _LAYOUT["rows"][row % len(_LAYOUT["rows"])]
-        for column, view in enumerate(names):
-            x, y = gap + column * (width + gap), gap + up * band + row * (bar + height + gap)
+    for up, names in enumerate(bands):
+        shots: dict[str, dict[str, Shot]] = {view: {} for view in names}
+        for (row, name), (column, view) in itertools.product(enumerate(models), enumerate(names)):
+            x, y = gap + column * (width + gap), gap + up * band + row * stride
             picture = drawing(models[name], views[view])
-            text = f"{name} / {view}"
             units = length(picture.camera, drawing.size, ruler) if ruler else ""
-            letters = len(text) + (len(units) + 2 if ruler else 0)
-            font = max(min(_LAYOUT["font_px"], int((width - 2 * gap - ruler) / (_LETTER * letters))), 1)
-            label = render_text_banner(
-                (width, bar),
-                text,
-                background=tuple(_LAYOUT["paper"]),
-                color=color,
-                font_px=font,
-                ruler=(ruler, units) if ruler else None,
-            )
-            paper[y : y + bar, x : x + width] = label
+            paper[y : y + bar, x : x + width] = _banner(width, f"{name} / {view}", row, ruler, units)
             paper[y + bar : y + bar + height, x : x + width] = picture.color
-            pictures[Cell(name, view, x, y + bar)] = picture
+            pictures[Cell(name, view, x, y + bar)] = shots[view][name] = picture
+        if comparison:
+            for column, view in enumerate(names):
+                x, y = gap + column * (width + gap), gap + up * band + len(models) * stride
+                legend = f"red {comparison['reference']} / cyan {comparison['result']} / {view}"
+                if (tolerance := comparison["tolerance_m"]) is not None:
+                    legend += f" / rings >{tolerance * MM_PER_M:g} mm"
+                paper[y : y + bar, x : x + width] = _banner(width, legend, len(models))
+                paper[y + bar : y + bar + height, x : x + width] = silhouettes(
+                    shots[view], comparison, views[view]["camera"]
+                )
+                comparison["cells"][view] = [x, y + bar]
     return paper, pictures
 
 
@@ -304,6 +330,10 @@ def sheet(  # noqa: PLR0913
     *,
     rows: Mapping[str, RowSettings] | None = None,
     since: Mapping[str, Given] | None = None,
+    overlay: tuple[str, str] | None = None,
+    regions: Mapping[str, Any] | None = None,
+    segments: Mapping[str, Any] | None = None,
+    tolerance_m: float | None = None,
     look: Data | Mapping[str, Any] | None = None,
     target: Sequence[float] | None = None,
     height_m: float | None = None,
@@ -315,6 +345,35 @@ def sheet(  # noqa: PLR0913
     `Character`, a mapping of slots, or one `Geometry`. Rows share cameras, scale and light by default. A picture whose
     model, camera, look and size did not change is taken from the cache, in a later process too. Picking a cached
     cell does not redraw it.
+
+    `board = kata.sheet({"ref": ref, "mine": skin}, overlay=("ref", "mine"), tolerance_m=0.001)` adds a row
+    made from the same part IDs. Red is reference alone, cyan result alone, white their shared outline.
+    `board.mask(cell)` gives the foreground of any model cell. Yellow rings project the worst points over the
+    optional tolerance for the whole and each region, even through an intervening surface.
+
+    Give one polygon surface per compared row, such as the evaluated skin. `board.report.value["overlay"]` gives
+    `whole` and `regions` in common-frame metres. Each has `forward` (result vertices to reference triangles),
+    `reverse` (reference vertices and three interior samples per triangle to the result), the larger `max_m`
+    and its direction `worst`. These are sampled distances. Each direction gives `samples`, `p95_m`, `max_m`,
+    the worst position `at`, its `nearest` point, stable `face_id` and `nearest_face_id`, their `regions` and
+    `nearest_regions`, and with a tolerance the count `over`. A vertex gives `point_id` and one incident face.
+    Samples beyond an open rim appear separately in `uncovered`. With no covered samples the maximum is None.
+    The shared look selects and morphs the surfaces.
+    A shared or row clip limits the source samples in each direction. View overrides affect only pictures.
+
+    By default each named face region on the result gets a report. Group faces with
+    `regions={"index": ["finger_index.L", "nail_index.L"]}`, or separate measured and inferred points with
+    `regions={"measured": visible, "inferred": ~visible}` for a NumPy boolean mask per result point.
+    Point IDs, lines and point selectors work too. Reverse samples follow the hit face, or its triangle corner
+    with the largest barycentric weight for point selections.
+
+    To check direction as well, give `segments={"middle": {"along": [a, b], "region": "index"}}`.
+    `a` and `b` are the first and last section centres inside both surfaces, in the common frame. A pair alone
+    omits the branch check. Each entry in `segments` reports `angle_deg` between lines fitted to area centres on
+    the same perpendicular planes, the number `used`, and both distances at their ray hits. `excluded` lists open,
+    clipped, unusually wide or off-branch sections with radial `lengths_m` and `face_ids` (None for misses).
+    A reference ring votes for a branch by its nearest result faces. Too few shared sections give None for the
+    angle. `over_angle` names every segment exceeding `angle_limit_deg`.
 
     To align models, give settings by model name, e.g. `rows={"mine": {"origin": [0, 0.2, 0], "scale": 2}}`.
     A row shows `(point - origin) * scale` in the common frame. The origin defaults to zero metres, the positive
@@ -354,6 +413,10 @@ def sheet(  # noqa: PLR0913
         message = f"rows has unknown model names {sorted(unknown)}. Models are {list(named)}"
         raise ValueError(message)
     models_by_name = {name: read_model(given, Row.read(name, settings.get(name, {}))) for name, given in named.items()}
+    comparison = deviations.compare(
+        models_by_name, _base_look(look), overlay, regions=regions, segments=segments, tolerance_m=tolerance_m
+    )
+    row_count = len(models_by_name) + (comparison is not None)
     asked = _named("views", SETTINGS["views"] if views is None else views)
     before = {} if since is None else _named("since", since)
     if lost := before.keys() - models_by_name.keys():
@@ -364,7 +427,7 @@ def sheet(  # noqa: PLR0913
     cameras, shape = _cameras(
         [*models_by_name.values(), *(old for old, _ in pairs)], asked, look, (target, height_m), size
     )
-    drawing = Drawing(size or _fitting(len(cameras), len(models_by_name), shape))
+    drawing = Drawing(size or _fitting(len(cameras), row_count, shape))
     cameras = _filled(cameras, drawing.size)
     told: dict[str, Any] = {}
     notes: list[str] = []
@@ -372,11 +435,13 @@ def sheet(  # noqa: PLR0913
         closer, told, notes = close_in(pairs, cameras, drawing)
         told["checks"] = {"drawn": drawing.drawn, "cached": drawing.cached}
         if closer:
-            drawing.size = size or _fitting(len(closer), len(models_by_name), shape)
+            drawing.size = size or _fitting(len(closer), row_count, shape)
             cameras = _filled(closer, drawing.size)
         if notes:
             warnings.warn("since: " + "\n  ".join(notes), stacklevel=2)
-    paper, pictures = _compose(models_by_name, cameras, drawing, _columns(len(cameras), len(models_by_name), shape))
+    paper, pictures = _compose(models_by_name, cameras, drawing, _columns(len(cameras), row_count, shape), comparison)
+    if comparison:
+        told["overlay"] = comparison
     states: dict[str, dict[str, str]] = {}
     for cell, picture in pictures.items():
         states.setdefault(cell.model, {})[cell.view] = "cached" if picture.cached else "drawn"

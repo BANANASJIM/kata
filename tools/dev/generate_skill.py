@@ -321,6 +321,12 @@ def render_skill() -> str:
             "every part: of one with a start head give `c['head/skin']` |"
         ),
         (
+            "| Compare silhouettes, surface gaps and segment directions | "
+            "`board = kata.sheet({'ref': ref, 'mine': skin}, overlay=('ref', 'mine'), tolerance_m=0.001)` -> "
+            "`board.report.value['overlay']` gives both directions and the worse one. Give `regions` to separate "
+            "measured and inferred points, `segments` to check axes. `board.mask(cell)` reads a model silhouette |"
+        ),
+        (
             "| Align models of different sizes | "
             "`kata.sheet(models, rows={'ref': {'origin': anchor, 'scale': 2, 'clip': plane}})` puts the anchor at "
             "zero and shows a scale bar. A plane keeps the side its normal points to. "

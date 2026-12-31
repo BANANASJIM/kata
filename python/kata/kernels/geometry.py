@@ -99,6 +99,22 @@ def _normalize_or(vectors: NDArray[np.float64], fallback: NDArray[np.float64]) -
     return np.where(ok, unit, fallback)
 
 
+def ring_directions(
+    normals: NDArray[np.float64],
+    tangent: NDArray[np.float64],
+    bitangent: NDArray[np.float64],
+    tilt_deg: float,
+    count: int,
+) -> NDArray[np.float64]:
+    theta = math.radians(tilt_deg)
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    angles = np.linspace(0.0, 2.0 * math.pi, count, endpoint=False)
+    cos_a = np.cos(angles)[None, :, None]
+    sin_a = np.sin(angles)[None, :, None]
+    ring = cos_t * normals[:, None, :] + sin_t * (cos_a * tangent[:, None, :] + sin_a * bitangent[:, None, :])
+    return np.asarray(ring / np.linalg.norm(ring, axis=2, keepdims=True), dtype=np.float64)
+
+
 def _any_orthonormal(normals: NDArray[np.float64]) -> NDArray[np.float64]:
     axis = np.eye(3, dtype=np.float64)[np.abs(normals).argmin(axis=-1)]
     tangent = np.cross(axis, normals)

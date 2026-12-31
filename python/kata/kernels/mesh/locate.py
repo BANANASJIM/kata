@@ -79,13 +79,19 @@ def patches(corner_points: Sequence[NDArray[np.intp]]) -> list[list[int]]:
     return sorted(found, key=lambda patch: (-len(patch), patch))
 
 
+def region_names(columns: Mapping[str, NDArray[Any]], faces: NDArray[np.intp]) -> list[str]:
+    """Names of all regions on at least one of the given face rows."""
+    return sorted(
+        name.removeprefix(_PREFIX) for name, mask in columns.items() if name.startswith(_PREFIX) and mask[faces].any()
+    )
+
+
 def names(surface: Surface, faces: NDArray[np.intp]) -> dict[str, Any]:
     """What a place given as rows of faces is called: the `regions` it is in and the `lines` beside it.
 
     `lines` maps the nearest of the lines named in `edge['region/*']` to how far they are in metres, 0 where they pass.
     """
-    columns = sorted(name for name in surface.face if name.startswith(_PREFIX))
-    regions = [name.removeprefix(_PREFIX) for name in columns if surface.face[name][faces].any()]
+    regions = region_names(surface.face, faces)
     if len(faces) == 0 or not surface.lines:
         return {"regions": regions, "lines": {}}
     points, corners = np.unique(surface.triangles[surface.triangles_of(faces)], return_inverse=True)
@@ -211,4 +217,4 @@ def looks(surface: Surface, patches: Sequence[NDArray[np.intp]], straight: Seque
     return found
 
 
-__all__ = ["Look", "Surface", "looks", "names", "patches"]
+__all__ = ["Look", "Surface", "looks", "names", "patches", "region_names"]
