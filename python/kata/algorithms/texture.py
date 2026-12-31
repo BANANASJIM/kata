@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 from kata.core import packing, selection
 from kata.core.algorithm import points_by_output, points_from, query, register
 from kata.core.value import Geometry, Image
+from kata.geometry import transfer
 from kata.kernels import native
 from kata.kernels import uv as uv_kernels
 from kata.kernels.uv import inspect as uv_inspect_kernel
@@ -1030,37 +1031,11 @@ def _extract_seam_pairs(
 
 
 def _write_seam_edges(geometry: Geometry, seam_pairs: set[tuple[int, int]]) -> dict[str, Any]:
-    if "point" not in geometry.edge or len(geometry.edge["point"]) == 0:
-        if not seam_pairs:
-            return {}
-        ordered = sorted(seam_pairs)
-        out_edges: dict[str, Any] = {
-            "point": np.asarray(ordered, dtype=np.uint32),
-            "seam": np.ones(len(ordered), dtype=bool),
-        }
-        for col, arr in geometry.edge.items():
-            if col not in ("point", "seam"):
-                out_edges[col] = np.zeros((len(ordered), *arr.shape[1:]), dtype=arr.dtype)
-        return out_edges
-
-    existing_pts = np.asarray(geometry.edge["point"], dtype=np.int64)
-    existing_keys = [(int(u), int(v)) if u <= v else (int(v), int(u)) for u, v in existing_pts]
-    added = sorted(seam_pairs - set(existing_keys))
-    all_pts = (
-        np.concatenate([existing_pts, np.asarray(added, dtype=np.int64)], axis=0).astype(np.uint32)
-        if added
-        else existing_pts.astype(np.uint32)
-    )
-    out_edges = {
-        "point": all_pts,
-        "seam": np.array([key in seam_pairs for key in existing_keys + added], dtype=bool),
-    }
-    for col, arr in geometry.edge.items():
-        if col not in ("point", "seam"):
-            out_edges[col] = (
-                np.concatenate([arr, np.zeros((len(added), *arr.shape[1:]), dtype=arr.dtype)], axis=0) if added else arr
-            )
-    return out_edges
+    if not seam_pairs and not len(geometry.edge.get("point", ())):
+        return {}
+    columns = transfer.list_edges(geometry, [list(pair) for pair in sorted(seam_pairs)])
+    seams = {frozenset(pair) for pair in seam_pairs}
+    return {**columns, "seam": np.array([frozenset(pair) in seams for pair in columns["point"].tolist()], dtype=bool)}
 
 
 def _merge_seams(

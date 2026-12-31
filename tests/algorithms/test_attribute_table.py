@@ -13,7 +13,7 @@ import pytest
 from numpy.typing import NDArray
 
 from kata import Geometry
-from kata.algorithms import mesh, topology
+from kata.algorithms import mesh, texture, topology
 from kata.core import standard
 from kata.kernels import normals
 
@@ -174,6 +174,17 @@ def test_a_part_without_a_column_gets_what_its_rule_says() -> None:
             np.testing.assert_allclose(np.linalg.norm(rows[:, :3], axis=1), 1, atol=1e-5)
         else:
             assert (rows == _nothing(rule)).all(), (element, name)
+
+
+def test_an_edge_that_becomes_a_seam_has_nothing_in_the_other_columns() -> None:
+    grid = _full(_grid())
+    listed = grid.replace(edge={name: column[:1] for name, column in grid.edge.items()})
+    out, _ = texture.uv_unwrap(listed, seams=[[5, 6], [6, 7]])
+    assert out.edge["point"].tolist() == [*listed.edge["point"].tolist(), [5, 6], [6, 7]]
+    for element, name, rule in _columns():
+        if element == "edge" and name != "seam":
+            np.testing.assert_array_equal(out.edge[name][0], listed.edge[name][0], err_msg=name)
+            assert (out.edge[name][1:] == _nothing(rule)).all(), name
 
 
 def test_a_column_of_the_patch_alone_stays_when_the_rest_can_have_nothing() -> None:

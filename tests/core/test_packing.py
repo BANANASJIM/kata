@@ -58,6 +58,16 @@ def test_same_named_columns_survive_packing_and_a_kernel() -> None:
     _assert_same_columns(packing.to_geometry(mesh), geometry)
 
 
+def test_an_edge_that_a_column_does_not_list_has_nothing_in_it() -> None:
+    mesh = packing.from_geometry(_shared_names())
+    lines, groups = mesh["attributes"]["region/lip@edge"], mesh["attributes"]["curve_group@edge"]
+    mesh["attributes"]["region/lip@edge"] = {**lines, "values": lines["values"][1:], "edges": lines["edges"][1:]}
+    mesh["attributes"]["curve_group@edge"] = {**groups, "values": groups["values"][:1], "edges": groups["edges"][:1]}
+    edge = packing.to_geometry(mesh).edge
+    assert edge["curve_group"].tolist() == [5, -1]
+    assert edge["region/lip"].tolist() == [False, True]
+
+
 def test_export_writes_the_corner_color_and_reports_the_point_color() -> None:
     _, report = kata.export_glb({"part/sheet": _shared_names()})
     (loss,) = [loss for loss in report["losses"] if "color" in loss]
