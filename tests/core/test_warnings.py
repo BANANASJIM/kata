@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import warnings
 from typing import TYPE_CHECKING, Any
 
@@ -39,14 +40,59 @@ def test_warnings_outlast_later_steps_cache_hits_and_reopening(tmp_path: Path) -
     c = _quiet(_part(tmp_path), doubtful, "M", id="weld", doubts=["seam a", "seam b"])
     c = _quiet(c, doubtful, "M", id="fit", doubts=["stretch"])
     c = c.apply(toy.shift, "M", id="nudge", delta=1)
-    wanted = ("weld: seam a", "weld: seam b", "fit: stretch")
-    assert c.warnings == wanted
-    assert kata.Character(c.library, c.recipe, c.store).warnings == wanted
+    seams = ("weld: seam a", "weld: seam b")
+    wanted = {line: {"M": ["fit", "nudge"]} for line in seams} | {"fit: stretch": {"M": ["nudge"]}}
+    for held in (c, kata.Character(c.library, c.recipe, c.store)):
+        assert (held.warnings, held.earlier_warnings) == ((), wanted)
 
     for cache in ("reachable", "none"):
         kata.save(c, tmp_path / cache, cache=cache)
-        assert kata.open(tmp_path / cache, c.library).warnings == wanted
-    assert c.at("weld").warnings == wanted[:2]
+        opened = kata.open(tmp_path / cache, c.library)
+        assert (opened.warnings, opened.earlier_warnings) == ((), wanted)
+    assert (c.at("weld").warnings, c.at("weld").earlier_warnings) == (seams, {})
+
+
+@kata.algorithm.register(id="toy.doubtful_pair")
+def doubtful_pair(geometry: kata.Geometry) -> tuple[dict[str, kata.Geometry], dict[str, Any]]:
+    return {"low": geometry, "high": geometry}, {"warnings": ["uneven"]}
+
+
+def test_a_warning_is_about_an_earlier_result_once_all_its_slots_are_written_again(tmp_path: Path) -> None:
+    c = _quiet(_part(tmp_path), doubtful_pair, {"low": "L", "high": "H"}, id="split", geometry="M")
+    c = c.apply(toy.shift, "M", id="aside", delta=1).apply(toy.shift, "copy", id="copy", geometry="L", delta=1)
+    assert (c.warnings, c.earlier_warnings) == (("split: uneven",), {})
+    # Which of its results the step means is not known, so the warning stays while one of them does.
+    c = c.apply(toy.shift, "L", id="low", delta=1)
+    assert (c.warnings, c.earlier_warnings) == (("split: uneven",), {})
+    c = c.apply(toy.shift, "H", id="high", delta=1).apply(toy.shift, "H", id="higher", delta=1)
+    assert c.warnings == ()
+    assert c.earlier_warnings == {"split: uneven": {"L": ["low"], "H": ["high", "higher"]}}
+
+
+def test_a_pending_step_does_not_make_a_warning_an_earlier_one(tmp_path: Path) -> None:
+    c = _quiet(_part(tmp_path), doubtful, "M", id="weld", doubts=["seam a"])
+    other = c.library.add("other", toy.points(5, 6), kind="geometry", **toy.ABOUT)
+    c = c.apply(load, "M", id="fresh", value=other)
+    c = c.apply(doubtful, "K", id="look", geometry=kata.At("M", "weld"), doubts=[])
+    assert (c.warnings, c.earlier_warnings) == ((), {"weld: seam a": {"M": ["fresh"]}})
+    shutil.rmtree(c.library.roots[0] / "other")
+    bare = kata.Character(c.library, c.recipe, c.store)
+    assert bare.pending == ["fresh"]
+    assert (bare.warnings[0], bare.earlier_warnings) == ("weld: seam a", {})
+    assert bare.warnings[1].startswith("fresh: pending")
+
+
+@kata.algorithm.register(id="toy.place")
+def place(geometry: kata.Geometry) -> tuple[kata.Geometry, dict[str, Any]]:
+    return geometry, {"warnings": [f"starts at {toy.xs(geometry)[0]:g}"]}
+
+
+def test_a_step_that_ran_again_for_a_live_read_writes_over_its_own_earlier_result(tmp_path: Path) -> None:
+    c = _quiet(_part(tmp_path), place, "N", id="watch", geometry=kata.Live("M"))
+    c = c.apply(toy.shift, "K", id="copy", geometry=kata.At("N", "watch"), delta=1)
+    c = _quiet(c, toy.shift, "M", id="later", delta=1)
+    assert c.warnings == ("watch: starts at 1",)
+    assert c.earlier_warnings == {"watch: starts at 0": {"N": ["watch"]}}
 
 
 def test_warnings_leave_with_the_result_that_gave_them(tmp_path: Path) -> None:
@@ -64,7 +110,7 @@ def test_warnings_cover_a_result_read_as_of_an_earlier_step(tmp_path: Path) -> N
         warnings.simplefilter("error")
         c = c.apply(toy.shift, "M", id="later", delta=1)
     c = c.apply(toy.shift, "N", id="over", geometry=kata.At("K", "copy"), delta=1)
-    assert c.warnings == ("watch: seam a",)
+    assert (c.warnings, c.earlier_warnings) == ((), {"watch: seam a": {"N": ["over"]}})
     assert c.reports["watch"]["warnings"] == ["seam a"]
 
 
@@ -74,7 +120,7 @@ def test_a_warning_outlasts_its_evicted_result_without_running_the_step_again(tm
     c = _quiet(c, doubtful, "M", id="weld", doubts=["seam a"])
     c = c.apply(toy.shift, "M", id="nudge", delta=1)
     toy.CALLS.clear()
-    assert c.warnings == ("weld: seam a",)
+    assert c.earlier_warnings == {"weld: seam a": {"M": ["nudge"]}}
     assert toy.CALLS == []
 
 
@@ -160,7 +206,7 @@ def test_undoing_to_a_cached_result_runs_nothing(tmp_path: Path) -> None:
     assert toy.CALLS == []
     assert undone.receipt.recomputed == ()
     assert undone.receipt.warnings_removed == ()
-    assert undone.warnings == ("weld: seam a",)
+    assert undone.earlier_warnings == {"weld: seam a": {"M": ["nudge"]}}
 
 
 def test_a_change_after_reopening_reads_only_the_results_it_touches(

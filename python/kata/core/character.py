@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import inspect
 import json
@@ -398,7 +399,7 @@ def tell(what: str, news: Iterable[str]) -> None:
     frame = sys._getframe()  # noqa: SLF001
     while frame.f_back is not None and frame.f_code.co_filename.startswith(_PACKAGE):
         frame = frame.f_back
-    message = "\n  ".join([f"{what}; Character.warnings lists all there are", *news])
+    message = "\n  ".join([f"{what}; Character.warnings and Character.earlier_warnings list all there are", *news])
     # Every change is news. `warnings.warn` would show the same words from the same line only once.
     warnings.warn_explicit(
         message, StepWarning, frame.f_code.co_filename, frame.f_lineno, frame.f_globals.get("__name__") or ""
@@ -1350,28 +1351,52 @@ class Character:
         return {id: thaw(report) for id, report in found.items() if report is not None}
 
     @cached_property
-    def warnings(self) -> tuple[str, ...]:
-        """Every warning of the steps of this recipe, why any is pending, and which use writes over earlier work.
-
-        Each is led by the ID of the step or use.
-
-        The same whether the results were just computed, came from a cache or were read back by `kata.open`. A warning
-        tells what an algorithm noticed about the result of its own step; whether it matters is yours to judge. It stays
-        when a later step mends that, so look at the finished slot to see what is left. `receipt` tells what one change
-        added.
-        """
+    def _step_warnings(self) -> tuple[tuple[str, ...], dict[str, dict[str, list[str]]]]:
+        """The warnings about the values as they are, and those about results that later steps wrote over."""
         evaluation = self._evaluation
         if any(evaluation.warned(id, fp) is None for id, fp in evaluation.reachable):
             _ = self.values
             for (id, fp), node in evaluation.reachable.items():
                 if evaluation.warned(id, fp) is None:
                     self.store.remember(fp, evaluation.result(node))
-        told = (line for lines in evaluation.warnings().values() for line in lines or ())
+        written_over = evaluation.written_over()
+        now: dict[str, None] = {}
+        earlier: dict[str, dict[str, list[str]]] = {}
+        for id, fp in evaluation.reachable:
+            lines = [f"{id}: {line}" for line in evaluation.warned(id, fp) or ()]
+            if by := written_over.get((id, fp)):
+                earlier |= dict.fromkeys(lines, by)
+            else:
+                now |= dict.fromkeys(lines)
+        return tuple(now), {line: by for line, by in earlier.items() if line not in now}
+
+    @cached_property
+    def warnings(self) -> tuple[str, ...]:
+        """The warnings about results that still stand in a slot. `earlier_warnings` has those later steps wrote over.
+
+        Also why any step is pending, and which use writes over earlier work. Each is led by the ID of the step or use.
+
+        The same whether the results were just computed, came from a cache or were read back by `kata.open`. A warning
+        tells what an algorithm noticed about the result of its own step; whether it matters is yours to judge.
+        `receipt` tells what one change added.
+        """
+        evaluation = self._evaluation
         return (
-            *told,
+            *self._step_warnings[0],
+            *(f"{id}: {why}" for id, why in evaluation.pending.items()),
             *evaluate.overwrites(self.recipe, self.library),
             *evaluate.shadowed(self.recipe, evaluation),
         )
+
+    @property
+    def earlier_warnings(self) -> dict[str, dict[str, list[str]]]:
+        """The warnings about a result that no slot holds any more: `{warning: {slot: [steps that wrote it since]}}`.
+
+        Those steps may have mended it, left it or made it worse. Kata does not know, so measure or look at the slot
+        as it is now when one matters. Only the slot of the step itself is named: another part that was made from the
+        result before it was written over may still show the fault.
+        """
+        return copy.deepcopy(self._step_warnings[1])
 
     def trace(self, slot: str, point_ids: Iterable[int], *, follow_inputs: bool = True) -> list[str]:
         """Steps that created, removed or changed the points and their upstream sources, once each in recipe order.

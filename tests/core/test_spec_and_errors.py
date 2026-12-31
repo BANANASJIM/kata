@@ -495,7 +495,7 @@ def test_spec_character_reports_and_hybrid_input_parameter_types() -> None:
     assert "reports" in rep_spec["signature"]
     assert rep_spec["summary"]
     api_char_names = {entry["name"] for entry in kata.spec("api")["character"]}
-    assert "Character.reports" in api_char_names
+    assert {"Character.reports", "Character.warnings", "Character.earlier_warnings"} <= api_char_names
 
     # P2-5: surface.surface_trace_guides exposes ArrayLike alternative on hybrid roots input.
     roots_spec = kata.spec("surface.surface_trace_guides")["inputs"]["roots"]

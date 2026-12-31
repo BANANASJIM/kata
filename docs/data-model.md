@@ -60,6 +60,7 @@ A `Geometry` stores its data as columns on points, corners, faces, edges and the
 - **A fingerprint decides what runs.** It covers the algorithm, its code, its parameters and the fingerprints of what it reads. Kata knows it without running anything, which is what makes preview cheap. A step whose fingerprint is in the cache does not run.
 - **The cache never changes a result.** Without it, the character takes longer to open and looks the same.
 - **Pending: a step whose code or asset is missing.** It is passed over, its slot keeps the value from before, and the character still opens. The warnings name what is missing.
+- **A warning is about one result.** `Character.warnings` holds those about results that still stand in a slot, and `Character.earlier_warnings` the others, with the steps that wrote those slots since. The recipe alone decides which is which. Whether a later step mended the matter takes a look or a new measurement.
 - **Freeze: keep a value.** The step gives that value whatever changes before it, until it is unfrozen. A value made elsewhere enters a pending step this way.
 - **Refused before anything runs:** live reads that form a cycle, a read of a slot or step that does not exist at that point, and a recipe whose own data is missing, such as a stored parameter, a frozen value or a shared recipe.
 - **Refused on the way:** a value of the wrong kind, such as a `Skeleton` where a `Geometry` is needed. Kata sees it when it gets to that step, so steps before it may already have run. An algorithm that raises an error stops there too.
