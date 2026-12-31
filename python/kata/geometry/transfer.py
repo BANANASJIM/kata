@@ -289,29 +289,37 @@ def respace(old: Geometry, new: Geometry, rows: list[int], spaced: list[int], *,
     return new.replace(edge=edge)
 
 
+def list_edges(g: Geometry, pairs: list[list[int]]) -> dict[str, Array]:
+    """The edge columns with these pairs of point rows in the list too. An edge that was not there has no values."""
+    table = g.edge.get("point", _NO_EDGES)
+    listed = {frozenset(pair) for pair in table.tolist()}
+    fresh = []
+    for pair in pairs:
+        if frozenset(pair) not in listed:
+            listed.add(frozenset(pair))
+            fresh.append(pair)
+    columns = {
+        name: np.concatenate([values, carry.blank(values, len(fresh), rule("edge", name))])
+        for name, values in g.edge.items()
+    }
+    return {**columns, "point": np.concatenate([table, np.array(fresh, dtype=np.uint32).reshape(-1, 2)])}
+
+
 def name_line(g: Geometry, name: str, pairs: Array, *, add: bool = False) -> Geometry:
     """Write `edge["region/<name>"]` on these edges, given as pairs of point rows. `add` keeps what the name had."""
     ids = g.point["id"]
     there = {frozenset(pair) for pair in _edges(g).tolist()}
-    table = g.edge.get("point", np.empty((0, 2), dtype=np.uint32))
-    rows = {frozenset(pair): i for i, pair in enumerate(table.tolist())}
-    fresh = []
     for pair in pairs.tolist():
         if frozenset(pair) not in there:
             message = f"no edge between points {int(ids[pair[0]])} and {int(ids[pair[1]])}; a line follows the edges"
             raise ValueError(message)
-        if frozenset(pair) not in rows:
-            rows[frozenset(pair)] = len(rows)
-            fresh.append(pair)
-    edge = {
-        key: np.concatenate([column, carry.blank(column, len(fresh), rule("edge", key))])
-        for key, column in g.edge.items()
-    }
-    edge["point"] = np.concatenate([table, np.array(fresh, dtype=np.uint32).reshape(-1, 2)])
+    columns = list_edges(g, pairs.tolist())
+    line = {frozenset(pair) for pair in pairs.tolist()}
     key = f"region/{name}"
-    mask = edge[key].astype(bool) if add and key in edge else np.zeros(len(rows), dtype=bool)
-    mask[[rows[frozenset(pair)] for pair in pairs.tolist()]] = True
-    return g.replace(edge={**edge, key: mask})
+    mask = np.array([frozenset(pair) in line for pair in columns["point"].tolist()], dtype=bool)
+    if add and key in columns:
+        mask |= columns[key].astype(bool)
+    return g.replace(edge={**columns, key: mask})
 
 
 def _region(faces: dict[str, Any], region_spec: tuple[str, int] | None, count: int) -> None:

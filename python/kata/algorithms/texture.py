@@ -11,8 +11,10 @@ from numpy.typing import NDArray
 from kata.core import packing, selection
 from kata.core.algorithm import points_by_output, points_from, query, register
 from kata.core.value import Geometry, Image
+from kata.geometry import transfer
 from kata.kernels import native
 from kata.kernels import uv as uv_kernels
+from kata.kernels.color import linear_to_srgb, srgb_to_linear
 from kata.kernels.uv import inspect as uv_inspect_kernel
 
 _COLORSPACES = frozenset({"srgb", "linear"})
@@ -20,11 +22,6 @@ _BLEND_MODES = frozenset({"over", "multiply", "screen", "add", "overlay"})
 _BLEED_DTYPES = frozenset({np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.float32)})
 _MAX_U8 = 255.0
 _MAX_U16 = 65535.0
-_SRGB_SLOPE = 12.92
-_SRGB_OFFSET = 0.055
-_SRGB_GAMMA = 2.4
-_SRGB_TO_LINEAR_CUTOFF = 0.04045
-_LINEAR_TO_SRGB_CUTOFF = 0.0031308
 _OVERLAY_MID = 0.5
 _NDIM_2D = 2
 _NDIM_3D = 3
@@ -57,23 +54,6 @@ def _check_pair(values: Sequence[float], name: str) -> tuple[float, float]:
     return first, second
 
 
-def _srgb_to_linear(rgb: NDArray[np.float32]) -> NDArray[np.float32]:
-    clamped = np.clip(rgb, 0.0, 1.0)
-    low = clamped / np.float32(_SRGB_SLOPE)
-    scale = np.float32(1.0 + _SRGB_OFFSET)
-    high = np.power((clamped + np.float32(_SRGB_OFFSET)) / scale, np.float32(_SRGB_GAMMA))
-    return np.where(clamped <= np.float32(_SRGB_TO_LINEAR_CUTOFF), low, high).astype(np.float32)
-
-
-def _linear_to_srgb(rgb: NDArray[np.float32]) -> NDArray[np.float32]:
-    clamped = np.clip(rgb, 0.0, 1.0)
-    low = clamped * np.float32(_SRGB_SLOPE)
-    scale = np.float32(1.0 + _SRGB_OFFSET)
-    inv_gamma = np.float32(1.0 / _SRGB_GAMMA)
-    high = scale * np.power(clamped, inv_gamma) - np.float32(_SRGB_OFFSET)
-    return np.where(clamped <= np.float32(_LINEAR_TO_SRGB_CUTOFF), low, high).astype(np.float32)
-
-
 def _rgba_u8(color: Sequence[float], name: str, *, from_linear: bool = False) -> tuple[int, int, int, int]:
     if len(color) not in (_RGB_CHANNELS, _RGBA_CHANNELS):
         message = f"{name} must have 3 or 4 components, got {len(color)}"
@@ -82,7 +62,7 @@ def _rgba_u8(color: Sequence[float], name: str, *, from_linear: bool = False) ->
     if not bool(np.all(np.isfinite(floats))):
         message = f"{name} components must be finite"
         raise ValueError(message)
-    rgb = _linear_to_srgb(floats[:_RGB_CHANNELS]) if from_linear else np.clip(floats[:_RGB_CHANNELS], 0.0, 1.0)
+    rgb = linear_to_srgb(floats[:_RGB_CHANNELS]) if from_linear else np.clip(floats[:_RGB_CHANNELS], 0.0, 1.0)
     alpha = float(np.clip(floats[_RGB_CHANNELS], 0.0, 1.0)) if len(color) == _RGBA_CHANNELS else 1.0
     rgb_u8 = np.rint(rgb * np.float32(_MAX_U8)).astype(np.uint8)
     alpha_u8 = round(alpha * _MAX_U8)
@@ -134,7 +114,7 @@ def _to_linear_rgba(image: Image, name: str) -> NDArray[np.float32]:
         message = f"{name} needs shape (H, W) or (H, W, 1|3|4); got {arr.shape}"
         raise ValueError(message)
     if image.colorspace == "srgb":
-        rgb = _srgb_to_linear(rgb)
+        rgb = srgb_to_linear(rgb)
     return np.concatenate([rgb, alpha], axis=-1).astype(np.float32)
 
 
@@ -155,7 +135,7 @@ def _extract_scalar_channel(
         message = f"{name} must be a single-channel image with shape (H, W) or (H, W, 1); got {arr.shape}"
         raise ValueError(message)
     if not is_alpha and image.colorspace != target_colorspace:
-        channel = _srgb_to_linear(channel) if target_colorspace == "linear" else _linear_to_srgb(channel)
+        channel = srgb_to_linear(channel) if target_colorspace == "linear" else linear_to_srgb(channel)
     return channel.astype(np.float32)
 
 
@@ -381,7 +361,7 @@ def image_from_svg(
     if colorspace == "srgb":
         return Image(rgba_u8, "srgb")
     unit = rgba_u8.astype(np.float32) / np.float32(_MAX_U8)
-    linear_rgb = _srgb_to_linear(unit[..., :_RGB_CHANNELS])
+    linear_rgb = srgb_to_linear(unit[..., :_RGB_CHANNELS])
     alpha = unit[..., _RGB_CHANNELS:_RGBA_CHANNELS]
     return Image(np.concatenate([linear_rgb, alpha], axis=-1).astype(np.float32), "linear")
 
@@ -475,7 +455,7 @@ def _composite_pixels(base: Image, overlay: Image, mode: str, opacity: float, ma
     out_rgb = np.divide(out_premul, out_a, out=np.zeros_like(out_premul), where=out_a > 0.0).astype(np.float32)
 
     if base.colorspace == "srgb":
-        out_rgb = _linear_to_srgb(out_rgb)
+        out_rgb = linear_to_srgb(out_rgb)
     out_values = _composite_channels(base, overlay, out_rgb, out_a)
     target_dtype = np.dtype(np.float32) if base.pixels.dtype == np.dtype(np.float64) else base.pixels.dtype
     return _from_unit_float(out_values, target_dtype)
@@ -546,7 +526,7 @@ def _sampled(picture: NDArray[np.uint8], at: NDArray[np.float64]) -> NDArray[np.
         shown = pixels[:, _RGB_CHANNELS] > 0
         inside, values = inside[shown], _as_unit_float(pixels[shown], "svg")
         weight = np.abs(1 - dx - part[inside, 0]) * np.abs(1 - dy - part[inside, 1]) * values[:, _RGB_CHANNELS]
-        out[inside, :_RGB_CHANNELS] += weight[:, None] * _srgb_to_linear(values[:, :_RGB_CHANNELS])
+        out[inside, :_RGB_CHANNELS] += weight[:, None] * srgb_to_linear(values[:, :_RGB_CHANNELS])
         out[inside, _RGB_CHANNELS] += weight
     return out
 
@@ -729,7 +709,7 @@ def paint(  # noqa: PLR0913
         warnings.append("left and right share their UVs, so what is drawn on one shows on the other too")
     if warnings:
         report["warnings"] = warnings
-    rgb = _linear_to_srgb(color[seen, :_RGB_CHANNELS] / color[seen, _RGB_CHANNELS:])
+    rgb = linear_to_srgb(color[seen, :_RGB_CHANNELS] / color[seen, _RGB_CHANNELS:])
     strokes = _from_unit_float(np.c_[rgb, color[seen, _RGB_CHANNELS:]], np.dtype(np.uint8))
     pixels, space = _ground(base, width, height)
     # Only what the drawing covers changes.
@@ -1030,37 +1010,11 @@ def _extract_seam_pairs(
 
 
 def _write_seam_edges(geometry: Geometry, seam_pairs: set[tuple[int, int]]) -> dict[str, Any]:
-    if "point" not in geometry.edge or len(geometry.edge["point"]) == 0:
-        if not seam_pairs:
-            return {}
-        ordered = sorted(seam_pairs)
-        out_edges: dict[str, Any] = {
-            "point": np.asarray(ordered, dtype=np.uint32),
-            "seam": np.ones(len(ordered), dtype=bool),
-        }
-        for col, arr in geometry.edge.items():
-            if col not in ("point", "seam"):
-                out_edges[col] = np.zeros((len(ordered), *arr.shape[1:]), dtype=arr.dtype)
-        return out_edges
-
-    existing_pts = np.asarray(geometry.edge["point"], dtype=np.int64)
-    existing_keys = [(int(u), int(v)) if u <= v else (int(v), int(u)) for u, v in existing_pts]
-    added = sorted(seam_pairs - set(existing_keys))
-    all_pts = (
-        np.concatenate([existing_pts, np.asarray(added, dtype=np.int64)], axis=0).astype(np.uint32)
-        if added
-        else existing_pts.astype(np.uint32)
-    )
-    out_edges = {
-        "point": all_pts,
-        "seam": np.array([key in seam_pairs for key in existing_keys + added], dtype=bool),
-    }
-    for col, arr in geometry.edge.items():
-        if col not in ("point", "seam"):
-            out_edges[col] = (
-                np.concatenate([arr, np.zeros((len(added), *arr.shape[1:]), dtype=arr.dtype)], axis=0) if added else arr
-            )
-    return out_edges
+    if not seam_pairs and not len(geometry.edge.get("point", ())):
+        return {}
+    columns = transfer.list_edges(geometry, [list(pair) for pair in sorted(seam_pairs)])
+    seams = {frozenset(pair) for pair in seam_pairs}
+    return {**columns, "seam": np.array([frozenset(pair) in seams for pair in columns["point"].tolist()], dtype=bool)}
 
 
 def _merge_seams(
@@ -2191,11 +2145,11 @@ def bake_attribute(  # noqa: PLR0913
     if colorspace == "srgb":
         if baked.ndim == _NDIM_3D and baked.shape[2] == _RGBA_CHANNELS:
             baked = np.concatenate(
-                [_linear_to_srgb(baked[..., :_RGB_CHANNELS]), baked[..., _RGB_CHANNELS:_RGBA_CHANNELS]],
+                [linear_to_srgb(baked[..., :_RGB_CHANNELS]), baked[..., _RGB_CHANNELS:_RGBA_CHANNELS]],
                 axis=-1,
             ).astype(np.float32)
         else:
-            baked = _linear_to_srgb(baked)
+            baked = linear_to_srgb(baked)
     return Image(_from_unit_float(baked, _BAKE_DTYPES[dtype]), colorspace)
 
 
@@ -2212,13 +2166,13 @@ def _mask_scalar(image: Image, name: str) -> NDArray[np.float32]:
     elif arr.ndim == _NDIM_3D and arr.shape[2] == 1:
         scalar = arr[..., 0]
     elif arr.ndim == _NDIM_3D and arr.shape[2] in {_RGB_CHANNELS, _RGBA_CHANNELS}:
-        rgb = _srgb_to_linear(arr[..., :_RGB_CHANNELS]) if image.colorspace == "srgb" else arr[..., :_RGB_CHANNELS]
+        rgb = srgb_to_linear(arr[..., :_RGB_CHANNELS]) if image.colorspace == "srgb" else arr[..., :_RGB_CHANNELS]
         w_r, w_g, w_b = _LUMA_WEIGHTS
         return np.asarray(w_r * rgb[..., 0] + w_g * rgb[..., 1] + w_b * rgb[..., 2], dtype=np.float32)
     else:
         message = f"{name} must have shape (H, W), (H, W, 1), (H, W, 3), or (H, W, 4); got {arr.shape}"
         raise ValueError(message)
-    return _srgb_to_linear(scalar).astype(np.float32) if image.colorspace == "srgb" else scalar.astype(np.float32)
+    return srgb_to_linear(scalar) if image.colorspace == "srgb" else scalar.astype(np.float32)
 
 
 def _resolve_sweep_thresholds(

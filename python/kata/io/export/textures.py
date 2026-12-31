@@ -14,38 +14,21 @@ from kata.io.export.common import (
     _IMAGE_2D_NDIM,
     _IMAGE_3D_NDIM,
     _IMAGE_PREFIX,
-    _LINEAR_THRESHOLD,
     _MAX_U8,
     _MAX_U16,
     _RGB_CHANNELS,
     _RGBA_CHANNELS,
-    _SRGB_THRESHOLD,
     _manifest_entry,
     _missing_look,
     _sanitize_segment,
     _warn_srgb_data_binding,
 )
+from kata.kernels.color import linear_to_srgb, srgb_to_linear
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from kata.core.value import Value
-
-
-def _srgb_to_linear(arr: NDArray[np.float32]) -> NDArray[np.float32]:
-    clipped = np.clip(arr, 0.0, 1.0)
-    return np.asarray(
-        np.where(clipped <= _SRGB_THRESHOLD, clipped / 12.92, ((clipped + 0.055) / 1.055) ** 2.4),
-        dtype=np.float32,
-    )
-
-
-def _linear_to_srgb(arr: NDArray[np.float32]) -> NDArray[np.float32]:
-    clipped = np.clip(arr, 0.0, 1.0)
-    return np.asarray(
-        np.where(clipped <= _LINEAR_THRESHOLD, 12.92 * clipped, 1.055 * (clipped ** (1.0 / 2.4)) - 0.055),
-        dtype=np.float32,
-    )
 
 
 def _expand_rgba(pixels: NDArray[Any], slot: str) -> NDArray[Any]:
@@ -154,12 +137,12 @@ class _ImageRegistry:
         if not raw_data:
             if image.colorspace == "srgb" and target_space == "linear":
                 floats = floats.copy()
-                floats[:, :, :_RGB_CHANNELS] = _srgb_to_linear(floats[:, :, :_RGB_CHANNELS])
+                floats[:, :, :_RGB_CHANNELS] = srgb_to_linear(floats[:, :, :_RGB_CHANNELS])
                 notes.append("decoded sRGB to linear")
                 _warn_srgb_data_binding(self.manifest, f"image {slot}", "linear texture slot", slot)
             elif image.colorspace == "linear" and target_space == "srgb":
                 floats = floats.copy()
-                floats[:, :, :_RGB_CHANNELS] = _linear_to_srgb(floats[:, :, :_RGB_CHANNELS])
+                floats[:, :, :_RGB_CHANNELS] = linear_to_srgb(floats[:, :, :_RGB_CHANNELS])
                 notes.append("encoded linear to sRGB")
         if notes:
             _manifest_entry(self.manifest, "converted", f"image {slot}", "; ".join(notes))
@@ -295,7 +278,7 @@ def _extract_linear_channel(
     idx = _COMPONENT_INDEX.get(comp, 0)
     channel = floats[:, :, idx]
     if image.colorspace == "srgb" and idx < _RGB_CHANNELS:
-        channel = _srgb_to_linear(channel)
+        channel = srgb_to_linear(channel)
         if manifest is not None:
             _warn_srgb_data_binding(manifest, subject or f"image {slot}", channel_name, slot, component=comp)
             _manifest_entry(manifest, "converted", f"image {slot}", f"decoded sRGB to linear for {channel_name}")

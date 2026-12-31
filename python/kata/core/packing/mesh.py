@@ -341,7 +341,8 @@ def _unpack_edges(edges: Mapping[str, Mapping[str, Any]], point_ids: NDArray[Any
     for name, k in held.items():
         values = edges[name]["values"]
         values = values[:, 0] if values.shape[1:] == (1,) else values
-        out = np.zeros((len(keys), *values.shape[1:]), dtype=values.dtype)
+        none = standard.attribute(standard.GEOMETRY["edge"], name).get("default", 0)
+        out = np.full((len(keys), *values.shape[1:]), none, dtype=values.dtype)
         out[rows[k]] = values
         columns[name] = out
     return columns

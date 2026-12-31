@@ -14,6 +14,7 @@ from kata.core import packing
 from kata.core.value import Image
 from kata.kernels import native
 from kata.kernels.camera import CameraPlane, resize_image, same_bundle_homography, warp_image
+from kata.kernels.color import linear_to_srgb
 from kata.view import wire
 from kata.view.colorize import is_faceless_curves
 from kata.view.named import names_at
@@ -71,11 +72,6 @@ _BAR_STEP_PX = 3
 _MAX_U8 = 255
 _MAX_U8_F = 255.0
 _MAX_U16_F = 65535.0
-_SRGB_THRESHOLD = 0.003_130_8
-_SRGB_LOW_SCALE = 12.92
-_SRGB_HIGH_SCALE = 1.055
-_SRGB_OFFSET = 0.055
-_SRGB_INV_GAMMA = 1.0 / 2.4
 _NDIM_2D = 2
 _NDIM_3D = 3
 _LA_CHANNELS = 2
@@ -279,27 +275,21 @@ def contour_overlay(
     return np.ascontiguousarray(out)
 
 
-def _encode_srgb_unit(linear: NDArray[np.float64]) -> NDArray[np.float64]:
-    clipped = np.clip(linear, 0.0, 1.0)
-    high = _SRGB_HIGH_SCALE * np.power(np.maximum(clipped, _SRGB_THRESHOLD), _SRGB_INV_GAMMA) - _SRGB_OFFSET
-    return np.where(clipped <= _SRGB_THRESHOLD, _SRGB_LOW_SCALE * clipped, high)
-
-
 def _channel_to_u8(arr: NDArray[Any], *, to_srgb: bool, name: str) -> NDArray[np.uint8]:
     if arr.dtype == np.uint8:
         if not to_srgb:
             return arr
-        return np.rint(_encode_srgb_unit(arr.astype(np.float64) / _MAX_U8_F) * _MAX_U8_F).astype(np.uint8)
+        return np.rint(linear_to_srgb(arr.astype(np.float64) / _MAX_U8_F) * _MAX_U8_F).astype(np.uint8)
     if arr.dtype == np.uint16:
         unit = arr.astype(np.float64) / _MAX_U16_F
-        encoded = _encode_srgb_unit(unit) if to_srgb else unit
+        encoded = linear_to_srgb(unit) if to_srgb else unit
         return np.rint(encoded * _MAX_U8_F).astype(np.uint8)
     if np.issubdtype(arr.dtype, np.floating):
         if not bool(np.isfinite(arr).all()):
             message = f"{name} contains non-finite pixel values"
             raise ValueError(message)
         unit = np.clip(arr.astype(np.float64), 0.0, 1.0)
-        encoded = _encode_srgb_unit(unit) if to_srgb else unit
+        encoded = linear_to_srgb(unit) if to_srgb else unit
         return np.rint(encoded * _MAX_U8_F).astype(np.uint8)
     message = f"{name} has unsupported pixel dtype {arr.dtype}; expected uint8, uint16, or float"
     raise ValueError(message)
