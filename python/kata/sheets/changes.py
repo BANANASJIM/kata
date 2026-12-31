@@ -22,12 +22,18 @@ if TYPE_CHECKING:
 
 
 class Shot(NamedTuple):
-    """What is needed of one picture: its colours, how far away it is, and which of `parts` is where, -1 for none."""
+    """One cached picture and the data to identify what each pixel shows."""
 
     color: NDArray[np.uint8]
     depth: NDArray[np.float32]
-    part: NDArray[np.int16]
+    ids: NDArray[np.int32]
     parts: Sequence[str]
+    camera: Mapping[str, Any]
+    selection: Mapping[str, Any]
+
+    @property
+    def part(self) -> NDArray[np.int32]:
+        return self.ids[..., 0]
 
 
 class _Pixels(NamedTuple):

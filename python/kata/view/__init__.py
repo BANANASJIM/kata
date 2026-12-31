@@ -156,6 +156,41 @@ def _visible_slots(slots: list[str], look_dict: Mapping[str, Any]) -> list[str] 
     return [slot for slot in slots if not _is_slot_excluded(slot, look_dict)]
 
 
+def pick_point(slot: str, geometry: Geometry, prim: int, position: list[float], depth: float) -> dict[str, Any]:
+    """Resolve one rendered primitive against the geometry that was drawn."""
+    if is_faceless_curves(geometry):
+        u, v = geometry.edge["point"][prim]
+        return {
+            "slot": slot,
+            "face": None,
+            "points": [int(geometry.point["id"][u]), int(geometry.point["id"][v])],
+            "position": position,
+            "depth": depth,
+            "regions": [],
+            "lines": {},
+        }
+    triangles = packing.triangles(geometry)
+    faces = packing.triangle_faces(geometry)
+    face = faces[prim]
+    return {
+        "slot": slot,
+        "face": int(geometry.face["id"][face]),
+        "points": [int(point) for point in geometry.point["id"][triangles[prim]]],
+        "position": position,
+        "depth": depth,
+        **locate.names(
+            locate.Surface(
+                geometry.point["position"],
+                geometry.face,
+                geometry.edge,
+                triangles,
+                faces,
+            ),
+            np.array([face]),
+        ),
+    }
+
+
 @dataclass(frozen=True, eq=False)
 class Picture:
     """One drawing: channel images, camera, look, drawn geometry, PNG bytes and renderer report.
@@ -191,35 +226,7 @@ class Picture:
         geometry = self.shown[slot]
         position = self.images["position"].pixels[y, x].tolist()
         depth = float(self.images["depth"].pixels[y, x])
-        if is_faceless_curves(geometry):
-            u, v = geometry.edge["point"][prim]
-            return {
-                "slot": slot,
-                "face": None,
-                "points": [int(geometry.point["id"][u]), int(geometry.point["id"][v])],
-                "position": position,
-                "depth": depth,
-                "regions": [],
-                "lines": {},
-            }
-        face = packing.triangle_faces(geometry)[prim]
-        return {
-            "slot": slot,
-            "face": int(geometry.face["id"][face]),
-            "points": [int(point) for point in geometry.point["id"][packing.triangles(geometry)[prim]]],
-            "position": position,
-            "depth": depth,
-            **locate.names(
-                locate.Surface(
-                    geometry.point["position"],
-                    geometry.face,
-                    geometry.edge,
-                    packing.triangles(geometry),
-                    packing.triangle_faces(geometry),
-                ),
-                np.array([face]),
-            ),
-        }
+        return pick_point(slot, geometry, prim, position, depth)
 
     def points_at(
         self, mm: ArrayLike, *, edge: bool = False, also: tuple[Picture, ArrayLike] | None = None
@@ -1013,6 +1020,7 @@ def focus_points(
     focus: str | Sequence[str] | None = None,
     landmarks: str | Sequence[str] | None = None,
     look: Data | Mapping[str, Any] | None = None,
+    allow_empty: bool = False,
 ) -> NDArray[np.float64]:
     """Resolve world-space 3D points for semantic framing from slot/region patterns and/or landmarks."""
     _, geometries, look_dict = _scene_geometry(values, _parse_look(look))
@@ -1029,6 +1037,8 @@ def focus_points(
             selected = {slot: geom for slot, geom in selected.items() if slot in keep}
         visible = {slot: geom for slot, geom in selected.items() if _is_renderable(geom)}
     if not visible:
+        if allow_empty:
+            return np.empty((0, 3), dtype=np.float64)
         message = "frame_camera requires at least one visible non-empty Geometry matching focus/look"
         raise ValueError(message)
     if landmarks is not None:
@@ -1159,6 +1169,20 @@ def _split_cages(
     ):
         return cages, {**others, **{slot: smooth for slot, (_, smooth) in cages.items()}}
     return cages, others
+
+
+def _draw_parts(
+    values: Mapping[str, Any], parsed: _ParsedLook
+) -> tuple[dict[str, Geometry], dict[str, Geometry], dict[str, Any], dict[str, tuple[Geometry, Geometry]]]:
+    given, geometries, look_dict = _scene_geometry(values, parsed)
+    cage_slots = [slot for slot in named.slots_of("cage", parsed.cage, given) if slot in geometries]
+    cages, geometries = _split_cages(geometries, cage_slots, look_dict)
+    return given, geometries, look_dict, cages
+
+
+def pick_geometry(values: Mapping[str, Any], look: Mapping[str, Any]) -> dict[str, Geometry]:
+    """Recreate the primitive numbering after morphs, region selection and cage subdivision."""
+    return _draw_parts(values, _parse_look(look))[1]
 
 
 def _draw_native(
@@ -1307,7 +1331,7 @@ def draw(
     values = resolve_values(values)
     camera_data = camera.value if isinstance(camera, Data) else camera
     parsed = _parse_look(look)
-    given, geometries, look_dict = _scene_geometry(values, parsed)
+    given, geometries, look_dict, cages = _draw_parts(values, parsed)
     missing = sorted(parsed.assign.keys() - given.keys())
     if missing:
         known = ", ".join(sorted(given))
@@ -1317,8 +1341,6 @@ def draw(
     materials, images = _materials_and_images(values, parsed)
     backdrop = _resolve_backdrop(parsed.backdrop, values, parsed.extra_images)
     render_size, extra_defaults = _resolve_backdrop_size(backdrop, size)
-    cage_slots = [slot for slot in named.slots_of("cage", parsed.cage, given) if slot in geometries]
-    cages, geometries = _split_cages(geometries, cage_slots, look_dict)
     named_slots = named.labels(parsed.names, given | {slot: smooth for slot, (_, smooth) in cages.items()})
     meshes, skipped_empty = _pack_scene_meshes(geometries, parsed)
     warned_empty = [slot for slot in skipped_empty if not _is_slot_excluded(slot, look_dict)]
