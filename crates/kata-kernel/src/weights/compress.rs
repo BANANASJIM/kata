@@ -1,6 +1,7 @@
 use kata_gpu::compute::{self as gpu, Program};
-use kata_model::{Mesh, SkinRows, seam_remap};
-use std::sync::OnceLock;
+use kata_lib::mesh::cut_pairs;
+use kata_model::{Mesh, Sets, SkinRows};
+use std::{collections::BTreeMap, sync::OnceLock};
 
 type Slot = [u32; 2];
 
@@ -8,6 +9,14 @@ pub struct Compression {
     pub rows: Vec<Packed>,
     pub seam_groups_welded: usize,
     pub seam_vertices_welded: usize,
+    pub undecided: Vec<Undecided>,
+}
+
+/// A point on a border that meets another one, where nothing tells a cut from two surfaces that only touch.
+pub struct Undecided {
+    pub point: usize,
+    /// The part of its weight that is on other joints than that of the point it meets.
+    pub apart: f32,
 }
 
 #[repr(C)]
@@ -20,15 +29,59 @@ pub struct Packed {
     padding: [u32; 2],
 }
 
-fn coincident(positions: &[[f32; 3]]) -> Vec<Vec<usize>> {
-    let mut groups = std::collections::BTreeMap::new();
-    for (i, leader) in seam_remap(positions).into_iter().enumerate() {
-        let leader = leader as usize;
-        if i != leader {
-            groups.entry(leader).or_insert_with(|| vec![leader]).push(i);
+/// Copies whose weights differ by no more than this share get one row unasked. It moves neither side by more than half of
+/// that share, so it does no harm where two surfaces only touch, and importers round the copies of a seam by less.
+const SAME_WEIGHTS: f32 = 0.01;
+
+/// The part of its weight that one point has on other joints than another. All of it, if the other has none.
+fn weights_apart(joints: &SkinRows<u16>, weights: &SkinRows<f32>, [a, b]: [usize; 2]) -> f32 {
+    let mut shares: BTreeMap<u16, f32> = BTreeMap::new();
+    for (i, sign) in [(a, 1.), (b, -1.)] {
+        let mass = weights[i].iter().sum::<f32>().max(f32::MIN_POSITIVE);
+        for (&joint, &weight) in joints[i].iter().zip(&weights[i]) {
+            *shares.entry(joint).or_default() += sign * weight / mass;
         }
     }
-    groups.into_values().collect()
+    let more = |sign: f32| shares.values().map(|share| (sign * share).max(0.)).sum::<f32>();
+    more(1.).max(more(-1.))
+}
+
+/// The copies that cuts made of each point, and the points where that is left open. `cut` says of each point whether it is
+/// on a cut. Without it only copies with the same weights count.
+fn cut_copies(
+    mesh: &Mesh,
+    joints: &SkinRows<u16>,
+    weights: &SkinRows<f32>,
+    cut: Option<&[bool]>,
+) -> (Vec<Vec<usize>>, Vec<Undecided>) {
+    let mut copies = Sets::new(joints.len());
+    let mut undecided: BTreeMap<usize, f32> = BTreeMap::new();
+    for pair in cut_pairs(&mesh.positions, &mesh.indices) {
+        let pair = pair.map(|i| i as usize);
+        let apart = weights_apart(joints, weights, pair);
+        match cut.map(|cut| pair.map(|i| cut[i])) {
+            Some([true, true]) => copies.join(pair[0], pair[1]),
+            Some([false, false]) => {}
+            None if apart <= SAME_WEIGHTS => copies.join(pair[0], pair[1]),
+            _ => {
+                for i in pair {
+                    let most = undecided.entry(i).or_default();
+                    *most = most.max(apart);
+                }
+            }
+        }
+    }
+    let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (i, leader) in copies.roots().into_iter().enumerate() {
+        groups.entry(leader).or_default().push(i);
+    }
+    (
+        groups.into_values().filter(|group| group.len() > 1).collect(),
+        undecided
+            .into_iter()
+            .map(|(point, apart)| Undecided { point, apart })
+            .collect(),
+    )
 }
 
 fn prune(row: &mut [Slot], min_weight: f32) {
@@ -120,10 +173,11 @@ fn finish(
         rows,
         seam_groups_welded: groups.len(),
         seam_vertices_welded: groups.iter().map(Vec::len).sum(),
+        undecided: Vec::new(),
     }
 }
 
-pub fn compress(mesh: &Mesh, limit: usize, min_weight: f32, weld_seams: bool) -> Result<Compression, String> {
+pub fn compress(mesh: &Mesh, limit: usize, min_weight: f32, cut: Option<&[bool]>) -> Result<Compression, String> {
     super::check_limit(limit).map_err(|e| e.to_string())?;
     let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
         return Err("skin_compress needs an existing skin".into());
@@ -138,11 +192,10 @@ pub fn compress(mesh: &Mesh, limit: usize, min_weight: f32, weld_seams: bool) ->
     if joints.is_empty() {
         return Err("skin_compress needs vertices".into());
     }
-    let groups = if weld_seams {
-        coincident(&mesh.positions)
-    } else {
-        Vec::new()
-    };
+    if cut.is_some_and(|cut| cut.len() != joints.len()) {
+        return Err("skin_compress needs to know of each point whether it is on a cut".into());
+    }
+    let (groups, undecided) = cut_copies(mesh, joints, weights, cut);
     let mut slots = crate::lbs::entries(joints, weights);
     let ranges = prepare(&mut slots, joints.width, &groups, min_weight);
     let ctx = gpu::context()?;
@@ -160,7 +213,10 @@ pub fn compress(mesh: &Mesh, limit: usize, min_weight: f32, weld_seams: bool) ->
         )],
         1,
     );
-    Ok(finish(ctx.read(&out)?, &groups, joints, weights, min_weight))
+    Ok(Compression {
+        undecided,
+        ..finish(ctx.read(&out)?, &groups, joints, weights, min_weight)
+    })
 }
 
 fn program() -> Result<&'static Program, String> {
@@ -277,7 +333,7 @@ mod tests {
             vec![(5, f32::EPSILON / 2.)],
             vec![(5, f32::EPSILON / 2.)],
         ];
-        let groups = super::coincident(&[[0.; 3]; 3]);
+        let groups = [vec![0, 1, 2]];
         let a = reference(input.clone(), &groups, 0.).rows[0];
         input.reverse();
         let b = reference(input, &groups, 0.).rows[0];

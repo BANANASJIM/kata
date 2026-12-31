@@ -218,10 +218,10 @@ pub(super) fn kernel_skin_compress(
     mesh: Geometry,
     limit: usize,
     min_weight: f32,
-    weld_seams: bool,
+    cut: Option<Vec<bool>>,
 ) -> PyResult<Bound<'_, PyAny>> {
     let result = py
-        .detach(|| weights::compress(&mesh.0, limit, min_weight, weld_seams))
+        .detach(|| weights::compress(&mesh.0, limit, min_weight, cut.as_deref()))
         .map_err(input)?;
     let rows = result.rows;
     let (out, dropped) = weight_columns(
@@ -234,6 +234,10 @@ pub(super) fn kernel_skin_compress(
     )?;
     out.set_item("seam_groups_welded", result.seam_groups_welded)?;
     out.set_item("seam_vertices_welded", result.seam_vertices_welded)?;
+    out.set_item(
+        "undecided",
+        result.undecided.iter().map(|u| (u.point, u.apart)).collect::<Vec<_>>(),
+    )?;
     out.set_item("dropped", dropped)?;
     out.set_item("mass", rows.iter().map(|r| r.mass).collect::<Vec<_>>())?;
     Ok(out.into_any())

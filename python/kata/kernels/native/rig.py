@@ -275,8 +275,8 @@ def transfer_weights_robust(  # noqa: PLR0913
     )
 
 
-def skin_compress(mesh: Mesh, limit: int, *, min_weight: float, weld_seams: bool) -> dict[str, Any]:
-    return _kata.kernel_skin_compress(_part(mesh), limit, min_weight, weld_seams)
+def skin_compress(mesh: Mesh, limit: int, *, min_weight: float, cut: Sequence[bool] | None) -> dict[str, Any]:
+    return _kata.kernel_skin_compress(_part(mesh), limit, min_weight, cut)
 
 
 def skin_fit(mesh: Mesh, frames: Sequence[Any], settings: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
