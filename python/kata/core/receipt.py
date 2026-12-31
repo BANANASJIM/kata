@@ -2,23 +2,29 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from kata.core import value
+from kata.core.error import Failed, Refused
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterator, Sequence
 
 
+type Prior = value.Value | Callable[[], value.Value]
 type StepWarnings = dict[str, tuple[str, ...] | None]
 
 
 @dataclass(frozen=True, repr=False)
 class Receipt:
     """`changed` maps a slot to its attributes that differ: the rows that differ and the largest difference.
+
+    Reading a difference can run an earlier step whose result was never needed. Printing the receipt reads them all.
+    When that step fails, the slot has only `"earlier value"`, with the `"error"`.
 
     `warnings` are those on the steps whose result changed and on every pending step, each led by its step ID;
     `warnings_added` are the ones that were not there before, `warnings_removed` the ones no longer there, and
@@ -41,6 +47,12 @@ class Receipt:
     cached: int = field(default=0, compare=False)
     sources: Mapping[str, tuple[str, ...]] = field(default_factory=dict, compare=False)
     note: str = field(default="", compare=False)
+
+    @property
+    def touched(self) -> tuple[str, ...]:
+        """The slots created, changed and removed, and those that may differ from a value not computed; runs nothing."""
+        changed = self.changed.slots() if isinstance(self.changed, _Changes) else self.changed
+        return (*self.created, *changed, *self.removed)
 
     def news(self) -> list[str]:
         """The warnings the change brought, and those it may have, in outline."""
@@ -91,6 +103,8 @@ def _told(found: Mapping[str, Any]) -> list[str]:
     for name, how in sorted(found.items(), key=lambda item: (item[0] != "point/position", item[0])):
         if how is True:
             told.append(name)
+        elif "error" in how:
+            told.append(f"{name} cannot be rebuilt: {how['error']}")
         elif "largest" in how:
             told.append(f"{name} by up to {how['largest']:.3g}")
         else:
@@ -175,6 +189,38 @@ def _difference(before: value.Value, after: value.Value) -> dict[str, Any]:
     return found
 
 
+@dataclass(eq=False)
+class _Changes(Mapping[str, Mapping[str, Any]]):
+    """Compare a cold slot once, when its difference is requested."""
+
+    _found: dict[str, dict[str, Any]]
+    _pending: dict[str, tuple[Callable[[], value.Value], value.Value]]
+
+    def __getitem__(self, slot: str) -> Mapping[str, Any]:
+        if slot in self._pending:
+            read, now = self._pending[slot]
+            try:
+                found = _difference(read(), now)
+            except (Failed, Refused) as error:
+                found = {"earlier value": {"error": str(error)}}
+            if found:
+                self._found[slot] = found
+            del self._pending[slot]
+        return self._found[slot]
+
+    def slots(self) -> list[str]:
+        return sorted(self._found.keys() | self._pending.keys())
+
+    def __iter__(self) -> Iterator[str]:
+        return (slot for slot in self.slots() if slot in self)
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self) if self._pending else len(self._found)
+
+    def __repr__(self) -> str:
+        return repr(dict(self))
+
+
 def _sort_warnings(
     then: StepWarnings, now: StepWarnings, touched: Collection[str]
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
@@ -203,7 +249,7 @@ def _sort_warnings(
 
 
 def compare(  # noqa: PLR0913
-    before: Mapping[str, value.Value],
+    before: Mapping[str, Prior],
     after: Mapping[str, value.Value],
     *,
     recomputed: tuple[str, ...] = (),
@@ -217,14 +263,18 @@ def compare(  # noqa: PLR0913
 ) -> Receipt:
     """The receipt of a change; `warnings` are those of the steps it may affect, as they were and as they are."""
     changed = {}
+    deferred = {}
     for slot in before.keys() & after.keys():
-        if before[slot] is not after[slot] and (found := _difference(before[slot], after[slot])):
+        old, new = before[slot], after[slot]
+        if callable(old):
+            deferred[slot] = (old, new)
+        elif old is not new and (found := _difference(old, new)):
             changed[slot] = found
     here, added, removed, unsure, unknown = _sort_warnings(*(warnings or ({}, {})), {*moved, *pending})
     return Receipt(
         tuple(sorted(after.keys() - before.keys())),
         tuple(sorted(before.keys() - after.keys())),
-        dict(sorted(changed.items())),
+        _Changes(changed, deferred) if deferred else dict(sorted(changed.items())),
         recomputed,
         pending,
         reports or {},

@@ -89,7 +89,8 @@ function drawCall(call) {
   if (values) item.append(make("p", "values", values));
   if (call.changed?.length) {
     const more = call.changed.length > 4 ? ` and ${call.changed.length - 4} more` : "";
-    item.append(make("p", "changed", call.changed.slice(0, 4).join(", ") + more));
+    const maybe = call.args.uncomputed ? "may have changed: " : "";
+    item.append(make("p", "changed", maybe + call.changed.slice(0, 4).join(", ") + more));
   }
   for (const warning of call.warnings ?? []) item.append(make("p", "warning", warning));
   if (call.error) item.append(make("p", "warning", call.error));
@@ -276,7 +277,7 @@ async function drawModel() {
     const found = await viewer.show(address(one.id, "models", `${version}.gltf`), { subject: one.id, changed });
     if (found === null) return;
     names = found;
-    drawStatus("");
+    drawStatus(found.length ? "" : "Nothing to show: this model has no part with a value yet.");
     drawLayers();
   } catch (error) {
     if (drawn !== key) return;

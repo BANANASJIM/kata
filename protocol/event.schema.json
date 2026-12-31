@@ -45,7 +45,7 @@
         "unseen": { "type": "boolean", "description": "There was a result, but a newer one came before it was written" },
         "model": { "$ref": "#/$defs/version", "description": "Set when the call saved its output to a file" },
         "dry": { "type": "boolean", "description": "The call only tried something and returned its input" },
-        "changed": { "$ref": "#/$defs/lines", "description": "Paths of the parts it changed" },
+        "changed": { "$ref": "#/$defs/lines", "description": "Paths of the parts it changed, or may have when their earlier value was not computed" },
         "warnings": { "$ref": "#/$defs/lines" },
         "image": { "$ref": "#/$defs/image" },
         "error": { "type": "string" }

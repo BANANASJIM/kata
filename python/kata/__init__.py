@@ -637,11 +637,7 @@ def _cached_step_count(character: Character, *, exclude: Collection[str] = ()) -
 
 def _save_summary_receipt(character: Character, *, first_save: bool = False, note: str = "") -> Receipt:
     evaluation = character._evaluation  # noqa: SLF001
-    created = (
-        tuple(sorted(slot for slot in evaluation.writers if evaluation._final(slot) is not None))  # noqa: SLF001
-        if first_save
-        else ()
-    )
+    created = tuple(sorted(evaluation.finals)) if first_save else ()
     recomputed = tuple(
         dict.fromkeys(step_id for step_id, fp in evaluation.reachable if evaluation.was_computed(step_id, fp))
     )
@@ -669,10 +665,7 @@ def _save_summary_receipt(character: Character, *, first_save: bool = False, not
 
 
 def _preload_previous_finals(prev_eval: evaluate.Evaluation) -> bool:
-    for slot in prev_eval.writers:
-        read = prev_eval._final(slot)  # noqa: SLF001
-        if read is None or read.step is None:
-            continue
+    for read in prev_eval.finals.values():
         root = (read.step, read.horizon)
         if root in prev_eval._entries:  # noqa: SLF001
             continue

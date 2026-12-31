@@ -176,6 +176,24 @@ def _reopened_without_the_old_result(folder: Path) -> kata.Character:
     return kata.open(folder / "saved", c.library)
 
 
+def test_revision_reports_unknown_warnings_without_running_the_old_step(tmp_path: Path) -> None:
+    c = _quiet(_part(tmp_path), doubtful, "M", id="check", doubts=["old"])
+    old = kata.Character(c.library, c.recipe, cache=False)
+    toy.CALLS.clear()
+    with pytest.warns(kata.StepWarning, match="new or not: check: current"):
+        new = old.revise("check", doubts=["current"])
+    assert new.receipt.reports["check"]["warnings"] == ["current"]
+    assert new.receipt.warnings_unknown == ("check",)
+    assert new.receipt.warnings_unsure == new.warnings == ("check: current",)
+    assert toy.CALLS == ["doubtful"]
+
+    diff = kata.compare(old, new)
+    assert diff.warnings_added == ("check: current",)
+    assert diff.warnings_removed == ("check: old",)
+    assert new.receipt.changed == {}
+    assert toy.CALLS == ["doubtful", "doubtful"]
+
+
 def test_a_warning_is_not_called_new_when_the_old_ones_are_not_known(tmp_path: Path) -> None:
     c = _reopened_without_the_old_result(tmp_path)
     with pytest.warns(kata.StepWarning, match="new or not: weld: seam a"):

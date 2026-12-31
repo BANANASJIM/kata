@@ -16,6 +16,7 @@ import time
 from bisect import bisect_right
 from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -718,8 +719,7 @@ class _MarkGraph:
         self._first_live_writer: dict[str, int] = {}
         self._index_writers()
         self._marks: dict[Any, Any] = {}
-        for slot in self.writers:
-            self._final(slot)
+        self.finals = {slot: read for slot in self.writers if (read := self._final(slot))}
         # Taken before any other step is asked about: asking marks steps no slot rests on.
         self.pending: dict[str, str] = {
             steps[key[1]].id: f"pending, the slot keeps its earlier value: {mark.pending}"
@@ -864,7 +864,7 @@ class _MarkGraph:
     def _required(self, has_result: Callable[[int, str], bool] | None = None) -> Iterator[tuple[tuple[int, int], str]]:
         """Walk dependencies of final slots, stopping at usable results when planning."""
         seen: set[tuple[int, int]] = set()
-        todo = [read for slot in self.writers if (read := self._final(slot))]
+        todo = list(self.finals.values())
         while todo:
             read = todo.pop()
             if read.step is None or (read.step, read.horizon) in seen:
@@ -1006,7 +1006,7 @@ class Evaluation(_MarkGraph):
 
     def point_history(self, slot: str, wanted: set[int], *, follow_inputs: bool) -> list[tuple[str, recipe.Step]]:
         """Walk evaluated reads, keeping historical live horizons distinct even for the same step."""
-        last = self._final(slot)
+        last = self.finals.get(slot)
         todo = [(last, wanted)] if last else []
         visited: dict[Read, set[int]] = {}
         changed: set[tuple[int, str]] = set()
@@ -1240,9 +1240,9 @@ class Evaluation(_MarkGraph):
         Each with the steps that wrote each slot after it. A step with a live read can write over its own earlier
         result.
         """
-        finals = [read for slot in self.writers if (read := self._final(slot))]
         final = {
-            (self.steps[read.step].id, self._marks["step", read.step, read.horizon].fingerprint) for read in finals
+            (self.steps[read.step].id, self._marks["step", read.step, read.horizon].fingerprint)
+            for read in self.finals.values()
         }
         found = {}
         for result, (index, _) in self.reachable.items():
@@ -1282,21 +1282,45 @@ class Evaluation(_MarkGraph):
         if key is None:
             return None
         read: Read | None = self._drive(self._marks, self._visit, key)
-        if read is None:
-            return None
+        return None if read is None else self._output(read)
+
+    def _output(self, read: Read) -> Value:
         return self.result((read.step, read.horizon)).outputs[read.output]
+
+    def _known(self, read: Read) -> Value | None:
+        node = read.step, read.horizon
+        entry = self._entries.get(node)
+        if entry is None:
+            with suppress(Refused):
+                entry = self._lookup_entry(read.step, self._marks["step", *node].fingerprint)
+        return None if entry is None else entry.outputs[read.output]
+
+    def known_values(self) -> dict[str, Value]:
+        """The slots whose value is held or cached, so that no step has to run."""
+        return {slot: known for slot, read in self.finals.items() if (known := self._known(read)) is not None}
+
+    def prior_values(self, now: Evaluation) -> dict[str, Value | Callable[[], Value]]:
+        """Known outputs for a comparison; the ones a step would have to run for wait until their difference is read."""
+        prior: dict[str, Value | Callable[[], Value]] = {}
+        for slot, read in self.finals.items():
+            if (read.step, read.horizon) in self._entries:
+                prior[slot] = self._output(read)
+            elif slot in now.finals and read.fingerprint == now.finals[slot].fingerprint:
+                prior[slot] = now._output(now.finals[slot])
+            elif (known := self._known(read)) is not None:
+                prior[slot] = known
+            else:
+                prior[slot] = functools.partial(self._output, read)
+        return prior
 
     def _uncached_dag(
         self,
-        finals: Mapping[str, Read | None],
         working: dict[tuple[int, int], Entry],
     ) -> tuple[dict[tuple[int, int], Mark], dict[tuple[int, int], list[tuple[int, int]]], dict[tuple[int, int], int]]:
         marks: dict[tuple[int, int], Mark] = {}
         deps: dict[tuple[int, int], list[tuple[int, int]]] = {}
         order_rank: dict[tuple[int, int], int] = {}
-        for read in finals.values():
-            if read is None or read.step is None:
-                continue
+        for read in self.finals.values():
             root = (read.step, read.horizon)
             if root in working or root in order_rank:
                 continue
@@ -1334,12 +1358,9 @@ class Evaluation(_MarkGraph):
         return marks, deps, order_rank
 
     def values(self, *, workers: int | None = None) -> dict[str, Value]:
-        finals = {slot: self._final(slot) for slot in self.writers}
-        final_nodes = {
-            (read.step, read.horizon) for read in finals.values() if read is not None and read.step is not None
-        }
+        final_nodes = {(read.step, read.horizon) for read in self.finals.values()}
         working: dict[tuple[int, int], Entry] = dict(self._entries)
-        marks, deps, order_rank = self._uncached_dag(finals, working)
+        marks, deps, order_rank = self._uncached_dag(working)
         if marks:
             scheduler = _DagScheduler(
                 self,
@@ -1356,11 +1377,7 @@ class Evaluation(_MarkGraph):
                 self.executed[step_id] = report
 
         self._entries = {node: working[node] for node in final_nodes if node in working}
-        return {
-            slot: self._entries[read.step, read.horizon].outputs[read.output]
-            for slot, read in finals.items()
-            if read is not None and read.step is not None
-        }
+        return {slot: self._entries[read.step, read.horizon].outputs[read.output] for slot, read in self.finals.items()}
 
 
 class _DagScheduler:

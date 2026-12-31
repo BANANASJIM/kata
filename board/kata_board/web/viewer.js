@@ -201,7 +201,7 @@ export function createViewer(canvas) {
       object.material.clippingPlanes = planes;
       object.material.needsUpdate = true;
     }
-    if (cut !== null) {
+    if (cut !== null && section) {
       const { min, max } = section;
       plane.constant = min.z + (max.z - min.z) * cut;
     }
@@ -242,7 +242,7 @@ export function createViewer(canvas) {
           });
         }
       }
-      if (framedFor !== subject) {
+      if (framedFor !== subject && !model.box.isEmpty()) {
         framedFor = subject;
         // The cut stays where it is while the model changes, so two versions show the same section.
         section = model.box;

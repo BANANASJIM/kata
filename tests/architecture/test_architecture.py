@@ -41,7 +41,7 @@ ALLOWED = {
         "core.error",
         "core.standard",
     },
-    "core.receipt": {"core.value"},
+    "core.receipt": {"core.value", "core.error"},
     "core.character": {
         "core.events",
         "core.standard",

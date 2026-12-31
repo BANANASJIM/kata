@@ -455,7 +455,9 @@ class Character:
     @cached_property
     def values(self) -> Mapping[str, value.Value]:
         """Every slot and its value."""
-        return MappingProxyType(self._evaluation.values())
+        computed = MappingProxyType(self._evaluation.values())
+        events.emit("values.computed", {"character": self})
+        return computed
 
     def __getitem__(self, slot: str) -> value.Value:
         return self.values[slot]
@@ -574,9 +576,10 @@ class Character:
         moved = {step for step, _ in was.reachable.keys() ^ now.reachable.keys()}
         told = {*moved, *was.pending, *now.pending}
         sources = {**before.sources, **self.sources}
+        after = self.values
         return receipts.compare(
-            before.values,
-            self.values,
+            was.prior_values(now),
+            after,
             recomputed=tuple(ran),
             pending=tuple(now.pending),
             reports={step: value.public_report(thaw(report)) for step, report in ran.items() if report is not None},
