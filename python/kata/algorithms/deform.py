@@ -2,13 +2,14 @@
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, Required, TypedDict
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
+from kata.core.arguments import ABOVE_ZERO, Finite, NonNegative, NonNegativeInt, Positive, Range, UnitInterval, real
 from kata.core.value import Data, Geometry, Skeleton, require_geometry
 from kata.geometry import move
 from kata.kernels import native
@@ -279,14 +280,10 @@ def _resolve_term(
     axes = _axes(spec.get("frame"), refs, bones, cache)
     space = axes if spec.get("space") is None else _axes(spec["space"], refs, bones, cache)
     raw_extent = spec["extent"]
-    if isinstance(raw_extent, (int, float)):
-        extent = float(raw_extent)
-    else:
+    if not np.isscalar(raw_extent) and np.iterable(raw_extent):
         a, b = raw_extent
-        extent = float(np.linalg.norm(_locate(b, refs, bones, cache) - _locate(a, refs, bones, cache)))
-    if not math.isfinite(extent) or extent <= 0.0:
-        message = "extent must be finite and positive"
-        raise ValueError(message)
+        raw_extent = np.linalg.norm(_locate(b, refs, bones, cache) - _locate(a, refs, bones, cache))
+    extent = real(raw_extent, "extent", ABOVE_ZERO)
     shape = np.asarray(spec.get("shape", [1.0, 1.0, 1.0]), dtype=np.float64)
     pivot_local = np.asarray(spec.get("pivot", [0.0, 0.0, 0.0]), dtype=np.float64)
     pivot = origin + pivot_local @ space
@@ -336,7 +333,7 @@ def _resolve_terms(
 def deform_field(  # noqa: PLR0913
     *,
     terms: Sequence[Mapping[str, Any]] = (),
-    controls: Mapping[str, float] | None = None,
+    controls: Mapping[str, Finite] | None = None,
     control_set: Mapping[str, Any] | None = None,
     bones: Mapping[str, str] | None = None,
     parts: Sequence[str] | None = None,
@@ -454,9 +451,21 @@ def _rigid_faces(geometry: Geometry, *, rigid: bool, rigid_region: str | None) -
     return None
 
 
-def _folds_dict(folds: Mapping[str, float] | None, field: Data | None = None) -> dict[str, float] | None:
-    chosen = folds if folds is not None else (None if field is None else field.value.get("folds"))
-    return None if chosen is None else dict(chosen)
+class FoldPolicy(TypedDict):
+    min_area_ratio: Finite
+    squashed: Finite
+
+
+def _folds_dict(folds: FoldPolicy | None, field: Data | None = None) -> dict[str, float] | None:
+    chosen: Mapping[str, Any] | None = (
+        folds if folds is not None else (None if field is None else field.value.get("folds"))
+    )
+    if chosen is None:
+        return None
+    if missing := FoldPolicy.__required_keys__ - chosen.keys():
+        message = f"folds needs {', '.join(sorted(missing))}"
+        raise ValueError(message)
+    return {key: float(value) for key, value in chosen.items()}
 
 
 @register(id="deform", parallel=True)
@@ -469,8 +478,8 @@ def deform(  # noqa: PLR0913
     rigid: bool = False,
     rigid_region: str | None = None,
     part: str | None = None,
-    folds: Mapping[str, float] | None = None,
-    gap: float | None = None,
+    folds: FoldPolicy | None = None,
+    gap: NonNegative | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Deform a geometry with a resolved field `Data`, updating normals, morphs and any `rest` shape.
 
@@ -507,8 +516,8 @@ def deform_residual(  # noqa: PLR0913
     rigid: bool = False,
     rigid_region: str | None = None,
     part: str | None = None,
-    folds: Mapping[str, float] | None = None,
-    gap: float | None = None,
+    folds: FoldPolicy | None = None,
+    gap: NonNegative | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Add only the deformation that following supports did not already give a driven geometry.
 
@@ -546,8 +555,8 @@ def displace(
     *,
     delta: ArrayLike,
     transport: Literal["surface", "vertex"] = "surface",
-    folds: Mapping[str, float] | None = None,
-    gap: float | None = None,
+    folds: FoldPolicy | None = None,
+    gap: NonNegative | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Apply raw per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape.
 
@@ -575,7 +584,7 @@ def _displace(  # noqa: PLR0913
     shifts: NDArray[np.float32],
     *,
     transport: Literal["surface", "vertex"] = "surface",
-    folds: Mapping[str, float] | None = None,
+    folds: FoldPolicy | None = None,
     gap: float | None = None,
     rotations: NDArray[np.float64] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -612,15 +621,15 @@ def patch_sculpt(  # noqa: PLR0913
     geometry: Geometry,
     *,
     patch: str | Sequence[Sequence[int]],
-    window: tuple[float, float, float, float],
-    radii: tuple[float, float],
-    peak: tuple[float, float] = (0.5, 0.5),
+    window: tuple[UnitInterval, UnitInterval, UnitInterval, UnitInterval],
+    radii: tuple[Positive, Positive],
+    peak: tuple[Finite, Finite] = (0.5, 0.5),
     edge: Literal["left", "right"] | None = None,
-    height: float = 0.0,
-    slide: float = 0.0,
-    twist_deg: float = 0.0,
+    height: Finite = 0.0,
+    slide: Finite = 0.0,
+    twist_deg: Finite = 0.0,
     normal_mode: Literal["row", "surface"] = "surface",
-    domain: tuple[float, float] = (0.0, 1.0),
+    domain: tuple[UnitInterval, UnitInterval] = (0.0, 1.0),
     pin_edges: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Lift, slide and roll a drifting crest on a rectangular quad patch.
@@ -628,7 +637,8 @@ def patch_sculpt(  # noqa: PLR0913
     Supply stable point IDs in root-to-end rows, left to right, or a face region name with a corresponding
     `<name>/root` edge line. `window=(a,b,c,d)` ramps up over a-b and down over c-d with quintic easing,
     on the normalized centerline arc mapped into `domain`. `peak` drifts from its start to end fraction
-    of row arc, with independent left and right `radii`. An `edge` crest requires `pin_edges=False`.
+    of row arc, with independent left and right `radii`. Each fraction lies in [0, 1], strictly inside when
+    `pin_edges=True`. An `edge` crest ignores `peak` and requires `pin_edges=False`.
     Height and slide are in metres. Height uses wound geometric point normals in surface mode or one
     frame per row in row mode. Twist is about the row-center tangent through the crest.
     Shared entry points and external points of explicit patches are held. A named patch owns its exit seam.
@@ -685,7 +695,7 @@ def deform_skeleton(
     after: Geometry,
     *,
     joints: Sequence[str] | None = None,
-    tolerance: float = 1e-5,
+    tolerance: NonNegative = 1e-5,
 ) -> tuple[Skeleton, dict[str, Any]]:
     """Move skeleton joints to follow a deformed skinned geometry and update inverse bind matrices.
 
@@ -778,12 +788,6 @@ def _match_by_id(
 
 def _resolve_cage_options(method: str, volume: Data | None, exterior: str) -> str:
     resolved = ("tet" if volume is not None else "mvc") if method == "auto" else method
-    if resolved not in {"tet", "mvc", "green", "surface"}:
-        message = f"unknown cage method {method!r}; expected 'auto', 'tet', 'surface', 'mvc' or 'green'"
-        raise ValueError(message)
-    if exterior not in {"rigid", "affine"}:
-        message = f"unknown exterior mode {exterior!r}; expected 'rigid' or 'affine'"
-        raise ValueError(message)
     if resolved == "tet":
         if volume is None:
             message = "method='tet' requires volume"
@@ -1063,8 +1067,8 @@ def cage_deform(  # noqa: PLR0913
     *,
     carry: bool = True,
     update_rest: bool = False,
-    folds: Mapping[str, float] | None = None,
-    gap: float | None = None,
+    folds: FoldPolicy | None = None,
+    gap: NonNegative | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     region: str | None = None,
     ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
@@ -1103,9 +1107,6 @@ def cage_deform(  # noqa: PLR0913
     """
     if not isinstance(cage, Geometry | Data):
         msg = f"cage must be a Geometry or Data, got {type(cage).__name__}"
-        raise TypeError(msg)
-    if not isinstance(carry, bool | np.bool_):
-        msg = f"carry must be a bool, got {type(carry).__name__}"
         raise TypeError(msg)
     if not isinstance(geometry, Geometry) or not isinstance(binding, Data) or not isinstance(binding.value, Mapping):
         msg = "cage_deform needs a target Geometry and cage_bind Data"
@@ -1147,10 +1148,10 @@ def cage_deform(  # noqa: PLR0913
         binding.arrays,
         cage_curr,
         exterior=exterior,
-        carry=bool(carry),
+        carry=carry,
         update_rest=update_rest,
         folds=_folds_dict(folds),
-        gap=_validate_optional_nonnegative_float("gap", gap),
+        gap=gap,
         weights=mesh_weights,
         allow_unbound=meta["localized"],
     )
@@ -1160,9 +1161,6 @@ def cage_deform(  # noqa: PLR0913
             "warnings": [*list(report.get("warnings", ())), f"{len(missing_w)} weighted point(s) no longer exist"],
         }
     return packing.to_geometry(moved, geometry.whole), report
-
-
-_CONFORM_FALLOFFS = frozenset({"arap", "poisson", "harmonic"})
 
 
 def _resolve_conform_contacts(
@@ -1194,7 +1192,7 @@ def _resolve_conform_offsets(
     points: Sequence[int] | None,
 ) -> NDArray[np.float64]:
     raw = np.asarray(offset_m, dtype=np.float64)
-    if not bool(np.isfinite(raw).all()):
+    if not np.isfinite(raw).all():
         message = "offset_m must be finite"
         raise ValueError(message)
     if raw.ndim == 0:
@@ -1225,13 +1223,13 @@ def surface_conform(  # noqa: PLR0913
     support_region: str | None = None,
     offset_m: float | ArrayLike = 0.0,
     falloff: Literal["arap", "poisson", "harmonic"] = "arap",
-    falloff_m: float | None = None,
-    iterations: int = 8,
+    falloff_m: Positive | None = None,
+    iterations: NonNegativeInt = 8,
     enforce_clearance: bool = True,
     transport: Literal["surface", "vertex"] = "surface",
     update_rest: bool = True,
-    folds: Mapping[str, float] | None = None,
-    gap: float | None = None,
+    folds: FoldPolicy | None = None,
+    gap: NonNegative | None = None,
     respect_stiffness: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff.
@@ -1252,18 +1250,6 @@ def surface_conform(  # noqa: PLR0913
     >>> round(float(out.point["position"][0, 2]), 4), report["penetrating"]
     (0.01, 0)
     """
-    if falloff not in _CONFORM_FALLOFFS:
-        message = f"unknown falloff {falloff!r}; expected 'arap', 'poisson' or 'harmonic'"
-        raise ValueError(message)
-    if falloff_m is not None:
-        fm = float(falloff_m)
-        if not math.isfinite(fm) or fm <= 0.0:
-            message = "falloff_m must be finite and positive"
-            raise ValueError(message)
-        falloff_m = fm
-    if iterations < 0:
-        message = f"iterations must be non-negative, got {iterations}"
-        raise ValueError(message)
     ids = None if points is None else selection.point_ids(geometry, points, label="points")
     # An offset for every point of the geometry is in the order of its table, whatever is selected.
     if points is not None and np.ndim(offset_m) == 1 and len(np.asarray(offset_m)) != len(geometry.point["id"]):
@@ -1291,41 +1277,6 @@ def surface_conform(  # noqa: PLR0913
         gap=gap,
     )
     return packing.to_geometry(moved, geometry.whole), report
-
-
-def _validate_nonnegative_float(name: str, value: float) -> float:
-    if isinstance(value, bool | np.bool_):
-        message = f"{name} must be a real number, not bool"
-        raise TypeError(message)
-    val = float(value)
-    if not math.isfinite(val) or val < 0.0:
-        message = f"{name} must be finite and non-negative, got {value}"
-        raise ValueError(message)
-    return val
-
-
-def _validate_clearance_params(
-    clearance_m: float,
-    falloff_m: float,
-    smooth_iters: int,
-    max_shift_m: float | None,
-) -> tuple[float, float, int, float | None]:
-    c_val = _validate_nonnegative_float("clearance_m", clearance_m)
-    f_val = _validate_nonnegative_float("falloff_m", falloff_m)
-    if isinstance(smooth_iters, bool | np.bool_) or not isinstance(smooth_iters, int | np.integer) or smooth_iters < 0:
-        message = f"smooth_iters must be a non-negative integer, got {smooth_iters!r}"
-        raise ValueError(message)
-    cap_val: float | None = None
-    if max_shift_m is not None:
-        if isinstance(max_shift_m, bool | np.bool_):
-            message = "max_shift_m must be a real number, not bool"
-            raise TypeError(message)
-        cap = float(max_shift_m)
-        if not math.isfinite(cap) or cap <= 0.0:
-            message = f"max_shift_m must be finite and positive, got {max_shift_m}"
-            raise ValueError(message)
-        cap_val = cap
-    return c_val, f_val, int(smooth_iters), cap_val
 
 
 def _collect_obstacle_arg(
@@ -1370,13 +1321,13 @@ def resolve_clearance(  # noqa: PLR0913
     geometry: Geometry,
     obstacles: Geometry | Sequence[Geometry] | Mapping[str, Geometry] | None = None,
     *,
-    clearance_m: float = 0.002,
-    falloff_m: float = 0.015,
+    clearance_m: NonNegative = 0.002,
+    falloff_m: NonNegative = 0.015,
     ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
-    smooth_iters: int = 3,
-    max_shift_m: float | None = None,
+    smooth_iters: NonNegativeInt = 3,
+    max_shift_m: Positive | None = None,
     update_rest: bool = False,
     **more_obstacles: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -1418,7 +1369,6 @@ def resolve_clearance(  # noqa: PLR0913
     >>> report["penetrating_after"], round(float(out.point["position"][0, 2]), 3)
     (0, 0.012)
     """
-    c_val, f_val, s_iters, cap_val = _validate_clearance_params(clearance_m, falloff_m, smooth_iters, max_shift_m)
     obstacle_list = _collect_obstacles(obstacles, more_obstacles)
     dense_w, missing_w = _resolve_cage_deform_weights(geometry, weights, region, ids)
 
@@ -1437,11 +1387,11 @@ def resolve_clearance(  # noqa: PLR0913
     moved, report = native.resolve_clearance(
         mesh,
         obs_meshes,
-        clearance_m=c_val,
-        falloff_m=f_val,
+        clearance_m=clearance_m,
+        falloff_m=falloff_m,
         weights=mesh_weights,
-        smooth_iters=s_iters,
-        max_shift_m=cap_val,
+        smooth_iters=smooth_iters,
+        max_shift_m=max_shift_m,
         update_rest=update_rest,
     )
     if missing_w:
@@ -1452,9 +1402,6 @@ def resolve_clearance(  # noqa: PLR0913
     return packing.to_geometry(moved, geometry.whole), report
 
 
-_RELAX_MODES = frozenset({"laplacian", "equalize", "isotropic"})
-_RELAX_BOUNDARIES = frozenset({"fix", "slide", "free"})
-_RELAX_TRANSPORTS = frozenset({"surface", "vertex"})
 _SLIDE_KEYS = frozenset({"ids", "plane", "curve", "target_region", "closed"})
 _PLANE_SHAPE = (2, 3)
 _CURVE_NDIM = 2
@@ -1462,7 +1409,6 @@ _MIN_CURVE_POINTS = 2
 _COORD_COLS = 3
 _EDGE_PAIR_COLS = 2
 _MIN_POLY_CORNERS = 3
-_MAX_CORNER_ANGLE_DEG = 180.0
 
 
 def _as_real_array(raw: Any, label: str) -> NDArray[np.float64]:
@@ -1471,67 +1417,6 @@ def _as_real_array(raw: Any, label: str) -> NDArray[np.float64]:
         message = f"{label} must be a numeric array, got dtype {arr.dtype}"
         raise TypeError(message)
     return arr.astype(np.float64, copy=False)
-
-
-def _validate_real_param(
-    name: str,
-    value: Any,
-    *,
-    lo: float | None = None,
-    hi: float | None = None,
-    strict_lo: bool = False,
-) -> float:
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
-        message = f"{name} must be a real number, got {type(value).__name__}"
-        raise TypeError(message)
-    val = float(value)
-    if not math.isfinite(val):
-        message = f"{name} must be finite, got {value!r}"
-        raise ValueError(message)
-    if lo is not None and (val <= lo if strict_lo else val < lo):
-        op = ">" if strict_lo else ">="
-        message = f"{name} must be {op} {lo}, got {value!r}"
-        raise ValueError(message)
-    if hi is not None and val > hi:
-        message = f"{name} must be <= {hi}, got {value!r}"
-        raise ValueError(message)
-    return val
-
-
-def _validate_relax_params(  # noqa: PLR0913
-    *,
-    iterations: int,
-    step: float,
-    mode: str,
-    max_aspect: float,
-    corner_angle_deg: float,
-    boundary: str,
-    max_slide_m: float | None,
-    min_normal_dot: float,
-    transport: str,
-    update_rest: bool,
-) -> tuple[int, float, float, float, float | None, float, bool]:
-    if isinstance(iterations, bool | np.bool_) or not isinstance(iterations, int | np.integer) or iterations < 0:
-        message = f"iterations must be a non-negative integer, got {iterations!r}"
-        raise ValueError(message)
-    step_val = selection.validate_unit_float(step, "step")
-    if mode not in _RELAX_MODES:
-        message = f"unknown mode {mode!r}; expected 'laplacian', 'equalize' or 'isotropic'"
-        raise ValueError(message)
-    aspect_val = _validate_real_param("max_aspect", max_aspect, lo=1.0)
-    corner_val = _validate_real_param("corner_angle_deg", corner_angle_deg, lo=0.0, hi=_MAX_CORNER_ANGLE_DEG)
-    if boundary not in _RELAX_BOUNDARIES:
-        message = f"unknown boundary {boundary!r}; expected 'fix', 'slide' or 'free'"
-        raise ValueError(message)
-    cap_val = None if max_slide_m is None else _validate_real_param("max_slide_m", max_slide_m, lo=0.0, strict_lo=True)
-    dot_val = _validate_real_param("min_normal_dot", min_normal_dot, lo=-1.0, hi=1.0)
-    if transport not in _RELAX_TRANSPORTS:
-        message = f"unknown transport {transport!r}; expected 'surface' or 'vertex'"
-        raise ValueError(message)
-    if not isinstance(update_rest, bool | np.bool_):
-        message = f"update_rest must be a bool, got {type(update_rest).__name__}"
-        raise TypeError(message)
-    return int(iterations), step_val, aspect_val, corner_val, cap_val, dot_val, bool(update_rest)
 
 
 def _parse_plane_slide(idx: int, entry: Mapping[str, Any], resolved_ids: list[int]) -> dict[str, Any]:
@@ -1840,12 +1725,6 @@ def _resolve_feature_edges(
     feature_edges: str | Sequence[Sequence[int]] | NDArray[Any] | None,
     feature_regions: Sequence[str] | None,
 ) -> NDArray[np.uint64] | None:
-    if not isinstance(preserve_creases, bool | np.bool_):
-        message = f"preserve_creases must be a bool, got {type(preserve_creases).__name__}"
-        raise TypeError(message)
-    if not isinstance(preserve_seams, bool | np.bool_):
-        message = f"preserve_seams must be a bool, got {type(preserve_seams).__name__}"
-        raise TypeError(message)
     if not preserve_creases and not preserve_seams and feature_edges is None and feature_regions is None:
         return None
     poly_edges = _polygon_edge_set(geometry)
@@ -1870,28 +1749,28 @@ def surface_relax(  # noqa: PLR0913
     target: Geometry,
     *,
     target_region: str | None = None,
-    iterations: int = 10,
-    step: float = 0.4,
+    iterations: NonNegativeInt = 10,
+    step: UnitInterval = 0.4,
     mode: Literal["laplacian", "equalize", "isotropic"] = "laplacian",
     mirror: bool = False,
-    max_aspect: float = 3.5,
+    max_aspect: Annotated[float, Range(ge=1)] = 3.5,
     fixed: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
     slides: Sequence[Mapping[str, Any]] | None = None,
     preserve_creases: bool = False,
     preserve_seams: bool = False,
     feature_edges: str | Sequence[Sequence[int]] | NDArray[Any] | None = None,
     feature_regions: Sequence[str] | None = None,
-    corner_angle_deg: float = 45.0,
+    corner_angle_deg: Annotated[float, Range(ge=0, le=180)] = 45.0,
     boundary: Literal["fix", "slide", "free"] = "fix",
-    max_slide_m: float | None = None,
-    min_normal_dot: float = 0.2,
+    max_slide_m: Positive | None = None,
+    min_normal_dot: Annotated[float, Range(ge=-1, le=1)] = 0.2,
     ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     transport: Literal["surface", "vertex"] = "surface",
     update_rest: bool = True,
-    folds: Mapping[str, float] | None = None,
-    gap: float | None = None,
+    folds: FoldPolicy | None = None,
+    gap: NonNegative | None = None,
     respect_stiffness: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Relax `geometry` along `target` with optional X=0 symmetry and 1D feature-curve locks, preserving attributes.
@@ -1958,21 +1837,6 @@ def surface_relax(  # noqa: PLR0913
     True
     """
     require_geometry(target, "target")
-    if not isinstance(mirror, bool):
-        message = "mirror must be a bool"
-        raise TypeError(message)
-    iters, step_val, aspect_val, corner_val, cap_val, dot_val, upd_rest = _validate_relax_params(
-        iterations=iterations,
-        step=step,
-        mode=mode,
-        max_aspect=max_aspect,
-        corner_angle_deg=corner_angle_deg,
-        boundary=boundary,
-        max_slide_m=max_slide_m,
-        min_normal_dot=min_normal_dot,
-        transport=transport,
-        update_rest=update_rest,
-    )
     fixed_ids: NDArray[np.uint64] | None = None
     if fixed is not None:
         fixed_rows, _ = selection.lookup_ids(
@@ -2004,21 +1868,21 @@ def surface_relax(  # noqa: PLR0913
         mesh,
         target_mesh,
         target_region=target_region,
-        iterations=iters,
-        step=step_val,
+        iterations=iterations,
+        step=step,
         mode=mode,
         mirror=mirror,
-        max_aspect=aspect_val,
+        max_aspect=max_aspect,
         fixed=fixed_ids,
         slides=resolved_slides,
         feature_edges=resolved_features,
-        corner_angle_deg=corner_val,
+        corner_angle_deg=corner_angle_deg,
         boundary=boundary,
-        max_slide_m=cap_val,
-        min_normal_dot=dot_val,
+        max_slide_m=max_slide_m,
+        min_normal_dot=min_normal_dot,
         weights=mesh_weights,
         transport=transport,
-        update_rest=upd_rest,
+        update_rest=update_rest,
         respect_stiffness=respect_stiffness,
         folds=_folds_dict(folds),
         gap=gap,
@@ -2031,80 +1895,34 @@ def surface_relax(  # noqa: PLR0913
     return packing.to_geometry(moved, geometry.whole), report
 
 
-_RELIEF_GROUP_KEYS = frozenset(
-    {
-        "obstacles",
-        "thickness_m",
-        "reach_m",
-        "blend_m",
-        "smooth_radius_m",
-        "bending_weight",
-        "relief_strength",
-        "preserve_silhouette",
-        "silhouette_radius_m",
-        "inward_scale",
-        "weight",
-    }
-)
+class ReliefGroup(TypedDict, total=False):
+    """Obstacles and overrides for one layer in `envelope_relief`."""
 
-
-def _validate_positive_float(name: str, value: float) -> float:
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
-        message = f"{name} must be a real number, got {type(value).__name__}"
-        raise TypeError(message)
-    val = float(value)
-    if not math.isfinite(val) or val <= 0.0:
-        message = f"{name} must be finite and positive, got {value}"
-        raise ValueError(message)
-    return val
-
-
-def _validate_optional_nonnegative_float(name: str, value: float | None) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
-        message = f"{name} must be a real number, got {type(value).__name__}"
-        raise TypeError(message)
-    val = float(value)
-    if not math.isfinite(val) or val < 0.0:
-        message = f"{name} must be finite and non-negative, got {value}"
-        raise ValueError(message)
-    return val
+    obstacles: Required[Geometry | str | Sequence[Geometry | str] | Mapping[str, Geometry]]
+    thickness_m: NonNegative
+    reach_m: Positive
+    blend_m: NonNegative
+    smooth_radius_m: NonNegative
+    bending_weight: UnitInterval
+    relief_strength: NonNegative
+    preserve_silhouette: UnitInterval
+    silhouette_radius_m: Positive | None
+    inward_scale: NonNegative
+    weight: NonNegative
 
 
 def _validate_relief_group_config(raw: Mapping[str, Any], prefix: str) -> dict[str, Any]:
-    thickness = _validate_nonnegative_float(f"{prefix}thickness_m", raw["thickness_m"])
-    reach = _validate_positive_float(f"{prefix}reach_m", raw["reach_m"])
+    thickness, reach = raw["thickness_m"], raw["reach_m"]
     if reach < thickness:
         message = f"{prefix}reach_m ({reach}) must be >= {prefix}thickness_m ({thickness})"
         raise ValueError(message)
-    blend = _validate_nonnegative_float(f"{prefix}blend_m", raw["blend_m"])
-    smooth_radius = _validate_nonnegative_float(f"{prefix}smooth_radius_m", raw["smooth_radius_m"])
-    bending = selection.validate_unit_float(raw["bending_weight"], f"{prefix}bending_weight")
-    strength = _validate_nonnegative_float(f"{prefix}relief_strength", raw["relief_strength"])
-    preserve = selection.validate_unit_float(raw["preserve_silhouette"], f"{prefix}preserve_silhouette")
-    raw_sil = raw["silhouette_radius_m"]
-    sil_radius = None if raw_sil is None else _validate_positive_float(f"{prefix}silhouette_radius_m", raw_sil)
-    if preserve > 0.0 and smooth_radius == 0.0 and sil_radius is None:
+    if raw["preserve_silhouette"] > 0 and raw["smooth_radius_m"] == 0 and raw["silhouette_radius_m"] is None:
         message = (
             f"{prefix}preserve_silhouette > 0 with {prefix}smooth_radius_m == 0.0 requires an explicit "
             f"{prefix}silhouette_radius_m (or set {prefix}preserve_silhouette=0.0)"
         )
         raise ValueError(message)
-    inward = _validate_nonnegative_float(f"{prefix}inward_scale", raw["inward_scale"])
-    weight = _validate_nonnegative_float(f"{prefix}weight", raw["weight"])
-    return {
-        "thickness_m": thickness,
-        "reach_m": reach,
-        "blend_m": blend,
-        "smooth_radius_m": smooth_radius,
-        "bending_weight": bending,
-        "relief_strength": strength,
-        "preserve_silhouette": preserve,
-        "silhouette_radius_m": sil_radius,
-        "inward_scale": inward,
-        "weight": weight,
-    }
+    return {key: None if value is None else float(value) for key, value in raw.items()}
 
 
 def _resolve_group_obstacles(
@@ -2148,15 +1966,12 @@ def _resolve_group_obstacles(
 
 def _parse_relief_group_entry(
     idx: int,
-    entry: Any,
+    entry: ReliefGroup,
     more_obstacles: Mapping[str, Geometry],
     defaults: Mapping[str, Any],
     used_named: set[str],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    if not isinstance(entry, Mapping):
-        message = f"groups[{idx}] must be a mapping, got {type(entry).__name__}"
-        raise TypeError(message)
-    unknown = sorted(set(entry) - _RELIEF_GROUP_KEYS)
+    unknown = sorted(set(entry) - ReliefGroup.__annotations__.keys())
     if unknown:
         message = f"groups[{idx}] has unknown key(s): {unknown}"
         raise ValueError(message)
@@ -2171,7 +1986,7 @@ def _parse_relief_group_entry(
 
 def _resolve_relief_groups(
     obstacles: Geometry | Sequence[Geometry] | Mapping[str, Geometry] | None,
-    groups: Sequence[Mapping[str, Any]] | None,
+    groups: Sequence[ReliefGroup] | None,
     more_obstacles: Mapping[str, Geometry],
     defaults: Mapping[str, Any],
 ) -> list[tuple[list[dict[str, Any]], dict[str, Any]]]:
@@ -2189,9 +2004,6 @@ def _resolve_relief_groups(
     if obstacles is not None:
         message = "pass either obstacles or groups, not both"
         raise ValueError(message)
-    if isinstance(groups, str | bytes | bytearray) or not isinstance(groups, Sequence):
-        message = f"groups must be a sequence of mappings, got {type(groups).__name__}"
-        raise TypeError(message)
     if len(groups) == 0:
         message = "groups must contain at least one group mapping"
         raise ValueError(message)
@@ -2212,19 +2024,19 @@ def envelope_relief(  # noqa: PLR0913
     geometry: Geometry,
     obstacles: Geometry | Sequence[Geometry] | Mapping[str, Geometry] | None = None,
     *,
-    groups: Sequence[Mapping[str, Any]] | None = None,
-    thickness_m: float = 0.006,
-    reach_m: float = 0.025,
-    blend_m: float = 0.008,
-    smooth_radius_m: float = 0.016,
-    bending_weight: float = 0.35,
-    relief_strength: float = 0.6,
-    preserve_silhouette: float = 1.0,
-    silhouette_radius_m: float | None = None,
-    inward_scale: float = 0.5,
-    max_outward_m: float | None = 0.006,
-    max_inward_m: float | None = 0.004,
-    min_clearance_m: float | None = 0.0015,
+    groups: Sequence[ReliefGroup] | None = None,
+    thickness_m: NonNegative = 0.006,
+    reach_m: Positive = 0.025,
+    blend_m: NonNegative = 0.008,
+    smooth_radius_m: NonNegative = 0.016,
+    bending_weight: UnitInterval = 0.35,
+    relief_strength: NonNegative = 0.6,
+    preserve_silhouette: UnitInterval = 1.0,
+    silhouette_radius_m: Positive | None = None,
+    inward_scale: NonNegative = 0.5,
+    max_outward_m: NonNegative | None = 0.006,
+    max_inward_m: NonNegative | None = 0.004,
+    min_clearance_m: NonNegative | None = 0.0015,
     ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
@@ -2262,13 +2074,6 @@ def envelope_relief(  # noqa: PLR0913
     >>> report["groups_evaluated"], report["penetrating_after"], bool(out.point["position"][12, 2] > 0.0)
     (1, 0, True)
     """
-    if not isinstance(update_rest, bool | np.bool_):
-        message = f"update_rest must be a bool, got {type(update_rest).__name__}"
-        raise TypeError(message)
-    out_cap = _validate_optional_nonnegative_float("max_outward_m", max_outward_m)
-    in_cap = _validate_optional_nonnegative_float("max_inward_m", max_inward_m)
-    min_clear = _validate_optional_nonnegative_float("min_clearance_m", min_clearance_m)
-
     defaults = {
         "thickness_m": thickness_m,
         "reach_m": reach_m,
@@ -2288,11 +2093,11 @@ def envelope_relief(  # noqa: PLR0913
     moved, report = native.envelope_relief(
         mesh,
         packed_groups,
-        max_outward_m=out_cap,
-        max_inward_m=in_cap,
-        min_clearance_m=min_clear,
+        max_outward_m=max_outward_m,
+        max_inward_m=max_inward_m,
+        min_clearance_m=min_clearance_m,
         weights=mesh_weights,
-        update_rest=bool(update_rest),
+        update_rest=update_rest,
     )
     if missing_w:
         report = {
@@ -2300,9 +2105,6 @@ def envelope_relief(  # noqa: PLR0913
             "warnings": [*list(report.get("warnings", ())), f"{len(missing_w)} weighted point(s) no longer exist"],
         }
     return packing.to_geometry(moved, geometry.whole), report
-
-
-_RBF_KERNELS = frozenset({"thin_plate", "biharmonic", "wendland"})
 
 
 def _align_same_topology(
@@ -2389,8 +2191,8 @@ def transfer_morphs(  # noqa: PLR0913
     morphs: Sequence[str] | None = None,
     anchor_ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     contact_pairs: Sequence[Sequence[int]] | NDArray[Any] | None = None,
-    regularization: float = 1e-6,
-    zero_threshold: float = 1e-7,
+    regularization: NonNegative = 1e-6,
+    zero_threshold: NonNegative = 1e-7,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Refit the mouth shapes, blinks and other morphs of one character to another shape of the same mesh.
 
@@ -2424,8 +2226,6 @@ def transfer_morphs(  # noqa: PLR0913
     """
     require_geometry(source, "source")
     require_geometry(target, "target")
-    reg_val = _validate_nonnegative_float("regularization", regularization)
-    zero_val = _validate_nonnegative_float("zero_threshold", zero_threshold)
     src_pos, dst_tris, src_perm = _align_same_topology(source, target)
     morph_names = _resolve_transfer_morph_names(source, morphs)
 
@@ -2455,8 +2255,8 @@ def transfer_morphs(  # noqa: PLR0913
         src_deltas,
         anchor_rows=anchor_rows,
         contact_pairs=pair_rows,
-        regularization=reg_val,
-        zero_threshold=zero_val,
+        regularization=regularization,
+        zero_threshold=zero_threshold,
     )
     report = {**report, "morphs": morph_names}
     if not transferred:
@@ -2483,8 +2283,8 @@ def rbf_warp(  # noqa: PLR0913
     target_points: ArrayLike,
     *,
     kernel: Literal["thin_plate", "biharmonic", "wendland"] = "thin_plate",
-    smoothing: float = 0.0,
-    support_radius: float | None = None,
+    smoothing: NonNegative = 0.0,
+    support_radius: Positive | None = None,
     carry_morphs: bool = True,
     update_rest: bool = True,
     respect_stiffness: bool = True,
@@ -2509,21 +2309,9 @@ def rbf_warp(  # noqa: PLR0913
     >>> round(float(out.point["position"][0, 0]), 4), report["landmark_count"]
     (1.0, 4)
     """
-    if kernel not in _RBF_KERNELS:
-        message = f"unknown kernel {kernel!r}; expected 'thin_plate', 'biharmonic' or 'wendland'"
-        raise ValueError(message)
-    smooth_val = _validate_nonnegative_float("smoothing", smoothing)
-    radius_val = None if support_radius is None else _validate_positive_float("support_radius", support_radius)
-    if kernel != "wendland" and radius_val is not None:
+    if kernel != "wendland" and support_radius is not None:
         message = f"support_radius is only valid for kernel='wendland', not {kernel!r}"
         raise ValueError(message)
-    if not isinstance(carry_morphs, bool | np.bool_):
-        message = f"carry_morphs must be a bool, got {type(carry_morphs).__name__}"
-        raise TypeError(message)
-    if not isinstance(update_rest, bool | np.bool_):
-        message = f"update_rest must be a bool, got {type(update_rest).__name__}"
-        raise TypeError(message)
-
     src = _parse_landmark_array(source_points, "source_points")
     dst = _parse_landmark_array(target_points, "target_points")
     if src.shape != dst.shape:
@@ -2536,10 +2324,10 @@ def rbf_warp(  # noqa: PLR0913
             src,
             dst,
             kernel=kernel,
-            smoothing=smooth_val,
-            support_radius=radius_val,
-            carry_morphs=bool(carry_morphs),
-            update_rest=bool(update_rest),
+            smoothing=smoothing,
+            support_radius=support_radius,
+            carry_morphs=carry_morphs,
+            update_rest=update_rest,
             respect_stiffness=respect_stiffness,
         )
         return packing.to_geometry(moved, geometry.whole), report
@@ -2549,8 +2337,8 @@ def rbf_warp(  # noqa: PLR0913
             src,
             dst,
             kernel=kernel,
-            smoothing=smooth_val,
-            support_radius=radius_val,
+            smoothing=smoothing,
+            support_radius=support_radius,
         )
         updated = dict(geometry.joint) | {"translation": rig["translations"], "inverse_bind": rig["inverse_binds"]}
         return Skeleton(geometry.names, updated), report
@@ -2580,19 +2368,11 @@ def _check_handles(items: Mapping[str, Any]) -> None:
 def _solve_weights(
     geometry: Geometry, seeds: Mapping[str, Any], mode: str, geodesic_band_m: float | None, *, weld: bool
 ) -> tuple[NDArray[np.float32], list[str]]:
-    if not isinstance(weld, bool | np.bool_):
-        message = "weld must be a bool"
-        raise TypeError(message)
-    if mode not in ("harmonic", "voronoi"):
-        message = f"unknown mode {mode!r}, expected 'harmonic' or 'voronoi'"
-        raise ValueError(message)
     if mode == "voronoi":
         if geodesic_band_m is not None:
             message = "geodesic_band_m applies only to harmonic weights"
             raise ValueError(message)
         geodesic_band_m = math.inf
-    elif geodesic_band_m is not None:
-        geodesic_band_m = _validate_positive_float("geodesic_band_m", geodesic_band_m)
     if len(geometry.face.get("size", ())) == 0 or "point" not in geometry.corner:
         message = "geodesic weights need a polygon surface"
         raise ValueError(message)
@@ -2612,7 +2392,7 @@ def geodesic_weights(
     seeds: Mapping[str, Any],
     *,
     mode: Literal["harmonic", "voronoi"] = "harmonic",
-    geodesic_band_m: float | None = None,
+    geodesic_band_m: Positive | None = None,
     weld: bool = True,
 ) -> dict[str, Any]:
     """Compute surface weights for handles named by the caller, one column per handle.
@@ -2750,7 +2530,7 @@ def harmonic_pose(  # noqa: PLR0913
     update_normals: bool = True,
     weld: bool = True,
     mode: Literal["harmonic", "voronoi"] = "harmonic",
-    geodesic_band_m: float | None = None,
+    geodesic_band_m: Positive | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Re-pose an unrigged surface with harmonic handle weights and dual quaternion skinning.
 
@@ -2772,9 +2552,6 @@ def harmonic_pose(  # noqa: PLR0913
     >>> moved.point["position"][1].round(5).tolist()
     [0.0, 1.0, 0.0]
     """
-    if not isinstance(mirror, bool | np.bool_) or not isinstance(update_normals, bool | np.bool_):
-        message = "mirror and update_normals must be booleans"
-        raise TypeError(message)
     items = _pose_handles(geometry, handles, mirror=mirror)
     seeds = {name: item["seed"] for name, item in items.items()}
     weights, warnings = _solve_weights(geometry, seeds, mode, geodesic_band_m, weld=weld)

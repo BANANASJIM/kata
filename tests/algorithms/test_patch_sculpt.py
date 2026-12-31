@@ -74,8 +74,10 @@ def test_edge_crest_can_release_either_side() -> None:
         g, patch=ids, window=_WINDOW, radii=(0.1, 0.1), edge="left", pin_edges=False, height=0.5
     )
     right, _ = deform.patch_sculpt(
-        g, patch=ids, window=_WINDOW, radii=(0.1, 0.1), edge="right", pin_edges=False, height=0.5
+        g, patch=ids, window=_WINDOW, radii=(0.1, 0.1), edge="right", pin_edges=False, height=0.5, peak=(-1, 2)
     )
+    with pytest.raises(ValueError, match="peak"):
+        deform.patch_sculpt(g, patch=ids, window=_WINDOW, radii=(0.1, 0.1), pin_edges=False, peak=(-1, 2))
     assert left.point["position"][5, 2] == right.point["position"][9, 2] == 0.5
     assert left.point["position"][9, 2] == right.point["position"][5, 2] == 0
 
