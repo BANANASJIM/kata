@@ -26,6 +26,8 @@ pub(super) const FAR: f64 = 3.;
 const FREE: f64 = 0.9;
 /// Cosine of a turn that lays a surface back onto itself. A sharp edge turns less.
 pub(super) const BACK: f64 = -0.9;
+/// How a warning about a curve or point that the surface stays away from begins.
+pub(super) const SHORT: &str = "the surface does not reach";
 /// Multiple of its tolerance beyond which a curve is worth a word.
 pub(super) const OVER: f64 = 1.25;
 /// Part of their distance on the start at which points crowd together along a curve.
@@ -555,10 +557,7 @@ impl Goal<'_> {
             places.sort_by(|a, b| b.0.total_cmp(&a.0));
             let most = places[0].0;
             let names = places.into_iter().map(|place| place.1).collect();
-            (
-                most,
-                format!("the surface does not reach {}: {}", list(names), cause.advice()),
-            )
+            (most, format!("{SHORT} {}: {}", list(names), cause.advice()))
         }));
         misses.extend(stops.words());
         misses.sort_by(|a, b| b.0.total_cmp(&a.0));

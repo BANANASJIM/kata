@@ -181,10 +181,11 @@ impl Goal<'_> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum StepLimit {
+pub(super) enum StepLimit<'a> {
     Distance(f64),
     Guides,
-    Settle,
+    /// Without folds but for those on these cage faces.
+    Settle(&'a BTreeSet<usize>),
 }
 
 pub(super) struct Guard<'a, 'c> {
@@ -231,6 +232,16 @@ impl<'a, 'c> Guard<'a, 'c> {
         let cage = self.goal.cage;
         let checked = |face: &usize| self.everywhere || self.goal.constrained[*face];
         let mut tight = folding_controls(cage, &self.grid.surface, (x, next), (pos, at), checked);
+        if let StepLimit::Settle(folded) = limit {
+            let mut new = self.goal.turned_back(self.output, next);
+            new.retain(|face| !folded.contains(face));
+            let faces = self.output.faces.iter().zip(&self.output.parents);
+            for (face, parent) in faces.filter(|(_, parent)| new.contains(parent)) {
+                blame(&mut tight, *parent, contributors(self.output, face));
+            }
+            self.cross(x, next, &mut tight);
+            return tight;
+        }
         // The following stage may have no residual and never take a step of its own.
         let Saved { controls, samples } = Saved::new(self.output, next.to_vec());
         for (i, face) in cage.faces.iter().enumerate().filter(|(i, _)| checked(i)) {
@@ -244,14 +255,6 @@ impl<'a, 'c> Guard<'a, 'c> {
             let reversed = |face: &[usize]| orientation.reversed(face, &self.start.samples, &samples);
             if reversed(face) || (!self.goal.point_goals.is_empty() && reversed(&opposite(face))) {
                 blame(&mut tight, parent, contributors(self.output, face));
-            }
-        }
-        if matches!(limit, StepLimit::Settle) {
-            let folded = self.goal.folds(self.output, &samples, report::BACK);
-            for (face, parent) in self.output.faces.iter().zip(&self.output.parents) {
-                if folded.contains(parent) {
-                    blame(&mut tight, *parent, contributors(self.output, face));
-                }
             }
         }
         self.cross(x, &controls, &mut tight);
@@ -313,7 +316,7 @@ impl<'a, 'c> Guard<'a, 'c> {
     pub(super) fn careful(&self, x: &[DVec3], pos: &[DVec3], dx: &[DVec3], limit: StepLimit) -> Step {
         let mut part = match limit {
             StepLimit::Distance(most) => dx.iter().map(|d| (most / d.length()).min(1.)).collect(),
-            StepLimit::Guides | StepLimit::Settle => vec![1.; x.len()],
+            StepLimit::Guides | StepLimit::Settle(_) => vec![1.; x.len()],
         };
         let edges = std::cell::LazyCell::new(|| self.goal.cage.edges());
         let mut because = Tight::new();

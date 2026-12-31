@@ -1609,7 +1609,7 @@ def subd_fit(  # noqa: PLR0913
 
     Beside a constraint, one of `points` too, the pull stops short where a triangle would turn over, and a warning names
     the constraint; free it, or move the goal closer. `settle=True` reduces the remaining misses of curves and points,
-    and guards the whole cage like that.
+    where that adds no fold to those of the pull.
 
     **Stages**, seldom needed, go from coarse to fine. The `level` of the last one is that of the report. `bend` smooths
     the move and leaves affine changes free, `stretch` resists differences in how far neighbors move. `fair` and `hinge`
@@ -1973,7 +1973,8 @@ def subd_curves(
     A line without a name is called by its region and first edge, as in "cheek.L/116-117",
     and says its `start`. `tolerance_m` is the middle one used. `max_m`, `at_m` and the curve `nearest` say what is left
     and where. A slip along the surface, which does not change its shape, counts a quarter there and in the tolerance.
-    `warnings` says where the curves do not give `cage` again, as where a given one says something else.
+    `warnings` says in which regions the curves do not give `cage` again, by how much and why, as where a given one says
+    something else, or where something in `settings` holds the pull back.
     `fold` is not read: the lines beside a fold keep its angle. Give it again to pull such a line alone.
     Read once, when the cage is right: these lines hold each other in place, so change one later in a step of its own,
     `subd_fit(head, settings={"curves": {name: changed}, "reach_m": 0.02})`.

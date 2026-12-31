@@ -1786,11 +1786,10 @@ impl Goal<'_> {
                 break;
             }
         }
-        if run_settle
-            && !searching
-            && let Some(guard) = &guard
-        {
-            self.settle(&prior, &meets, &meet_firm, guard, sites, x, pos, &mut trace)?;
+        if run_settle && !searching {
+            // From here on the surface may not fold anew anywhere, for it is about details of what the pull gave.
+            let guard = Guard::new(self, grid, output, true);
+            self.settle(&prior, &meets, &meet_firm, &guard, sites, x, pos, &mut trace)?;
         }
         if let Some(twins) = &self.twins {
             twins.even(x, &self.free);
