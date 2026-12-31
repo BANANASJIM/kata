@@ -1597,9 +1597,12 @@ def subd_fit(  # noqa: PLR0913
       one counts. A face that lies between two walls of the target altogether gets none, whatever is given. A step in
       the target narrower than a row of the cage comes out as a slit, which `waves` names; more fair there closes it.
 
-    **Constraints.** To change a line of a finished cage, add a step with that curve alone and `reach_m`: points further
-    from it over the surface stay. Changed among many others, as those of `subd_curves`, it leaves a crease between it
-    and its neighbors.
+    **Constraints.** To change one line of a finished cage, add a step with that curve alone and `reach_m`. Holding
+    its neighbors to their old curves from `subd_curves` can leave a crease.
+
+    `reach_m` measures distance along the starting cage. Controls beyond it stay put. A surface seen through an
+    opening can be far from the rim along the cage. Use `picture.pick(x, y)` to identify that surface and give it
+    a curve in the same fit if it should move too.
 
     - `points`: maps a cage point (ID, landmark or single-point name; as a string in a recipe) to its place `[x, y, z]`
       on the limit surface. `reach_m` counts from these, too.

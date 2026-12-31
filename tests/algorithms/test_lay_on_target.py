@@ -41,6 +41,28 @@ def test_narrow_rows_roll_over_to_their_curves(*, laid: bool, pinned: bool) -> N
     assert report["folded_face_ids"] == []
 
 
+def test_a_local_pull_keeps_the_inside_of_a_fold_behind_the_rim() -> None:
+    cage = _sheet(140)
+    faces = cage.corner["point"].reshape(-1, 4)
+    cage = cage.replace(face={"region/inside": (cage.point["position"][faces, 2] < 0).all(axis=1)})
+    start, _ = surface.subd_evaluate(cage, level=2)
+    rim = start.point["position"][:49].reshape(7, 7, 3)[3]
+    guide = {"start": cage.point["id"].reshape(7, 7)[3], "points": np.add(rim, [0, -0.003, 0]), "tolerance_m": 5e-5}
+    pulled, report = surface.subd_fit(cage, settings={"curves": {"rim": guide}, "reach_m": 0.015})
+    assert report["curves"]["rim"]["max_m"] < guide["tolerance_m"]
+    np.testing.assert_array_equal(pulled.point["position"][:7], cage.point["position"][:7])
+
+    # Look down over the rim at the centre of every face on the inside.
+    skin, _ = surface.subd_evaluate(pulled, level=2)
+    inside = skin.face["region/inside"]
+    quads = skin.corner["point"].reshape(-1, 4)[inside]
+    centres = skin.point["position"][quads].mean(axis=1)
+    rays = np.tile([0, -0.5, -1], (len(centres), 1))
+    hits = mesh.ray_hits(skin, centres - 0.01 * rays, rays)
+    assert len(hits["ray"]) == len(centres) > 0
+    assert not np.isin(hits["face_id"], skin.face["id"][inside]).any()
+
+
 def _plane(z: float, bump: float = 0.0, *, width: int = 9) -> kata.Geometry:
     rows = [[[0.01 * x, 0.01 * y, z + bump * (-1) ** (x + y)] for x in range(width)] for y in range(9)]
     plane: kata.Geometry = surface.subd_cage(rows)
