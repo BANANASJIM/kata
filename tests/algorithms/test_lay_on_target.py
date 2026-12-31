@@ -1,6 +1,8 @@
 """Laying a cage with narrow rows on a reference, led by a few of its lines."""
 
 import itertools
+import re
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -237,3 +239,129 @@ def test_a_point_with_three_edges_lies_smoothly_on_a_smooth_target(fair: float) 
     middle, turned = _turned(laid, 3)
     corner = np.linalg.norm(np.abs(middle) - 0.1 / np.sqrt(3), axis=1) < 0.015
     assert turned[corner].max() < 0.25
+
+
+def _slab(size: tuple[float, float, float], columns: int, rows: int, z: float = 0) -> kata.Geometry:
+    """A flat tube in millimetres, open at both ends in y: its front looks along +z and its back along -z."""
+    width, height, thick = size
+    x = np.linspace(-width / 2, width / 2, columns)
+    ring = np.concatenate([np.c_[x, np.full(columns, thick / 2)], np.c_[x[::-1], np.full(columns, -thick / 2)]])
+    slab: kata.Geometry = surface.subd_cage(
+        [[[a / 1e3, y / 1e3, (b + z) / 1e3] for a, b in ring] for y in np.linspace(-height / 2, height / 2, rows)],
+        closed=True,
+    )
+    return slab
+
+
+@pytest.mark.parametrize("off", [0, 2, 4, 10])
+def test_each_side_of_a_cage_goes_to_its_own_side_of_a_thin_plate(off: float) -> None:
+    """From 4 mm on both sides of the cage lie before the plate, so for its back the front of the plate is nearer."""
+    columns, rows = 9, 9
+    cage = _slab((28, 38, 5), columns, rows, off)
+    laid, report = surface.subd_fit(cage, _slab((30, 40, 2), 31, 21), settings={"backend": "cpu"})
+    skin = surface.subd_evaluate(laid, level=2)[0].point["position"][: len(laid.point["id"])]
+    z = skin.reshape(rows, 2 * columns, 3)[1:-1, :, 2] * 1e3
+    np.testing.assert_allclose(z[:, 1 : columns - 1], 1, atol=0.25)
+    np.testing.assert_allclose(z[:, columns + 1 : -1], -1, atol=0.25)
+    assert report["folded_face_ids"] == []
+
+
+def test_a_curve_that_slips_to_the_other_side_of_a_thin_plate_lets_go_there() -> None:
+    columns, rows = 9, 13
+    cage, plate = _slab((30, 40, 3), columns, rows), _slab((30, 40, 2), 31, 21)
+    ids = cage.point["id"].reshape(rows, 2 * columns)
+    front, back = ids[:, columns - 1], ids[:, columns]
+
+    def edge(side: Callable[[float], float]) -> list[list[float]]:
+        return [[0.015, y / 1e3, side(y) / 1e3] for y in np.linspace(-20, 20, 41)]
+
+    slipped = edge(lambda y: 1 if y < 5 else -1 if y > 8 else 1 - 2 * (y - 5) / 3)
+    curves = {"front": {"points": slipped, "start": front}, "back": {"points": edge(lambda _: -1), "start": back}}
+    laid, report = surface.subd_fit(cage, plate, settings={"backend": "cpu", "curves": curves, "tolerance_m": 1e-4})
+    skin = surface.subd_evaluate(laid, level=2)[0].point["position"][: len(laid.point["id"])].reshape(rows, -1, 3) * 1e3
+    assert skin[:, columns - 1, 2].min() > 0.3
+    (word,) = [word for word in report["warnings"] if "slip to the wall" in word]
+    assert "front from" in word
+    assert "in unmarked" in word
+    assert not any("lie off the target" in word for word in report["warnings"])
+    assert report["curves"]["front"]["max_m"] < 5e-4
+    assert "give that stretch as a curve of its own" in word
+    # Where most of it lies there it is followed, and the report asks whether that is meant.
+    curves["front"]["points"] = edge(lambda y: 1 if y < -8 else -1)
+    _, report = surface.subd_fit(cage, plate, settings={"backend": "cpu", "curves": curves, "tolerance_m": 1e-4})
+    (word,) = [word for word in report["warnings"] if "faces away from their row" in word]
+    assert "lies on a wall of the target that faces away from their row of the cage: front. Is that meant" in word
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        np.linspace(-20, 20, 13),
+        np.r_[np.linspace(-20, -3, 9), 3, 9, 15, 20],
+        np.r_[-20, -14, -8, -2, np.linspace(3, 20, 9)],
+    ],
+)
+@pytest.mark.parametrize(("turn", "left_out"), [(-5, False), (5, True)])
+def test_how_much_of_a_curve_slips_is_told_by_its_length(rows: NDArray[Any], turn: float, *, left_out: bool) -> None:
+    """Not by the rows of the cage, which may be closer on either half."""
+    cage = _slab((30, 40, 3), 9, len(rows))
+    points = cage.point["position"].reshape(len(rows), -1, 3).copy()
+    points[..., 1] = np.array(rows)[:, None] / 1e3
+    cage = cage.replace(point={"position": points.reshape(-1, 3)})
+    ids = cage.point["id"].reshape(len(rows), -1)
+    y = np.linspace(-20, 20, 81)
+    front = np.c_[np.full(81, 15), y, np.interp(y, [turn - 1.5, turn + 1.5], [1, -1])] / 1e3
+    curves = {"front": {"points": front.tolist(), "start": ids[:, 8]}}
+    settings = {"backend": "cpu", "curves": curves, "tolerance_m": 1e-4}
+    _, report = surface.subd_fit(cage, _slab((30, 40, 2), 31, 21), settings=settings)
+    assert any("slip to the wall" in word for word in report["warnings"]) == left_out
+    assert any("most of these curves" in word for word in report["warnings"]) != left_out
+
+
+def _flap(degrees: float) -> tuple[NDArray[Any], NDArray[Any]]:
+    """The ways along and out of a flap that stands off a wall by an angle, in y and z."""
+    along = np.array([np.cos(np.radians(degrees)), np.sin(np.radians(degrees))])
+    return along, np.array([-along[1], along[0]])
+
+
+def _along_x(section: list[Any], columns: int, half: float = 20) -> kata.Geometry:
+    sheet: kata.Geometry = surface.subd_cage(
+        [[[x / 1e3, y / 1e3, z / 1e3] for x in np.linspace(-half, half, columns)] for y, z in section]
+    )
+    return sheet
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_the_target_lets_go_where_its_pieces_pass_through_each_other(*, whole: bool) -> None:
+    """In a small part, as the groove behind an ear of a game that is a piece of its own. Not of a whole flap."""
+    along, out = _flap(50)
+    flap = [along * k + out * 2 for k in (2, 6, 10)] + [along * 12 + out] + [along * k for k in (10, 7, 4)]
+    before, behind = [(y, 0) for y in np.linspace(-80, -3, 20)], [(y, 0) for y in np.linspace(9, 80, 20)]
+    cage = _along_x([*before, *flap, (3.2, 0.2), (5, 0), *behind], 13)
+    along, out = _flap(8)
+    piece = _along_x([along * k + out * 2 for k in (-3, 4, 8, 12)] + [along * k for k in (12, 8, 4, -3)], 21)
+    points = piece.point["position"].copy()
+    points[:, 2] -= 0.0025 * np.exp(-((points[:, 0] / (0.02 if whole else 0.005)) ** 2))
+    target, _ = mesh.combine(wall=_along_x([(-90, 0), (90, 0)], 2, 24), flap=piece.replace(point={"position": points}))
+    _, report = surface.subd_fit(cage, target, settings={"backend": "cpu"})
+    let_go = [word for word in report["warnings"] if "pieces of the target pass through each other" in word]
+    assert len(let_go) == (not whole)
+    assert (report["crossings"] == []) == (not whole)
+    if not whole:
+        assert re.search(r"let go of \d+ faces of unmarked near \(", let_go[0])
+
+
+def test_pieces_that_pass_through_each_other_elsewhere_change_nothing() -> None:
+    """Two layers of cloth lie 5 mm apart here and cross far away."""
+
+    def layer(z: float, width: float, columns: int, lean: float = 0) -> kata.Geometry:
+        x = np.linspace(-width / 2, width / 2, columns)
+        rows = [[[a / 1e3, y / 1e3, (z + lean * max(a - 40, 0)) / 1e3] for a in x] for y in np.linspace(-15, 15, 5)]
+        sheet: kata.Geometry = surface.subd_cage(rows)
+        return sheet
+
+    inner = {"backend": "cpu"}
+    target, _ = mesh.combine(inner=layer(0, 120, 25), outer=layer(5, 120, 25, -1))
+    laid, report = surface.subd_fit(layer(-1.5, 60, 9), target, settings=inner)
+    np.testing.assert_allclose(laid.point["position"][:, 2], 0, atol=1e-5)
+    assert report["regions"]["unmarked"].get("beside", 0) == 0

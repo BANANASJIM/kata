@@ -75,7 +75,7 @@ pub(super) type Track<'a> = Vec<(DVec3, Mark, &'a Site)>;
 /// The surface at given controls, with the places of the curves on it.
 pub(super) struct Look<'a> {
     pub(super) grid: &'a Grid,
-    sites: &'a [Site],
+    pub(super) sites: &'a [Site],
     pub(super) x: &'a [DVec3],
     /// Large on a dense cage, and few questions need it.
     view: OnceCell<View<'a>>,
@@ -215,10 +215,16 @@ impl Goal<'_> {
             let view = matches!(line.start, Start::Nearest).then(|| look.view()).transpose()?;
             let mut all: Track = track
                 .iter()
-                .filter(|_| view.is_none())
+                .filter(|t| view.is_none() && t.2.counts())
                 .map(|t| (t.0, t.1, t.2))
                 .collect();
-            all.extend(line.marks().map(|mark| {
+            let here = |mark: &Mark| {
+                let s = line.fraction(mark.t);
+                let away = |t: &&(DVec3, Mark, &Site)| (t.2.home - s).abs();
+                let nearest = track.iter().min_by(|a, b| away(a).total_cmp(&away(b)));
+                nearest.is_some_and(|t| t.2.counts())
+            };
+            all.extend(line.marks().filter(here).map(|mark| {
                 let c = mark.point;
                 let (k, on) = passes(&path, c);
                 (view.map_or(on, |view| view.closest(c)), mark, track[k].2)
@@ -327,6 +333,8 @@ impl Goal<'_> {
             if let Some(word) = self.strangers(look)? {
                 warnings.push(word);
             } else {
+                warnings.extend(self.slip_warnings(look));
+                warnings.extend(self.parted_warning(x));
                 let off_target = look.off_target_curves(self)?;
                 warnings.extend(self.off_target_warning(off_target));
                 let missed = self.missed(look, &conflicts, &explained, report, course);
@@ -473,7 +481,8 @@ impl Goal<'_> {
         let placed = self.lines.iter().zip(&look.tracks).zip(&look.full);
         for ((line, site_track), track) in placed.filter(|((line, _), _)| !astray.contains(line.name)) {
             let pole_covered = self.pole_misses(line, site_track, conflicts, &mut pole_ends);
-            let homes = || track.iter().map(|t| t.2.home);
+            let released = site_track.iter().filter(|t| !t.2.counts());
+            let homes = || track.iter().chain(released.clone()).map(|t| t.2.home);
             let ends = [
                 homes().fold(f64::INFINITY, f64::min),
                 homes().fold(f64::NEG_INFINITY, f64::max),

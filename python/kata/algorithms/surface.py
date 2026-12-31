@@ -1568,12 +1568,14 @@ def subd_fit(  # noqa: PLR0913
     the same on both sides of x = 0. Give one side and the midline.
 
     **Target.** Each place goes to the nearest one that faces the same way, unless that belongs to another part of the
-    cage. What has none, as a skull beside a target that is only a face, keeps the shape of the start and moves with the
-    rest; `regions` counts it as `beside`. The target lets go over the last edges before a large part like that. A soft
-    ridge there, which the report names, means that it goes another way than the start: cut it back. What lies between
-    two walls that face the same way goes with the faces beside it, and stays where the curves put it if nothing beside
-    it knows better. `wall_conflicts` tells the `count` of such samples, how many are still `between`, the `face_ids`,
-    the `chosen_face_ids` of the target that the others went to, and one example (`at_m`, `target_triangles`,
+    cage. On a thin part, such as an ear, a curve can slip to the other side for a part of its length. Where that can be
+    told, as on a plain plate and seldom on an ear with folds, it is left out there, and a warning names it. What has
+    none, as a skull beside a target that is only a face, keeps the shape of the start and moves with the rest;
+    `regions` counts it as `beside`. The target lets go over the last edges before a large part like that. A soft ridge
+    there, which the report names, means that it goes another way than the start: cut it back. What lies between two
+    walls that face the same way goes with the faces beside it, and stays where the curves put it if nothing beside it
+    knows better. `wall_conflicts` tells the `count` of such samples, how many are still `between`, the `face_ids`, the
+    `chosen_face_ids` of the target that the others went to, and one example (`at_m`, `target_triangles`,
     `target_face_ids`). A warning comes only where some are still in between, or were half of a face.
 
     `settings["regions"]` maps a face region of the cage to a rule. "unmarked" stands for the faces without a region, of

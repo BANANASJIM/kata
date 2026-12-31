@@ -5,7 +5,7 @@ use glam::DVec3;
 use kata_model::{Column, Mesh};
 use serde_json::{Value, json};
 
-use super::{Cage, float};
+use super::{Cage, Surface, float};
 use crate::intersect;
 use crate::subd::double;
 
@@ -161,6 +161,20 @@ pub(super) fn crossings(
 pub(super) fn region(cage: &Cage, face: usize) -> Option<&str> {
     let own = cage.regions.iter().filter(|(_, faces)| faces.contains(&face));
     own.min_by_key(|(_, faces)| faces.len()).map(|(name, _)| name.as_str())
+}
+
+/// Pairs of cage faces whose surface passes through each other, with a place, among those with a mark.
+pub(super) fn passing(
+    surface: &Surface,
+    positions: &[DVec3],
+    marked: &[bool],
+) -> Result<BTreeMap<[usize; 2], DVec3>, String> {
+    crossed(
+        &surface.faces,
+        |f| surface.parents[f],
+        positions,
+        |_, owner| marked[owner],
+    )
 }
 
 /// For each shape of a cage where it passes through itself and the same shape of the start does not. A shape is what it

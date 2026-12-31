@@ -900,6 +900,17 @@ impl<'a> View<'a> {
 }
 
 impl Site {
+    /// Leave the surface free here, whatever the curve says.
+    pub(super) const fn release(&mut self) {
+        self.tolerance = f64::INFINITY;
+        self.pull = 0.;
+    }
+
+    /// Whether the curve has a say here.
+    pub(super) const fn counts(&self) -> bool {
+        self.tolerance.is_finite()
+    }
+
     pub(super) fn anchor_weight(&self) -> f64 {
         if self.hold == Hold::End {
             // A pinned sample represents a whole control regardless of the subdivision level.
