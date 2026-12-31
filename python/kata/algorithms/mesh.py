@@ -91,7 +91,7 @@ def weld(geometry: Geometry, *, grid_m: Positive | None = None) -> tuple[Geometr
     out = geometry.replace(**changes)
     tri = packing.triangles(out)
     collapsed = (tri[:, 0] == tri[:, 1]) | (tri[:, 1] == tri[:, 2]) | (tri[:, 2] == tri[:, 0])
-    ids = np.unique(_triangle_face_ids(out)[collapsed]).tolist() if collapsed.any() else []
+    ids = np.unique(inspection.triangle_face_ids(out)[collapsed]).tolist() if collapsed.any() else []
     return out, {
         "vertices": [len(first), n_kept],
         "differing": differing,
