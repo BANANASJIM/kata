@@ -124,7 +124,7 @@ Kata is not a replacement for Blender. Render the final picture there, or in a g
 
 Did something come out wrong? [Open an issue](https://github.com/BANANASJIM/kata/issues) with a small script and a picture. That helps the most right now.
 
-`kata.spec(search="...")` finds a tool by what it does, and `pixi run watch` opens a page where you can follow an agent at work.
+`kata.spec(search="...")` finds a tool by what it does, and `pixi run watch` opens a page where you can follow an agent at work. Before you commit, `pixi run fmt` formats the code.
 
 ## Credits
 
