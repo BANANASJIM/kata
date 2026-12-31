@@ -469,7 +469,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `scatter_points` | step | Scatter deterministic weighted Poisson-disk / blue-noise points on a manifold triangle surface. | — |
 | `sheet_build` | step | Build a branching quad sheet from a JSON tree of named rows or swept sections. | — |
 | `subd_cage` | step | Build a quad cage from rows of XYZ points, optionally joining the last column to the first. | — |
-| `subd_curves` | query | Read the lines of a cage as curves, with those a pull of `start` needs to give the same surface again. | — |
+| `subd_curves` | query | Read point ID paths or edge regions as curves for `subd_fit`. With `start`, find the lines that recover the cage. | `tolerance_m: (float \| Mapping[str, float]) > 0 \| None` |
 | `subd_evaluate` | step | Sample the subdivision limit, optionally with its Jacobian. | — |
 | `subd_fair` | step | Smooth selected cage vertices within a movement limit, with optional mirrored moves and protected chains. | — |
 | `subd_fit` | step | Fit a subdivision cage to curves, points or a target surface. | — |

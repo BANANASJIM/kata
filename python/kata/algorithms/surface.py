@@ -6,7 +6,6 @@ import operator
 import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
-from functools import partial
 from typing import Any, Literal, NamedTuple, Required, SupportsIndex, TypedDict, cast
 
 import numpy as np
@@ -14,6 +13,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
+from kata.core.arguments import Positive
 from kata.core.value import Data, Geometry, Skeleton, public_report
 from kata.geometry import curve_schema
 from kata.kernels import lift as lift_kernel
@@ -1099,41 +1099,40 @@ def _decimal_int(text: str) -> int | None:
     return None
 
 
-def _chain_start_ids(cage: Geometry, given: Any, half: Callable[[list[int]], list[int]], label: str) -> list[int]:
-    chain_ids, closed = selection.chain_ids(cage, given, label=label)
-    by_id = packing.rows_by_id(cage.point["id"])
-    chain_rows = [by_id[int(pid)][-1] for pid in chain_ids]
-    wrapped = [*chain_rows, chain_rows[0]] if closed else chain_rows
-    return [int(cage.point["id"][row]) for row in half(wrapped)]
+_Chain = str | Sequence[int | str] | selection.Selector
+
+
+def _chain_rows(cage: Geometry, given: Any, rows: Callable[[Iterable[int]], list[int]], label: str) -> list[int]:
+    ids, closed = selection.chain_ids(cage, given, label=label)
+    try:
+        chain = rows(ids)
+    except (TypeError, ValueError) as exc:
+        message = f"{label}: {exc}"
+        raise type(exc)(message) from exc
+    return [*chain, chain[0]] if closed else chain
 
 
 def _start_line(
-    name: str, spec: Mapping[str, Any], cage: Geometry, half: Callable[[list[int]], list[int]]
-) -> tuple[list[int] | None, dict[str, Any]]:
-    """The line on the cage that goes to a curve: the IDs of a chain of its points, or a curve drawn on it."""
+    name: str, spec: Mapping[str, Any], cage: Geometry, rows: Callable[[Iterable[int]], list[int]], *, half: bool
+) -> dict[str, Any]:
+    """The line that goes to a curve, given as a chain of edges or drawn on the cage."""
     given = spec.get("start")
     label = f"curves[{name!r}]['start']"
-    if isinstance(given, Mapping):
-        if selection.is_selector(given):
-            return _chain_start_ids(cage, given, half, label), {}
+    if isinstance(given, Mapping) and not selection.is_selector(given):
         if "controls" not in given:
             inner = "its 'curve'" if "curve" in given else "a curve with 'order' and 'controls'"
             message = f"{label} takes the curve itself: give {inner}, not all of {sorted(given)}"
             raise ValueError(message)
         _curve_numbers(given)
-        return None, {"drawn": given}
-    if given is None and f"{selection.REGION_PREFIX}{name}" not in cage.edge:
-        return None, {}
-    if isinstance(given, str) or (
-        isinstance(given, Sequence)
-        and not isinstance(given, bytes | bytearray)
-        and any(isinstance(item, str) for item in given)
-    ):
-        return _chain_start_ids(cage, given, half, label), {}
-    if given is not None:
-        return list(given), {}
-    chain, closed = selection.region_edge_chain(cage, name, label=label)
-    return [int(cage.point["id"][row]) for row in half([*chain, chain[0]] if closed else chain)], {}
+        return {"drawn": given}
+    if given is None:
+        if f"{selection.REGION_PREFIX}{name}" not in cage.edge:
+            return {}
+        given = name
+    chain = _chain_rows(cage, given, rows, label)
+    if half and (selection.has_names(given) or selection.is_selector(given)):
+        chain = _one_side(cage, chain)
+    return {"chain": chain}
 
 
 def _goal_curve(spec: Mapping[str, Any], target: Geometry | None, label: str) -> Mapping[str, Any]:
@@ -1189,11 +1188,7 @@ def _resolve_curve_constraint(  # noqa: PLR0913
     )
     resolved = {key: value for key, value in spec.items() if key not in {*sources, "start", "at"}}
     resolved["curve"] = curve = _goal_curve(spec, target, label)
-    half = partial(_one_side, cage) if mirror and _on_one_side(curve) else list
-    ids, line = _start_line(name, spec, cage, half)
-    resolved |= line
-    if ids is not None:
-        resolved["chain"] = rows(ids)
+    resolved |= _start_line(name, spec, cage, rows, half=mirror and _on_one_side(curve))
     if "at" in spec:
         at_map = spec["at"]
         if not isinstance(at_map, Mapping):
@@ -1225,7 +1220,7 @@ def _cage_rows(ids: NDArray[Any], kind: str) -> Callable[[Iterable[int]], list[i
     by_id = packing.rows_by_id(ids)
 
     def rows(wanted: Iterable[int]) -> list[int]:
-        checked, _, _ = packing.split_uint64_ids(list(wanted), name=f"cage {kind}")
+        checked, _, _ = packing.split_uint64_ids(wanted, name=f"cage {kind}")
         try:
             return [by_id[pid][-1] for pid in checked]
         except KeyError as exc:
@@ -1285,11 +1280,9 @@ def _meet_constraints(meets: Any, cage: Geometry, rows: Callable[[Iterable[int]]
             message = f"{label}['mode'] must be 'seal' or 'clear', got {mode!r}"
             raise ValueError(message)
         _numbers(gap_m=spec.get("gap_m"), tolerance_m=spec.get("tolerance_m"))
-        chain_a, closed_a = selection.chain_ids(cage, spec["a"], label=f"{label}['a']")
-        chain_b, closed_b = selection.chain_ids(cage, spec["b"], label=f"{label}['b']")
         entry: dict[str, Any] = {
-            "a": rows([*chain_a, chain_a[0]] if closed_a else chain_a),
-            "b": rows([*chain_b, chain_b[0]] if closed_b else chain_b),
+            "a": _chain_rows(cage, spec["a"], rows, f"{label}['a']"),
+            "b": _chain_rows(cage, spec["b"], rows, f"{label}['b']"),
             "mode": mode,
         }
         if spec.get("gap_m") is not None:
@@ -1442,7 +1435,7 @@ class SubdFairSettings(TypedDict, total=False):
     """The movable controls, protected chains, smoothing weights and movement budget."""
 
     vertices: Required[str | Sequence[int | str] | selection.Selector]
-    keep: Sequence[str | Sequence[int | str] | selection.Selector]
+    keep: Sequence[_Chain]
     mirror: bool
     fair: Required[float]
     hinge: Required[float]
@@ -1460,8 +1453,8 @@ class SubdSlideSpec(TypedDict, total=False):
 class SubdMeetSpec(TypedDict, total=False):
     """Paired same-mesh limit-curve contact rule (`seal` or `clear`) for `subd_fit`."""
 
-    a: Required[str | Sequence[int | str] | selection.Selector]
-    b: Required[str | Sequence[int | str] | selection.Selector]
+    a: Required[_Chain]
+    b: Required[_Chain]
     gap_m: float
     tolerance_m: float
     mode: Literal["seal", "clear"]
@@ -1922,43 +1915,57 @@ def subd_measure(  # noqa: PLR0913
     return public_report(report)
 
 
-def _lines(cage: Geometry, lines: str | Sequence[str] | None, given: Mapping[str, Any]) -> dict[str, list[int]]:
-    """Chains of rows for the named lines, the closed ones with their first row twice."""
-    known = selection.region_names(cage.edge)
+_Lines = str | Sequence[str] | Mapping[str, _Chain]
+
+
+def _line_sources(cage: Geometry, lines: _Lines | None, given: Mapping[str, Any]) -> dict[str, _Chain]:
     if lines is None:
-        wanted: Sequence[str] = known
-    elif isinstance(lines, str):
-        wanted = [selection.region_name(lines, label="lines")]
-    elif isinstance(lines, bytes | bytearray) or not isinstance(lines, Sequence):
-        message = f"lines must be a line name or sequence of line names, got {type(lines).__name__}"
-        raise TypeError(message)
+        lines = selection.region_names(cage.edge)
+    if isinstance(lines, str):
+        lines = [lines]
+    items: Iterable[tuple[str, _Chain]]
+    if isinstance(lines, Mapping):
+        items = lines.items()
+    elif isinstance(lines, Sequence) and not isinstance(lines, bytes | bytearray):
+        items = ((name, name) for name in lines)
     else:
-        wanted = [selection.region_name(name, label="lines") for name in lines]
-    found = {}
-    for name in wanted:
+        message = f"lines must be line names or a mapping from names to chains, got {type(lines).__name__}"
+        raise TypeError(message)
+    sources: dict[str, _Chain] = {}
+    for key, chain in items:
+        name = selection.region_name(key, label="lines")
         if name in given:
             continue
+        if name in sources:
+            message = f"lines: duplicate name {name!r}"
+            raise ValueError(message)
+        sources[name] = chain
+    return sources
+
+
+def _lines(cage: Geometry, sources: Mapping[str, _Chain], *, skip_non_lines: bool) -> dict[str, list[int]]:
+    rows = _cage_rows(cage.point["id"], "point")
+    found = {}
+    for name, source in sources.items():
         try:
-            chain, closed = selection.region_edge_chain(cage, name, label="lines")
+            found[name] = _chain_rows(cage, source, rows, f"lines[{name!r}]")
         except ValueError:
-            # A name for some edges that are no line, as those of a crease.
-            if lines is None:
-                continue
-            raise
-        found[name] = [*chain, chain[0]] if closed else chain
+            # Some edge tags, such as creases, need not form a line.
+            if not skip_non_lines:
+                raise
     return found
 
 
 @query(id="subd_curves")
 def subd_curves(
     cage: Geometry,
-    lines: str | Sequence[str] | None = None,
+    lines: _Lines | None = None,
     *,
     start: Geometry | None = None,
     settings: SubdFitSettings | Mapping[str, Any] | None = None,
-    tolerance_m: float | Mapping[str, float] | None = None,
+    tolerance_m: Positive | Mapping[str, Positive] | None = None,
 ) -> dict[str, Any]:
-    """Read the lines of a cage as curves, with those a pull of `start` needs to give the same surface again.
+    """Read point ID paths or edge regions as curves for `subd_fit`. With `start`, find the lines that recover the cage.
 
     This takes a reference out of a recipe. Draw the lines that matter, let `subd_fit` lay the rest on the reference,
     and keep what it found as curves:
@@ -1968,17 +1975,22 @@ def subd_curves(
         settings["curves"] = subd_curves(laid, start=start, settings=settings)["curves"]
         character = character.apply(subd_fit, "head", cage=start, settings=settings)
 
+    Give `lines` as a mapping from curve names to chains, as in `{"arc": [42, 17, 25], "rim": "border"}`.
+    Use stable point IDs in edge order. Repeat the first ID at the end to close a loop. A chain can also be an
+    edge region, several connected region names or an edge selector, as for a curve's `start` in `subd_fit`.
+    A name or list of names reads those edge regions under their own names. Omit `lines` for all edge regions
+    that form lines. Each new curve keeps the ordered IDs in `start` so it can be used without the tags.
+
     Give `tolerance_m` as a positive distance or a mapping with an optional `"default"`. Face regions set the
     tolerance at their points, with the smallest value winning where regions overlap. A named line overrides the
-    average of its point tolerances for that line alone. Both `lines` (a single name or sequence) and `tolerance_m`
-    keys accept bare or `'region/'`-prefixed names.
+    average of its point tolerances for that line alone. Names in `lines` and `tolerance_m` accept a `'region/'` prefix.
 
     With `start` the result has the curves of `settings` as they are and adds lines where the pull by the ones so far
     misses `cage` the most, until its points stay within `tolerance_m`, a twentieth of the cage edges there unless
     given. `added` names them. The cages need the same point IDs in the same order. Extracted lines that
     cannot follow the edges of `start` are omitted with a diagnostic in `warnings`.
-    A line without a name is called by its region and first edge, as in "cheek.L/116-117",
-    and says its `start`. `tolerance_m` is the middle one used. `max_m`, `at_m` and the curve `nearest` say what is left
+    A line without a name is called by its region and first edge, as in "cheek.L/116-117".
+    `tolerance_m` is the middle one used. `max_m`, `at_m` and the curve `nearest` say what is left
     and where. A slip along the surface, which does not change its shape, counts a quarter there and in the tolerance.
     `warnings` says in which regions the curves do not give `cage` again, by how much and why, as where a given one says
     something else, or where something in `settings` holds the pull back.
@@ -1986,8 +1998,7 @@ def subd_curves(
     Read once, when the cage is right: these lines hold each other in place, so change one later in a step of its own,
     `subd_fit(head, settings={"curves": {name: changed}, "reach_m": 0.02})`.
 
-    Without `start` it reads `lines`, names in `edge["region/<name>"]`, or all of them: to change one line of a finished
-    cage, or to draw a morph with the lines of the shape it starts from.
+    Without `start` it reads all requested lines, for instance to draw a morph of a finished cage.
     See also: `subd_fit`, `curve_fit`, `topology.trace_loop`.
 
     >>> from kata.algorithms.surface import subd_cage, subd_fit
@@ -1998,7 +2009,6 @@ def subd_curves(
     >>> bool(abs(again.point["position"] - bent.point["position"]).max() < 0.2), found["max_m"] < 0.1
     (True, True)
     """
-    _numbers(tolerance_m=tolerance_m)
     resolved_tol: float | Mapping[str, float] | None = tolerance_m
     if isinstance(tolerance_m, Mapping):
         normalized_tol: dict[str, float] = {}
@@ -2010,8 +2020,8 @@ def subd_curves(
             normalized_tol[key] = value
         resolved_tol = normalized_tol
     given = dict((settings or {}).get("curves", {}))
-    named = _lines(cage, lines, given)
-    first = cage if start is None else start
+    sources = _line_sources(cage, lines, given)
+    named = _lines(cage, sources, skip_non_lines=lines is None)
     found = native.subd_curves(
         _controls(cage),
         named,
@@ -2019,12 +2029,16 @@ def subd_curves(
         None if start is None else _constraint_rows(start, settings),
         resolved_tol,
     )
-    original = named if start is None else _lines(first, None, given)
-    for name, spec in found["curves"].items():
-        if name in named and f"{selection.REGION_PREFIX}{name}" in first.edge:
-            if name in original and first.point["id"][original[name]].tolist() == spec["start"]:
-                del spec["start"]
-            else:
+    if start is not None:
+        known = set(selection.region_names(start.edge))
+        tags = {
+            name: tag
+            for name, tag in sources.items()
+            if name in found["curves"] and isinstance(tag, str) and selection.region_name(tag) in known
+        }
+        original = _lines(start, tags, skip_non_lines=True)
+        for name in tags:
+            if original.get(name) != named[name]:
                 found["warnings"].append(f"{name} differs on start, kept explicit cage point IDs")
     return found | {"curves": given | found["curves"], "added": list(found["curves"])}
 
@@ -2042,8 +2056,7 @@ def _kept_chains(cage: Geometry, keep: Any, rows: Callable[[Iterable[int]], list
         label = f"keep[{index}]"
         if not isinstance(line, str) and not selection.is_selector(line):
             sequence(line, label)
-        chain, closed = selection.chain_ids(cage, line, label=label)
-        result.append(rows([*chain, chain[0]] if closed else chain))
+        result.append(_chain_rows(cage, line, rows, label))
     return result
 
 

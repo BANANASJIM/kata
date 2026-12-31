@@ -6,7 +6,7 @@ use kata_model::Mesh;
 use serde_json::{Map, Value, json};
 
 use super::crossings::region;
-use super::lines::{Line, Spec, TOLERANCE};
+use super::lines::{Line, Spec, TOLERANCE, checked_chain};
 use super::report::{OVER, SHORT, about, list, whereabouts};
 use super::{Cage, Edge, Goal, Settings, apply, float};
 use crate::subd::{
@@ -36,6 +36,14 @@ const CUT: usize = 5;
 
 /// A line of the cage as a chain of controls. A closed one has its first control twice.
 type Chain = Vec<usize>;
+
+/// The repeated endpoint contributes a closing edge but has only one vote in point statistics.
+fn chain_points(chain: &[usize]) -> &[usize] {
+    match chain {
+        [first, .., last] if first == last => &chain[..chain.len() - 1],
+        _ => chain,
+    }
+}
 
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
@@ -111,18 +119,22 @@ struct Reader<'a> {
     asked: Vec<f64>,
     /// Curves that were there before.
     given: BTreeSet<String>,
+    named: &'a BTreeMap<String, Chain>,
     /// Least x of the places that count. With one side of a mirrored cage read, the other says the same.
     side: f64,
 }
 
 impl Reader<'_> {
     /// Take the tolerance that a named line was given, if any, for saying what is missed.
-    fn ask(&mut self, name: &str, chain: &[usize]) {
+    fn named_chain(&mut self, name: &str, vertices: &[usize]) -> Result<Chain, String> {
+        let chain = checked_chain(self.cage, vertices, |edge| self.ways.contains_key(edge))
+            .map_err(|why| format!("curve {name}: {why}"))?;
         if let Some(&m) = self.overrides.get(name) {
-            for &i in chain {
+            for &i in chain_points(&chain) {
                 self.asked[i] = self.asked[i].max(m);
             }
         }
+        Ok(chain)
     }
 
     /// The curve along a chain on the surface, and its largest miss.
@@ -190,7 +202,9 @@ impl Reader<'_> {
                 .iter()
                 .filter(|line| self.given.contains(line.name))
                 .flat_map(|line| {
-                    let places = chains[line.name].iter().map(move |&i| (line, i, astray(line, i)));
+                    let places = chain_points(&chains[line.name])
+                        .iter()
+                        .map(move |&i| (line, i, astray(line, i)));
                     places.filter(|&(_, i, m)| over(i, m))
                 });
             let near = |i: usize| own[i].distance(own[at]);
@@ -248,6 +262,7 @@ impl Reader<'_> {
 
     /// A name for a line without one: the region it runs through the most, and its first edge.
     fn called(&self, chain: &[usize]) -> String {
+        let chain = chain_points(chain);
         let mut count = BTreeMap::<&str, usize>::new();
         for (f, face) in self.cage.faces.iter().enumerate() {
             let on = chain.iter().filter(|i| face.contains(i)).count();
@@ -257,21 +272,23 @@ impl Reader<'_> {
         }
         let [a, b] = [0, 1].map(|k| self.cage.point_ids[chain[k]]);
         let most = count.into_iter().max_by_key(|&(_, on)| on);
-        most.map_or_else(|| format!("{a}-{b}"), |(name, _)| format!("{name}/{a}-{b}"))
+        let mut name = most.map_or_else(|| format!("{a}-{b}"), |(name, _)| format!("{name}/{a}-{b}"));
+        while self.named.contains_key(&name) || self.given.contains(&name) || self.curves.contains_key(&name) {
+            name.push('_');
+        }
+        name
     }
 
     /// Read a line of the cage, one without a name in two where it bends too much for one curve.
     fn read(&mut self, name: Option<&str>, chain: &[usize]) -> Result<Vec<(String, Spec)>, String> {
         let id = |i: usize| self.cage.point_ids[i];
         let called = name.map_or_else(|| self.called(chain), str::to_owned);
-        if edges(chain).any(|edge| !self.ways.contains_key(&edge)) {
-            self.warnings
-                .push(format!("omitted {called}: its line does not follow cage edges"));
-            return Ok(Vec::new());
-        }
         let tolerance = name
             .and_then(|key| self.overrides.get(key).copied())
-            .unwrap_or_else(|| chain.iter().map(|&i| self.allowed[i]).sum::<f64>() / chain.len() as f64);
+            .unwrap_or_else(|| {
+                let points = chain_points(chain);
+                points.iter().map(|&i| self.allowed[i]).sum::<f64>() / points.len() as f64
+            });
         let (curve, off) = self.curve(&called, chain, tolerance * CLOSE)?;
         if off > tolerance {
             if name.is_none() && chain.len() >= CUT {
@@ -348,6 +365,7 @@ fn apart<'c>(lines: impl Iterator<Item = (usize, &'c Chain)>, topology: &Topolog
     let mut near = BTreeSet::<usize>::new();
     let mut picked = BTreeSet::new();
     for (k, chain) in lines {
+        let chain = chain_points(chain);
         if picked.len() < most && chain.iter().filter(|i| near.contains(*i)).count() * 2 <= chain.len() {
             near.extend(chain.iter().flat_map(|&i| &topology.rings[i].neighbors));
             near.extend(chain);
@@ -392,13 +410,12 @@ pub fn read(
         curves: Map::new(),
         warnings: Vec::new(),
         given: settings.curves.keys().cloned().collect(),
+        named,
         side: f64::NEG_INFINITY,
     };
     let mut spare = Vec::new();
-    for (name, chain) in named {
-        let chain = cage.controls(chain)?;
-        reader.ask(name, &chain);
-        spare.push((Some(name.as_str()), chain));
+    for (name, vertices) in named {
+        spare.push((Some(name.as_str()), reader.named_chain(name, vertices)?));
     }
     let Some((before, start)) = before.as_ref().zip(start) else {
         for (name, chain) in &spare {
@@ -412,7 +429,7 @@ pub fn read(
     let half = settings.mirror;
     if half {
         let side = -before.mean_edge() * super::MIDDLE;
-        spare.retain(|(_, chain)| chain.iter().map(|&i| before.positions[i].x).sum::<f64>() >= side);
+        spare.retain(|(_, chain)| chain_points(chain).iter().map(|&i| before.positions[i].x).sum::<f64>() >= side);
         reader.side = side;
     }
     // Points that a given curve holds stay where it says, whatever is added.
@@ -442,7 +459,7 @@ pub fn read(
         };
         let off = apart_from(&own, &normals, &pulled);
         let lack = |(name, chain): &(Option<&str>, Chain)| {
-            let points = chain.iter().filter(|i| !held.contains(*i));
+            let points = chain_points(chain).iter().filter(|i| !held.contains(*i));
             let override_m = name.and_then(|key| reader.overrides.get(key).copied());
             let sum: f64 = points
                 .map(|&i| (off[i] / override_m.unwrap_or(reader.allowed[i]) - 1.).max(0.))

@@ -3,7 +3,7 @@ use glam::{DMat3, DVec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Cage, EVEN_PULL, float, outer, regularize::Fans};
+use super::{Cage, EVEN_PULL, Edge, float, outer, regularize::Fans};
 use crate::project::Projector;
 use crate::subd::{
     Row, Surface, apply, blend,
@@ -176,6 +176,39 @@ pub(super) fn tighten(firm: &mut f64, miss: f64, pull: f64, still: bool) -> bool
     harder
 }
 
+/// Controls along a chain that can serve as a curve's start, in the supplied order.
+pub(super) fn checked_chain(
+    cage: &Cage,
+    vertices: &[usize],
+    has_edge: impl Fn(&Edge) -> bool,
+) -> Result<Vec<usize>, String> {
+    if vertices.len() < 2 {
+        return Err("its start needs at least two cage points".into());
+    }
+    let chain = cage.controls(vertices)?;
+    let mut seen = BTreeSet::new();
+    for (k, e) in chain.windows(2).enumerate() {
+        let edge = edge_key(e[0], e[1]);
+        let [a, b] = [e[0], e[1]].map(|i| cage.point_ids[i]);
+        let place = format!("points {a} and {b}, {k} and {} in its list", k + 1);
+        if a == b {
+            return Err(format!(
+                "its start has point {a} twice in a row, {k} and {} in its list",
+                k + 1
+            ));
+        }
+        if !has_edge(&edge) {
+            return Err(format!("its start must follow cage edges, and none joins {place}"));
+        }
+        if !seen.insert(edge) {
+            return Err(format!(
+                "its start runs over one cage edge twice, the second time at {place}"
+            ));
+        }
+    }
+    Ok(chain)
+}
+
 impl<'a> Line<'a> {
     pub(super) fn new(name: &'a str, spec: &'a Spec, cage: &Cage) -> Result<Self, String> {
         let fail = |e: String| format!("curve {name}: {e}");
@@ -237,31 +270,8 @@ impl<'a> Line<'a> {
     }
 
     fn chain(&self, vertices: &[usize], cage: &Cage) -> Result<Vec<usize>, String> {
-        if vertices.len() < 2 {
-            return Err("its start needs at least two cage points".into());
-        }
-        let mut chain = cage.controls(vertices)?;
         let edges = cage.edges();
-        let mut seen = BTreeSet::new();
-        for (k, e) in chain.windows(2).enumerate() {
-            let edge = edge_key(e[0], e[1]);
-            let [a, b] = [e[0], e[1]].map(|i| cage.point_ids[i]);
-            let place = format!("points {a} and {b}, {k} and {} in its list", k + 1);
-            if a == b {
-                return Err(format!(
-                    "its start has point {a} twice in a row, {k} and {} in its list",
-                    k + 1
-                ));
-            }
-            if !edges.contains(&edge) {
-                return Err(format!("its start must follow cage edges, and none joins {place}"));
-            }
-            if !seen.insert(edge) {
-                return Err(format!(
-                    "its start runs over one cage edge twice, the second time at {place}"
-                ));
-            }
-        }
+        let mut chain = checked_chain(cage, vertices, |edge| edges.contains(edge))?;
         let [first, last] = [chain[0], chain[chain.len() - 1]];
         // A loop may come with its first point repeated or not, as from topology.trace_loop.
         if self.looped && chain.len() > 2 && edges.contains(&edge_key(first, last)) {
