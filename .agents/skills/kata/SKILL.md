@@ -471,7 +471,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `subd_cage` | step | Build a quad cage from rows of XYZ points, optionally joining the last column to the first. | — |
 | `subd_curves` | query | Read the lines of a cage as curves, with those a pull of `start` needs to give the same surface again. | — |
 | `subd_evaluate` | step | Sample the subdivision limit, optionally with its Jacobian. | — |
-| `subd_fair` | step | Smooth selected cage vertices within a movement limit and protect limit samples along optional chains. | — |
+| `subd_fair` | step | Smooth selected cage vertices within a movement limit, with optional mirrored moves and protected chains. | — |
 | `subd_fit` | step | Fit a subdivision cage to curves, points or a target surface. | — |
 | `subd_measure` | query | Compare a cage with curves, point goals or a target, or use `at` to find the controls behind a bump. | — |
 | `surface_basis` | query | Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count. | — |

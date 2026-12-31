@@ -1,10 +1,10 @@
 //! The two sides of a cage that is the same on both sides of x = 0.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat3, DVec3};
 
-use super::{Cage, Row};
-use crate::topology::{MirrorPairError, pair_mirror_vertices_x};
+use super::{Cage, Edge, Row};
+use crate::topology::{MirrorPairError, edge_key, pair_mirror_vertices_x};
 
 /// Part of an edge by which a point may lie beside the mirror image of its twin.
 const BESIDE: f64 = 1e-2;
@@ -67,6 +67,10 @@ impl Twins {
             .collect()
     }
 
+    pub(super) fn share_edges(&self, edges: &mut BTreeSet<Edge>) {
+        edges.extend(edges.clone().into_iter().map(|(a, b)| edge_key(self.of(a), self.of(b))));
+    }
+
     /// Hold on both sides what is held on one.
     pub(super) fn share(&self, free: &mut [DMat3]) {
         let given = free.to_vec();
@@ -74,6 +78,16 @@ impl Twins {
             let other = flipped(given[twin]);
             if *free == DMat3::IDENTITY || other == DMat3::ZERO {
                 *free = other;
+            }
+        }
+    }
+
+    /// A restriction on either side limits both moves.
+    pub(super) fn limit(&self, part: &mut [f64]) {
+        for (i, &j) in self.0.iter().enumerate() {
+            if i < j {
+                part[i] = part[i].min(part[j]);
+                part[j] = part[i];
             }
         }
     }

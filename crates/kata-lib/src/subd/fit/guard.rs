@@ -321,7 +321,7 @@ impl<'a, 'c> Guard<'a, 'c> {
             if round > 0 || matches!(limit, StepLimit::Distance(_)) {
                 slow_neighbors(&edges, &mut part);
                 if let Some(twins) = &self.goal.twins {
-                    part = (0..part.len()).map(|i| part[i].min(part[twins.of(i)])).collect();
+                    twins.limit(&mut part);
                 }
             }
             self.goal.locks.limit(&mut part);
