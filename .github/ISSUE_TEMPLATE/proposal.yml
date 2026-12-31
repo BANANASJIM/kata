@@ -1,0 +1,23 @@
+name: Proposal
+description: Something Kata cannot do, or makes harder than it should be
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to make?
+      description: Describe the result, with a picture if you can. A mature example of the same thing is the best explanation.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How far do you get today, and where does it stop?
+      description: Name the steps you tried. `kata.spec(search="...")` may find one you did not know about.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea, if you have one
+      description: A tool should help with any character. What only one character needs belongs in its recipe.
