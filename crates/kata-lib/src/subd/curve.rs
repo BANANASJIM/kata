@@ -132,7 +132,13 @@ impl Path<'_> {
         if self.curve.linear {
             linear(&self.knots, t, self.points.len())
         } else if self.curve.closed {
-            super::blend([(1., &loft::periodic(t, self.points.len()).to_vec())])
+            // Only a three-control loop repeats a pole in a cubic row.
+            let mut row = loft::periodic(t, self.points.len()).to_vec();
+            if self.points.len() == 3 {
+                return super::blend([(1., &row)]);
+            }
+            row.sort_unstable_by_key(|&(i, _)| i);
+            row
         } else {
             loft::section(&self.knots, t)
         }
@@ -152,26 +158,33 @@ impl Path<'_> {
         apply(&self.row(t), &self.points) + self.offset(t)
     }
 
-    // Recover the cubic on this span from four exact evaluations of the shared loft basis.
-    fn derivatives(&self, i: usize, t: f64) -> (DVec3, DVec3) {
+    // All observations on a span share these four evaluations of the loft basis.
+    fn derivatives(&self, i: usize) -> impl Fn(f64) -> (DVec3, DVec3) {
         let a = self.knots[i];
         let b = self.knots[i + 1];
-        if self.curve.linear {
-            return ((self.point(b) - self.point(a)) / (b - a), DVec3::ZERO);
-        }
         let h = (b - a) / 3.;
-        let x = (t - a) / h;
-        let [p, q, r, s] = [a, a + h, b - h, b].map(|u| self.point(u));
+        let [p, s] = [a, b].map(|u| self.point(u));
+        let [q, r] = if self.curve.linear {
+            [p, s]
+        } else {
+            [a + h, b - h].map(|u| self.point(u))
+        };
         let d = q - p;
         let e = (r - q) - d;
         let f = (s - r) - (r - q) - e;
-        let first = d + e * (x - 0.5) + f * (x - 1.).powi(2).mul_add(0.5, -1. / 6.);
-        (first / h, (e + f * (x - 1.)) / (h * h))
+        move |t| {
+            if self.curve.linear {
+                return ((s - p) / (b - a), DVec3::ZERO);
+            }
+            let x = (t - a) / h;
+            let first = d + e * (x - 0.5) + f * (x - 1.).powi(2).mul_add(0.5, -1. / 6.);
+            (first / h, (e + f * (x - 1.)) / (h * h))
+        }
     }
 
     #[must_use]
     pub fn direction(&self, t: f64) -> DVec3 {
-        let (d, dd) = self.derivatives(span(&self.knots, t), t);
+        let (d, dd) = self.derivatives(span(&self.knots, t))(t);
         if self.curve.tangents.is_none() && !self.curve.closed && !self.curve.linear {
             if t <= 0. {
                 return dd;
@@ -195,7 +208,8 @@ impl Path<'_> {
         for (i, span) in self.knots.windows(2).enumerate() {
             let (a, b) = (span[0], span[1]);
             // The chord interpolation error is bounded by max |C''| times h²/8.
-            let bend = self.derivatives(i, a).1.length().max(self.derivatives(i, b).1.length());
+            let derivatives = self.derivatives(i);
+            let bend = derivatives(a).1.length().max(derivatives(b).1.length());
             let mut parts = 1_u32;
             loop {
                 if bend * ((b - a) / f64::from(parts)).powi(2) <= 8. * tolerance {
@@ -226,7 +240,7 @@ impl Path<'_> {
             return Err("curve t outside [0,1]".into());
         }
         let u = if self.curve.closed && t >= 1. { 0. } else { t };
-        let (d, dd) = self.derivatives(span(&self.knots, u), u);
+        let (d, dd) = self.derivatives(span(&self.knots, u))(u);
         let speed = d.length();
         let regular = speed > f64::EPSILON.sqrt() * table.length();
         let weights: Vec<_> = self
@@ -416,36 +430,35 @@ fn paced(tangents: Option<[[f64; 3]; 2]>, points: &[[f64; 3]]) -> Result<Option<
 /// Move each parameter to the place of the curve nearest to its point, one Gauss-Newton step at a time (Hoschek,
 /// "Intrinsic Parametrization for Approximation", 1988), so that a fit pays only for the distance to the curve and not for
 /// how fast it runs.
-fn settled(fit: &Fitted, points: &[[f64; 3]]) -> Result<Vec<f64>, String> {
-    let (path, t) = (fit.curve.path()?, &fit.t);
+fn settled(path: &Path<'_>, t: &[f64], points: &[[f64; 3]]) -> Vec<f64> {
+    let derivatives: Vec<_> = (0..path.spans()).map(|i| path.derivatives(i)).collect();
     let last = t.len() - 1;
-    Ok((0..t.len())
+    (0..t.len())
         .map(|i| {
-            if i == 0 || i == last && !fit.curve.closed {
+            if i == 0 || i == last && !path.curve.closed {
                 return t[i];
             }
-            let along = path.derivatives(span(&path.knots, t[i]), t[i]).0;
+            let along = derivatives[span(&path.knots, t[i])](t[i]).0;
             let step = (DVec3::from(points[i]) - path.point(t[i])).dot(along) / along.length_squared();
             // Halfway at most, so that the points keep their order.
             let after = if i == last { 1. } else { t[i + 1] };
             let step = if step.is_finite() { step } else { 0. };
             t[i] + step.clamp((t[i - 1] - t[i]) * 0.45, (after - t[i]) * 0.45)
         })
-        .collect())
+        .collect()
 }
 
 /// The largest distance from the curve to the way between two neighbouring points, half way between them.
-fn between(fit: &Fitted, points: &[[f64; 3]]) -> Result<(f64, usize), String> {
-    let path = fit.curve.path()?;
+fn between(path: &Path<'_>, t: &[f64], points: &[[f64; 3]]) -> (f64, usize) {
     let count = points.len();
-    Ok((0..count - usize::from(!fit.curve.closed))
+    (0..count - usize::from(!path.curve.closed))
         .map(|i| {
             let [a, b] = [points[i], points[(i + 1) % count]].map(DVec3::from);
-            let place = path.point(f64::midpoint(fit.t[i], fit.t.get(i + 1).copied().unwrap_or(1.)));
+            let place = path.point(f64::midpoint(t[i], t.get(i + 1).copied().unwrap_or(1.)));
             ((place - a).distance(project_segment(place - a, b - a)), i)
         })
         .max_by(|a, b| a.0.total_cmp(&b.0))
-        .expect("a step"))
+        .expect("a step")
 }
 
 /// The fewest controls that keep the curve within `tolerance` of the points and of a smooth line through them, named
@@ -472,15 +485,20 @@ pub fn fit_within(
             chord.clone(),
             gathered(points, &chord, count - usize::from(!closed), closed),
         ] {
-            for _ in 0..SETTLING {
+            for round in 0..SETTLING {
                 // Given for the parameter that goes by length.
                 let paced = tangents.map(|[a, b]| {
                     let pace = |i: usize| (chord[i + 1] - chord[i]) / (t[i + 1] - t[i]);
                     [a.map(|v| v * pace(0)), b.map(|v| v * pace(points.len() - 2))]
                 });
                 let mut fit = fit_at(points, t, names.clone(), closed, paced)?;
-                t = settled(&fit, points)?;
-                let (off, i) = between(&fit, points)?;
+                let path = fit.curve.path()?;
+                t = if round + 1 < SETTLING {
+                    settled(&path, &fit.t, points)
+                } else {
+                    Vec::new()
+                };
+                let (off, i) = between(&path, &fit.t, points);
                 if off > fit.max_m {
                     (fit.max_m, fit.worst) = (off, i);
                 }

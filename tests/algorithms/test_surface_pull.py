@@ -2138,6 +2138,21 @@ def test_subd_curves_spends_only_half_the_tolerance_and_warns_only_beyond_it() -
     assert "bends too much" in wave(2.5, 0.0004)["warnings"][0]
 
 
+def test_reading_paths_together_keeps_the_individual_drawings_and_warning_order() -> None:
+    n = 24
+    cage = surface.subd_cage([[[x * 0.01, y * 0.01, 0.003 * np.cos(2.5 * x + y)] for x in range(n)] for y in range(3)])
+    lines = dict(zip(("z", "a", "m"), cage.point["id"].reshape(3, n), strict=True))
+    batch = surface.subd_curves(cage, lines, tolerance_m=1e-6)
+    warnings = []
+    for name in sorted(lines):
+        one = surface.subd_curves(cage, {name: lines[name]}, tolerance_m=1e-6)
+        assert batch["curves"][name] == one["curves"][name]
+        warnings.extend(one["warnings"])
+    assert len(warnings) == len(lines)
+    assert batch["warnings"] == warnings
+    assert batch["added"] == sorted(lines)
+
+
 def test_subd_curves_tolerances_follow_face_regions_then_named_lines() -> None:
     tube = _tube()
     low = np.arange(len(tube.face["id"])) < 6 * len(TURN)
