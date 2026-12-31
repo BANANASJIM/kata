@@ -212,6 +212,34 @@ pub(super) fn kernel_transfer_weights_robust<'py>(
     Ok(out.into_any())
 }
 
+type Undecided = Vec<(usize, f32)>;
+
+fn undecided(points: &[weights::Undecided]) -> Undecided {
+    points.iter().map(|u| (u.point, u.apart)).collect()
+}
+
+#[pyfunction]
+pub(super) fn kernel_skin_seams<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    corner_points: &Bound<'py, PyAny>,
+    face_sizes: &Bound<'py, PyAny>,
+    joints: &Bound<'py, PyAny>,
+    weights: &Bound<'py, PyAny>,
+    cut: Option<Vec<bool>>,
+) -> PyResult<(Bound<'py, PyAny>, Undecided)> {
+    let pts = column::<f32, 3>(positions, "positions", "float32")?.to_vec();
+    let corners = array::<u32>(corner_points, "corner_points", "uint32", &[])?;
+    let sizes = array::<u32>(face_sizes, "face_sizes", "uint32", &[])?;
+    let joints = skin_rows::<u16>(joints, "joints", "uint16")?;
+    let weights = skin_rows::<f32>(weights, "weights", "float32")?;
+    let skin = joints.as_ref().zip(weights.as_ref());
+    let seams = py
+        .detach(|| weights::Seams::sheet(&pts, &corners, &sizes, skin, cut.as_deref(), None, None))
+        .map_err(input)?;
+    Ok((owned(py, &seams.first, &[pts.len()])?, undecided(&seams.undecided)))
+}
+
 #[pyfunction]
 pub(super) fn kernel_skin_compress(
     py: Python<'_>,
@@ -234,10 +262,7 @@ pub(super) fn kernel_skin_compress(
     )?;
     out.set_item("seam_groups_welded", result.seam_groups_welded)?;
     out.set_item("seam_vertices_welded", result.seam_vertices_welded)?;
-    out.set_item(
-        "undecided",
-        result.undecided.iter().map(|u| (u.point, u.apart)).collect::<Vec<_>>(),
-    )?;
+    out.set_item("undecided", undecided(&result.undecided))?;
     out.set_item("dropped", dropped)?;
     out.set_item("mass", rows.iter().map(|r| r.mass).collect::<Vec<_>>())?;
     Ok(out.into_any())
@@ -470,7 +495,7 @@ pub(super) fn kernel_skin_report(
     )
 }
 
-#[pyfunction(signature = (positions, corner_points, face_sizes, skeleton, chains, root_joint, *, falloff_m = 0.04, root_blend_m = 0.03, smooth_iters = 2, max_influences = 4, mask_weights = None, existing_joints = None, existing_weights = None, point_groups = None, chain_groups = None, metric = "euclidean"))]
+#[pyfunction(signature = (positions, corner_points, face_sizes, skeleton, chains, root_joint, *, falloff_m = 0.04, root_blend_m = 0.03, smooth_iters = 2, max_influences = 4, mask_weights = None, existing_joints = None, existing_weights = None, point_groups = None, chain_groups = None, metric = "euclidean", cut = None, rings = None))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_bind_chains<'py>(
     py: Python<'py>,
@@ -490,6 +515,8 @@ pub(super) fn kernel_bind_chains<'py>(
     point_groups: Option<&Bound<'py, PyAny>>,
     chain_groups: Option<Vec<Vec<i32>>>,
     metric: &str,
+    cut: Option<Vec<bool>>,
+    rings: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let use_geodesic = match metric {
         "euclidean" => false,
@@ -522,11 +549,21 @@ pub(super) fn kernel_bind_chains<'py>(
         .filter(|v| !v.is_none())
         .map(|v| array::<i32>(v, "point_groups", "int32", &[]))
         .transpose()?;
+    let rings = rings.map(|v| array::<u32>(v, "rings", "uint32", &[])).transpose()?;
     let skel = skeleton.inner.clone();
     let root_name = root_joint.to_owned();
     let result = py
-        .detach(|| -> Result<kata_rig::chains::BindOutput, String> {
+        .detach(|| -> Result<_, String> {
             let existing = ej.as_ref().zip(ew.as_ref());
+            let seams = weights::Seams::sheet(
+                &pts,
+                &corners,
+                &sizes,
+                existing,
+                cut.as_deref(),
+                pg.as_deref(),
+                rings.as_deref(),
+            )?;
             let geo = if use_geodesic {
                 let seg_specs = kata_rig::chains::chain_segments(&skel, &chains).map_err(|e| e.to_string())?;
                 let seg_geoms: Vec<kata_connections::geodesic_chains::ChainSegmentGeom> = seg_specs
@@ -544,6 +581,7 @@ pub(super) fn kernel_bind_chains<'py>(
                     &corners,
                     &sizes,
                     &seg_geoms,
+                    &seams.first,
                     pg.as_deref(),
                     chain_groups.as_deref(),
                 )?)
@@ -563,17 +601,27 @@ pub(super) fn kernel_bind_chains<'py>(
                 smooth_iters,
                 max_influences,
                 mask.as_deref(),
-                existing,
+                existing.filter(|_| mask.is_some()),
                 pg.as_deref(),
                 chain_groups.as_deref(),
+                seams,
                 precomputed,
             )
             .map_err(|e| e.to_string())
         })
         .map_err(input)?;
+    let report = binding_report(&result, metric);
     let (joints, weights) = result.skin;
     let shape = [joints.len(), joints.width];
-    let report = serde_json::json!({
+    Ok((
+        owned(py, &joints.values, &shape)?,
+        owned(py, &weights.values, &shape)?,
+        to_python(py, &report)?,
+    ))
+}
+
+fn binding_report(result: &kata_rig::chains::BindOutput, metric: &str) -> serde_json::Value {
+    serde_json::json!({
         "bound_points": result.bound_points,
         "chains": result.chains,
         "segments": result.segments,
@@ -581,10 +629,8 @@ pub(super) fn kernel_bind_chains<'py>(
         "mean_root_weight": result.mean_root_weight,
         "max_dropped_weight": result.max_dropped_weight,
         "metric": metric,
-    });
-    Ok((
-        owned(py, &joints.values, &shape)?,
-        owned(py, &weights.values, &shape)?,
-        to_python(py, &report)?,
-    ))
+        "seam_groups_welded": result.seam_groups_welded,
+        "seam_vertices_welded": result.seam_vertices_welded,
+        "undecided": undecided(&result.undecided),
+    })
 }

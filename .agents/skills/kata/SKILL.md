@@ -436,7 +436,7 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 | `skin_paint` | step | Replace rows by stable ID. Use joint names with a skeleton (setting whole["joints"]) or indices without one. | — |
 | `skin_report` | query | Measure point errors, stretch, surface gradients and bending against a reference. | — |
 | `skin_sample` | step | Pair solver or posed point IDs and positions with named skin transforms. | — |
-| `smooth_weights` | step | Laplacian 1-ring weight smoothing on original polygon adjacency, locking unselected vertices bit-for-bit. | `iterations: int >= 0`, `relax: float [0, 1]`, `limit: int >= 1` |
+| `smooth_weights` | step | Smooth skin weights along polygon edges, treating the copies on a seam as one point. | `iterations: int >= 0`, `relax: float [0, 1]`, `limit: int >= 1` |
 | `strand_trial` | step | Try the springs in several poses and locate the deepest penetration of each chain in world space. | `over_s: float >= 0` |
 | `transfer_weights` | step | Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`. | `limit: int [1, 4]`, `method: Literal['robust', 'closest']`, `max_distance_ratio: float >= 0`, `max_normal_angle_deg: float [0, 180]` |
 

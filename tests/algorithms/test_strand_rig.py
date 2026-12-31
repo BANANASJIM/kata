@@ -673,7 +673,8 @@ def test_rings_are_found_on_forks_and_where_strands_are_grown_together() -> None
     assert sorted(made.position[:, 0].tolist()) == [-1.5, 0.5, 0.5, 2.5]
     assert {tuple(made.position[row][:, 0].tolist()) for row in made.edge} == {(0.5, 0.5), (0.5, -1.5), (0.5, 2.5)}
     assert made.position[made.edge[made.region["arm"]]][0, 1, 0] == -1.5
-    at, links = strands.sections(made, position)
+    at, links, rings = strands.sections(made, position)
+    assert rings.tolist() == made.ring.tolist()
     assert at[:, 0].tolist() == [0.5, 0.5, 0.5, 0.5, -1.5, -1.5, 2.5, 2.5]
     assert len(links) == 3 * 4
 
@@ -683,7 +684,9 @@ def test_rings_are_found_on_forks_and_where_strands_are_grown_together() -> None
         sheet, -sheet[:, 1], np.array([0, 1, 4, 3, 1, 2, 5, 4]), np.full(2, 4), strand=np.arange(2), regions={}
     )
     assert sorted(grown.position[:, 0].tolist()) == [0.5, 0.5, 1.5, 1.5]
-    assert strands.sections(grown, sheet)[0][:, 0].tolist() == [0.5, 1, 1.5, 0.5, 1, 1.5]
+    at, _, rings = strands.sections(grown, sheet)
+    assert at[:, 0].tolist() == [0.5, 1, 1.5, 0.5, 1, 1.5]
+    assert len(np.unique(rings)) == len(sheet)
 
 
 def test_the_crown_of_a_canopy_is_not_taken_for_one_wide_strand() -> None:

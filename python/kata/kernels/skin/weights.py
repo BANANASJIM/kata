@@ -40,7 +40,7 @@ class _PaintTarget:
 
 @dataclass(frozen=True, slots=True)
 class _SmoothSubgraph:
-    n_pts: int
+    first: NDArray[np.uint32]
     sub_pts: NDArray[np.intp]
     sub_selected: NDArray[np.bool_]
     edge_u: NDArray[np.intp]
@@ -181,14 +181,22 @@ def validate_skeleton_palette(names: Sequence[str]) -> None:
 _SKIN_NDIM = 2
 
 
-def skin_rows(
-    point_ids: NDArray[Any], raw_joints: NDArray[np.uint16], raw_weights: NDArray[np.float32]
+def influence_rows(
+    raw_joints: NDArray[np.uint16], raw_weights: NDArray[np.float32]
 ) -> tuple[NDArray[np.uint16], NDArray[np.float32]]:
+    """Keep a single influence per point as a one-column matrix."""
     joints = raw_joints[:, np.newaxis] if raw_joints.ndim == 1 else raw_joints
     weights = raw_weights[:, np.newaxis] if raw_weights.ndim == 1 else raw_weights
     if joints.ndim != _SKIN_NDIM or joints.shape != weights.shape:
         message = f"skin_joint shape {raw_joints.shape} does not match skin_weight shape {raw_weights.shape}"
         raise ValueError(message)
+    return joints, weights
+
+
+def skin_rows(
+    point_ids: NDArray[Any], raw_joints: NDArray[np.uint16], raw_weights: NDArray[np.float32]
+) -> tuple[NDArray[np.uint16], NDArray[np.float32]]:
+    joints, weights = influence_rows(raw_joints, raw_weights)
     if len(weights) == 0:
         return joints, weights
     if not bool(np.isfinite(weights).all()) or bool((weights < 0.0).any()):
@@ -348,7 +356,7 @@ def _prune_one_row(
 
 def _laplacian_smooth(graph: _SmoothSubgraph, iterations: int, relax: float) -> NDArray[np.float64]:
     n_sub = len(graph.sub_pts)
-    remap = np.full(graph.n_pts, -1, dtype=np.intp)
+    remap = np.full(len(graph.first), -1, dtype=np.intp)
     remap[graph.sub_pts] = np.arange(n_sub, dtype=np.intp)
     u_sub = remap[graph.edge_u]
     v_sub = remap[graph.edge_v]
@@ -360,12 +368,16 @@ def _laplacian_smooth(graph: _SmoothSubgraph, iterations: int, relax: float) -> 
     has_nb = graph.sub_selected & (deg > 0)
     inv_deg = np.zeros(n_sub, dtype=np.float64)
     inv_deg[has_nb] = 1.0 / deg[has_nb]
-    out = graph.w_init.copy()
+    # One row per cut point before the first round, with each distinct neighbor counted just once.
+    leader = remap[graph.first[graph.sub_pts]]
+    out = np.zeros_like(graph.w_init)
+    np.add.at(out, leader, graph.w_init)
+    out /= np.bincount(leader, minlength=n_sub).clip(min=1)[:, None]
     for _ in range(iterations):
         neighbor_sum = np.zeros_like(out)
         np.add.at(neighbor_sum, dst, out[src])
         out[has_nb] = (1.0 - relax) * out[has_nb] + relax * (neighbor_sum[has_nb] * inv_deg[has_nb, None])
-    return out
+    return out[leader]
 
 
 def _prune_selected_rows(
@@ -434,8 +446,7 @@ def validate_smooth_skin(
     if raw_joints is None or raw_weights is None:
         message = "geometry must carry skin_joint and skin_weight"
         raise ValueError(message)
-    joints = np.asarray(raw_joints, dtype=np.uint16)
-    weights = np.asarray(raw_weights, dtype=np.float32)
+    joints, weights = influence_rows(np.asarray(raw_joints, dtype=np.uint16), np.asarray(raw_weights, dtype=np.float32))
     if bool(((joints >= n_joints) & (weights > 0)).any()):
         message = "skin_joint index out of range for skeleton"
         raise ValueError(message)
@@ -443,16 +454,24 @@ def validate_smooth_skin(
 
 
 def smooth_skin_weights(
-    orig_j: NDArray[np.uint16],
-    orig_w: NDArray[np.float32],
+    original: tuple[NDArray[np.uint16], NDArray[np.float32]],
     selected: NDArray[np.bool_],
-    topology: tuple[NDArray[Any] | None, NDArray[Any] | None],
+    topology: tuple[NDArray[np.uint32], NDArray[np.uint32]],
     params: SmoothParams,
+    seams: tuple[NDArray[np.uint32], Sequence[tuple[int, float]]],
 ) -> tuple[tuple[NDArray[np.uint16], NDArray[np.float32]] | None, dict[str, Any]]:
     """Run Laplacian 1-ring weight smoothing on selected vertices and return `(updated_skin_or_none, report)`."""
+    orig_j, orig_w = original
+    first, undecided = seams
+    locked = np.zeros(len(first), dtype=bool)
+    locked[first[~selected]] = True
+    selected = ~locked[first]
     n_selected = int(np.count_nonzero(selected))
     report: dict[str, Any] = {
         "smoothed_points": n_selected,
+        "undecided": [],
+        "seam_groups_welded": 0,
+        "seam_vertices_welded": 0,
         "iterations": params.iterations,
         "relax": params.relax,
         "limit": params.limit,
@@ -464,16 +483,15 @@ def smooth_skin_weights(
         return None, report
 
     corner_points, face_sizes = topology
-    edge_u, edge_v = (
-        polygon_edges(corner_points, face_sizes)
-        if corner_points is not None and face_sizes is not None
-        else (np.empty(0, dtype=np.intp), np.empty(0, dtype=np.intp))
-    )
+    counts = np.bincount(first[selected])
+    report["seam_groups_welded"] = int((counts > 1).sum())
+    report["seam_vertices_welded"] = int(counts[counts > 1].sum())
+    edge_u, edge_v = polygon_edges(first[corner_points], face_sizes)
     touch = selected[edge_u] | selected[edge_v]
     sub_mask = selected.copy()
     sub_mask[edge_u[touch]] = True
     sub_mask[edge_v[touch]] = True
-    sub_pts = np.flatnonzero(sub_mask)
+    sub_pts = np.flatnonzero(sub_mask[first])
     sub_selected = selected[sub_pts]
 
     sub_j, sub_w = orig_j[sub_pts], orig_w[sub_pts]
@@ -489,7 +507,7 @@ def smooth_skin_weights(
         sub_w[pos_rows, pos_cols].astype(np.float64),
     )
     graph = _SmoothSubgraph(
-        n_pts=len(orig_j),
+        first=first,
         sub_pts=sub_pts,
         sub_selected=sub_selected,
         edge_u=edge_u[touch],
@@ -499,6 +517,7 @@ def smooth_skin_weights(
     )
     w_smooth = _laplacian_smooth(graph, params.iterations, params.relax)
     out_j, out_w, stats = _prune_smoothed_rows(orig_j, orig_w, graph, w_smooth, params.limit)
+    report["undecided"] = [(i, apart) for i, apart in undecided if selected[i]]
     return (out_j, out_w), report | stats
 
 

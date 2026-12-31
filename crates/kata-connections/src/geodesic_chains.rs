@@ -5,7 +5,7 @@
 //! panels, or isolated point groups.
 
 use glam::DVec3;
-use kata_lib::{mesh::sheet_remap, paths::nearest, project::closest_on_face};
+use kata_lib::{paths::nearest, project::closest_on_face};
 
 const EPS: f64 = 1e-12;
 const TIE_EPS: f64 = 1e-12;
@@ -239,6 +239,7 @@ pub fn compute_chain_distances(
     corner_points: &[u32],
     face_sizes: &[u32],
     segments: &[ChainSegmentGeom],
+    first: &[u32],
     point_groups: Option<&[i32]>,
     chain_groups: Option<&[Vec<i32>]>,
 ) -> Result<GeodesicChainDistances, String> {
@@ -274,8 +275,7 @@ pub fn compute_chain_distances(
         pts.push(DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2])));
     }
 
-    let first = sheet_remap(positions, corner_points, face_sizes, point_groups)?;
-    let (adj, elements, mean_edge) = build_surface_graph(&pts, &first, corner_points, face_sizes, point_groups);
+    let (adj, elements, mean_edge) = build_surface_graph(&pts, first, corner_points, face_sizes, point_groups);
     if elements.is_empty() {
         return Err("metric='geodesic' requires at least one valid polygon or edge".into());
     }
@@ -351,6 +351,16 @@ pub fn compute_chain_distances(
 mod tests {
     use super::*;
 
+    fn distances(
+        points: &[[f32; 3]],
+        corners: &[u32],
+        sizes: &[u32],
+        segments: &[ChainSegmentGeom],
+    ) -> Result<GeodesicChainDistances, String> {
+        let seams = kata_kernel::weights::Seams::sheet(points, corners, sizes, None, None, None, None)?;
+        compute_chain_distances(points, corners, sizes, segments, &seams.first, None, None)
+    }
+
     fn two_slit_panels(gap_m: f32) -> (Vec<[f32; 3]>, Vec<u32>, Vec<u32>) {
         // Two separate rectangular skirt panels separated by a narrow gap_m along X=0.
         // Left panel: x in [+gap/2, +gap/2 + 0.12], Right panel: x in [-gap/2 - 0.12, -gap/2], y in [0.5, 1.0].
@@ -405,7 +415,7 @@ mod tests {
                 seg_len: 0.5,
             },
         ];
-        let res = compute_chain_distances(&pts, &corners, &sizes, &segs, None, None).expect("geodesic");
+        let res = distances(&pts, &corners, &sizes, &segs).expect("geodesic");
         for (v, p) in pts.iter().enumerate() {
             let d_left = res.dists[v * 2];
             let d_right = res.dists[v * 2 + 1];
@@ -447,7 +457,7 @@ mod tests {
                 seg_len: 0.5,
             },
         ];
-        let orig = compute_chain_distances(&pts, &corners, &sizes, &segs, None, None).expect("orig");
+        let orig = distances(&pts, &corners, &sizes, &segs).expect("orig");
 
         // Reverse vertex order and reverse face order + cyclically shift quad corners.
         let n = pts.len();
@@ -469,7 +479,7 @@ mod tests {
             perm_sizes.push(u32::try_from(sz).expect("u32"));
         }
 
-        let permuted = compute_chain_distances(&perm_pts, &perm_corners, &perm_sizes, &segs, None, None).expect("perm");
+        let permuted = distances(&perm_pts, &perm_corners, &perm_sizes, &segs).expect("perm");
         for old_v in 0..n {
             let new_v = n - 1 - old_v;
             for si in 0..2 {
@@ -539,7 +549,7 @@ mod tests {
                 seg_len: 0.45,
             },
         ];
-        let res = compute_chain_distances(&pts, &corners, &sizes, &segs, None, None).expect("uv seam geodesic");
+        let res = distances(&pts, &corners, &sizes, &segs).expect("uv seam geodesic");
         for r in 0..=rings {
             let v0 = r * cols;
             let v16 = r * cols + sectors;
@@ -569,8 +579,7 @@ mod tests {
                 seg_len: 0.5,
             },
         ];
-        let slit_res =
-            compute_chain_distances(&slit_pts, &slit_corners, &slit_sizes, &slit_segs, None, None).expect("0.5mm slit");
+        let slit_res = distances(&slit_pts, &slit_corners, &slit_sizes, &slit_segs).expect("0.5mm slit");
         for (v, p) in slit_pts.iter().enumerate() {
             if p[0] > 0.0 {
                 assert!(slit_res.dists[v * 2 + 1].is_infinite());

@@ -1,5 +1,7 @@
 mod compress;
+mod seams;
 pub use compress::{Compression, Packed, compress, discarded};
+pub use seams::{Seams, Undecided};
 use std::collections::BTreeMap;
 
 use kata_model::{Anchor, Column, Mesh};
