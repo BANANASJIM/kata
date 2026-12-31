@@ -1143,16 +1143,22 @@ def subdivide_region(  # noqa: PLR0913
     preserve_boundary: bool = True,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Locally subdivide selected pure-quad faces with all-quad transition templates and zero T-junctions.
+    """Refine selected quads without T-junctions. Use `3x` to limit transitions to edge neighbors.
 
-    Select faces via exactly one of `ids` (stable face IDs or names), `region` (`face["region/<name>"]`), or `mask`.
-    `mode="3x"` (default) uses parity-free 1-to-3 all-quad templates without expanding the selection.
+    On an all-quad cage give one of `ids` (stable face IDs or names), `region` (`face["region/<name>"]`), or `mask`.
+    Each level refines the selected faces or their children, including any open rim edges they own.
+    In `mode="3x"` (default), only faces sharing an edge with them need transition quads. Other rim edges stay intact.
+
+    In `mode="2x"`, each transition face needs an even number of split edges. The search pairs faces that
+    have an odd count by splitting edges along paths that can cross the entire unselected region. Only when
+    no partner is reachable, for example along a mirror plane, does it split an extra rim edge. It prefers
+    a rim edge touching the selection and warns in the report.
+
     With X=0 symmetry in both the cage and selection, paired faces share a template orientation and child
     diagonals. Set `mirror=True` on an X=0 symmetric cage to mirror the face selection automatically and
     refuse asymmetric cages or symmetry-breaking parity expansions.
-    `mode="2x"` uses 1-to-2 templates with minimal dual parity closure so every transition quad remains all-quad.
-    `smooth=True` applies Catmull-Clark interior stencils; `preserve_boundary=True` keeps open and selection boundaries
-    pinned and linear.
+    `smooth=True` applies Catmull-Clark interior stencils. `preserve_boundary=True` pins existing open and
+    selection boundary points and keeps their edges linear even when split.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons(
