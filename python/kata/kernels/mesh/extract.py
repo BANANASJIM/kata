@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -16,6 +17,8 @@ from kata.kernels.mesh.topology import (
     polygon_faces,
     surviving_edge_counts,
 )
+
+_MIN_SEAM_POINTS = 2
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -35,8 +38,8 @@ def extract_mask_by_faces(face_ids: NDArray[np.uint64], wanted: NDArray[np.uint6
 
 def validate_seam_ids(seam_ids: NDArray[np.uint64]) -> None:
     """Validate seam point ID array length and uniqueness."""
-    if len(seam_ids) < TRIANGLE:
-        message = f"seam must have at least {TRIANGLE} unique point IDs"
+    if len(seam_ids) < _MIN_SEAM_POINTS:
+        message = "seam must have at least two point IDs"
         raise ValueError(message)
     if len(np.unique(seam_ids)) != len(seam_ids):
         message = "seam contains duplicate point IDs"
@@ -47,11 +50,15 @@ def _resolve_seam_edges(
     seam_rows: Sequence[int],
     edge_to_faces: Mapping[tuple[int, int], Sequence[int]],
     point_ids: NDArray[np.uint64],
+    *,
+    closed: bool | None,
 ) -> list[tuple[int, int]]:
+    first, last = seam_rows[0], seam_rows[-1]
+    if closed is None:
+        closing = edge_to_faces.get((min(first, last), max(first, last)), ())
+        closed = len(seam_rows) >= TRIANGLE and len(closing) >= MANIFOLD_EDGE_FACES
     seam_edge_keys: list[tuple[int, int]] = []
-    count = len(seam_rows)
-    for idx, u in enumerate(seam_rows):
-        v = seam_rows[(idx + 1) % count]
+    for u, v in pairwise([*seam_rows, first] if closed else seam_rows):
         ekey = (u, v) if u < v else (v, u)
         inc = edge_to_faces.get(ekey)
         if inc is None:
@@ -61,6 +68,12 @@ def _resolve_seam_edges(
             message = f"seam edge ({int(point_ids[u])}, {int(point_ids[v])}) is non-manifold ({len(inc)} faces)"
             raise ValueError(message)
         seam_edge_keys.append(ekey)
+    if not closed:
+        rim = {v for edge, inc in edge_to_faces.items() if len(inc) == 1 for v in edge}
+        for end in (first, last):
+            if end not in rim:
+                message = f"both ends of an open seam must lie on the rim, but point {int(point_ids[end])} is interior"
+                raise ValueError(message)
     return seam_edge_keys
 
 
@@ -68,8 +81,10 @@ def extract_mask_by_seam(
     tables: MeshTables,
     seam_ids: NDArray[np.uint64],
     keep_arr: NDArray[np.uint64],
+    *,
+    closed: bool | None,
 ) -> NDArray[np.bool_]:
-    """Partition faces along a closed seam loop and keep the side containing `keep_arr[0]`."""
+    """Partition faces along a loop or a rim-to-rim seam and keep the side containing `keep_arr[0]`."""
     point_ids = np.asarray(tables.point["id"], dtype=np.uint64)
     seam_rows = [int(row) for row in lookup_uint64_rows(point_ids, seam_ids, "seam point")]
     keep_row = int(lookup_uint64_rows(point_ids, keep_arr, "keep_point")[0])
@@ -85,7 +100,7 @@ def extract_mask_by_seam(
         message = f"keep_point {keep_id} does not belong to any face"
         raise ValueError(message)
 
-    seam_edge_keys = _resolve_seam_edges(seam_rows, edge_to_faces, point_ids)
+    seam_edge_keys = _resolve_seam_edges(seam_rows, edge_to_faces, point_ids, closed=closed)
     kept = flood_fill_faces(len(poly_faces), seed_faces, face_edges, edge_to_faces, set(seam_edge_keys))
     for ekey in seam_edge_keys:
         inc = edge_to_faces[ekey]

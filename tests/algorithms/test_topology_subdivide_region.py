@@ -8,9 +8,10 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import source
+from kata.algorithms import mesh, source
 from kata.algorithms import topology as topo
 from kata.core.value import Geometry
+from tests.algorithms.shape_fixtures import quad_grid
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -234,6 +235,53 @@ def test_subdivide_region_closed_cube_and_tube_and_smoothing(mode: str) -> None:
         tube, ids=[708, 709, 716, 717], levels=1, mode=mode, smooth=True, preserve_boundary=True
     )
     _assert_clean_all_quad(out_tube, rep_tube, expected_loops=2)
+
+
+def _added_rim_points(grid: Geometry, out: Geometry) -> np.ndarray:
+    rim = mesh.boundary_loops(out)[0]
+    assert set(mesh.boundary_loops(grid)[0]) <= set(rim)
+    added = np.isin(out.point["id"], rim) & ~np.isin(out.point["id"], grid.point["id"])
+    return np.asarray(out.point["position"][added])
+
+
+def test_subdivide_region_only_splits_selected_rim_edges() -> None:
+    grid = quad_grid(5, spacing=1.0, id_start=0).replace(face={"id": np.arange(16, dtype=np.uint64)})
+    out, report = topo.subdivide_region(grid, ids=[6, 7, 8], mode="2x")
+    _assert_clean_all_quad(out, report, expected_loops=1)
+    _assert_positive_z_winding(out)
+    assert sorted(_added_rim_points(grid, out).tolist()) == [[0, 2.5, 0], [4, 1.5, 0]]
+    assert np.bincount(out.corner["point"]).max() <= 5
+
+
+@pytest.mark.parametrize("levels", [1, 2])
+@pytest.mark.parametrize("mirror", [False, True])
+def test_subdivide_region_interior_keeps_rim(levels: int, *, mirror: bool) -> None:
+    grid = _centered_grid(5)
+    out, report = topo.subdivide_region(grid, ids=[705], mode="2x", mirror=mirror, levels=levels)
+    _assert_clean_all_quad(out, report, expected_loops=1)
+    if mirror:
+        _assert_exact_x_symmetry(out)
+    np.testing.assert_array_equal(mesh.boundary_loops(out)[0], mesh.boundary_loops(grid)[0])
+
+
+def test_subdivide_region_explains_extra_rim_split() -> None:
+    grid = quad_grid(5, spacing=1.0)
+    out, report = topo.subdivide_region(grid, ids=[108], mode="2x")
+    _assert_clean_all_quad(out, report, expected_loops=1)
+    added = _added_rim_points(grid, out)
+    assert len(added) == 2
+    assert np.all(added[:, 0] == 0)
+    assert 2.5 in added[:, 1]
+    assert np.isin(added[:, 1], [1.5, 2.5, 3.5]).all()
+    assert any("rim" in w and "odd" in w for w in report["warnings"])
+
+
+def test_subdivide_region_midline_explains_rim_splits_to_preserve_symmetry() -> None:
+    grid = _centered_grid(6)
+    out, report = topo.subdivide_region(grid, ids=[712], mode="2x", mirror=True)
+    _assert_exact_x_symmetry(out)
+    assert len(mesh.boundary_loops(out)[0]) == 22
+    assert any("rim" in w and "mirror" in w for w in report["warnings"])
 
 
 def test_subdivide_region_preserve_boundary_behavior() -> None:

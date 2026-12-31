@@ -9,7 +9,6 @@ use super::symmetry::{self, SymmetryMap, sym_weighted_vec3};
 use super::{Cage, Sources, Stencil, inspect};
 
 const MAX_LEVELS: usize = 3;
-const BOUNDARY_NODE: usize = usize::MAX;
 const HIGH_ASPECT_WARN: f64 = 6.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -128,10 +127,25 @@ fn detect_x_symmetry(work: &WorkCage) -> Option<SymmetryMap> {
     Some(sym)
 }
 
+#[derive(Default)]
+struct ParityReport {
+    expanded: usize,
+    extra_rim_splits: usize,
+    broke_symmetry: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Pairing<'a> {
+    Free,
+    Mirrored(&'a SymmetryMap),
+    Midline(&'a SymmetryMap),
+}
+
 struct ParityState<'a> {
     work: &'a WorkCage,
     around: &'a BTreeMap<Key, Vec<usize>>,
     locked: BTreeSet<Key>,
+    selected_points: BTreeSet<u64>,
     face_keys: Vec<[Key; 4]>,
     key_edge: BTreeMap<Key, Edge>,
     split_edges: &'a mut BTreeSet<Key>,
@@ -172,119 +186,77 @@ impl ParityState<'_> {
         }
     }
 
-    fn try_symmetric_pair_step(&mut self, start: usize, sym: &SymmetryMap) -> bool {
-        let mirror_start = sym.mirror_face[start];
-        let mut parent: BTreeMap<usize, (usize, Key)> = BTreeMap::new();
-        let mut visited: BTreeSet<usize> = BTreeSet::from([start]);
-        let mut queue: VecDeque<usize> = VecDeque::from([start]);
+    fn pair(&mut self, start: usize, pairing: Pairing<'_>) -> bool {
+        let mut parent = BTreeMap::new();
+        let mut visited = BTreeSet::from([start]);
+        let mut queue = VecDeque::from([start]);
+        let mut adjacent_rim = None;
+        let mut rim = None;
 
+        // A path changes parity only at its ends. A rim edge changes it at just one
+        // face, so use it only after exhausting the component for a second odd face.
         while let Some(u) = queue.pop_front() {
-            for &key in &self.face_keys[u] {
+            for key in self.face_keys[u] {
                 if self.locked.contains(&key) {
+                    continue;
+                }
+                if let Pairing::Midline(sym) = pairing
+                    && !is_self_symmetric_edge(sym, self.work, key, &self.key_edge)
+                {
                     continue;
                 }
                 let inc = &self.around[&key];
                 if inc.len() == 1 {
-                    let mut path = trace_path(&parent, u, start);
-                    path.push(key);
-                    self.toggle_symmetric_xor(&path, None, sym);
-                    return true;
+                    if key.iter().any(|v| self.selected_points.contains(v)) {
+                        adjacent_rim.get_or_insert((u, key));
+                    } else {
+                        rim.get_or_insert((u, key));
+                    }
+                    continue;
                 }
                 let v = if inc[0] == u { inc[1] } else { inc[0] };
-                if sym.mirror_face[u] == v && u != v {
-                    let path = trace_path(&parent, u, start);
-                    self.toggle_symmetric_xor(&path, Some(key), sym);
+                if let Pairing::Mirrored(sym) = pairing
+                    && sym.mirror_face[u] == v
+                    && u != v
+                {
+                    self.toggle_symmetric_xor(&trace_path(&parent, u, start), Some(key), sym);
                     return true;
                 }
                 if !visited.insert(v) {
                     continue;
                 }
                 parent.insert(v, (u, key));
-                let is_other_paired_odd = v != mirror_start && self.odd_faces.contains(&v) && sym.mirror_face[v] != v;
-                let is_midline_face = sym.mirror_face[v] == v;
-                if is_other_paired_odd || is_midline_face {
-                    let path = trace_path(&parent, v, start);
-                    self.toggle_symmetric_xor(&path, None, sym);
+                let meets = match pairing {
+                    Pairing::Mirrored(sym) => {
+                        // Both paths can end on the same midline face without changing its parity.
+                        sym.mirror_face[v] == v || (v != sym.mirror_face[start] && self.odd_faces.contains(&v))
+                    }
+                    _ => self.odd_faces.contains(&v),
+                };
+                if meets {
+                    self.apply_path(&trace_path(&parent, v, start), pairing);
                     return true;
                 }
                 queue.push_back(v);
             }
         }
-        false
+        let Some((u, key)) = adjacent_rim.or(rim) else {
+            return false;
+        };
+        let mut path = trace_path(&parent, u, start);
+        path.push(key);
+        self.apply_path(&path, pairing);
+        true
     }
 
-    fn try_midline_step(&mut self, start: usize, sym: &SymmetryMap) -> bool {
-        let mut parent: BTreeMap<usize, (usize, Key)> = BTreeMap::new();
-        let mut visited: BTreeSet<usize> = BTreeSet::from([start]);
-        let mut queue: VecDeque<usize> = VecDeque::from([start]);
-
-        while let Some(u) = queue.pop_front() {
-            for &key in &self.face_keys[u] {
-                if self.locked.contains(&key) || !is_self_symmetric_edge(sym, self.work, key, &self.key_edge) {
-                    continue;
-                }
-                let inc = &self.around[&key];
-                if inc.len() == 1 {
-                    let mut path = trace_path(&parent, u, start);
-                    path.push(key);
-                    for k in path {
-                        self.toggle(k);
-                    }
-                    return true;
-                }
-                let v = if inc[0] == u { inc[1] } else { inc[0] };
-                if !visited.insert(v) {
-                    continue;
-                }
-                parent.insert(v, (u, key));
-                if self.odd_faces.contains(&v) {
-                    let path = trace_path(&parent, v, start);
-                    for k in path {
-                        self.toggle(k);
-                    }
-                    return true;
-                }
-                queue.push_back(v);
+    fn apply_path(&mut self, path: &[Key], pairing: Pairing<'_>) {
+        if let Pairing::Mirrored(sym) = pairing {
+            self.toggle_symmetric_xor(path, None, sym);
+        } else {
+            for &key in path {
+                self.toggle(key);
             }
         }
-        false
-    }
-
-    fn general_step(&mut self, start: usize) -> Result<(), String> {
-        let mut parent: BTreeMap<usize, (usize, Key)> = BTreeMap::new();
-        let mut visited: BTreeSet<usize> = BTreeSet::from([start]);
-        let mut queue: VecDeque<usize> = VecDeque::from([start]);
-
-        while let Some(u) = queue.pop_front() {
-            for &key in &self.face_keys[u] {
-                if self.locked.contains(&key) {
-                    continue;
-                }
-                let inc = &self.around[&key];
-                if inc.len() == 1 {
-                    let mut path = trace_path(&parent, u, start);
-                    path.push(key);
-                    for k in path {
-                        self.toggle(k);
-                    }
-                    return Ok(());
-                }
-                let v = if inc[0] == u { inc[1] } else { inc[0] };
-                if v == BOUNDARY_NODE || !visited.insert(v) {
-                    continue;
-                }
-                parent.insert(v, (u, key));
-                if self.odd_faces.contains(&v) {
-                    let path = trace_path(&parent, v, start);
-                    for k in path {
-                        self.toggle(k);
-                    }
-                    return Ok(());
-                }
-                queue.push_back(v);
-            }
-        }
-        Err("unable to close odd-parity transition faces in 2x mode".into())
     }
 }
 
@@ -303,7 +275,8 @@ fn solve_2x_parity(
     around: &BTreeMap<Key, Vec<usize>>,
     sym: Option<&SymmetryMap>,
     split_edges: &mut BTreeSet<Key>,
-) -> Result<(usize, bool), String> {
+    report: &mut ParityReport,
+) -> Result<(), String> {
     let locked = split_edges.clone();
     let face_keys: Vec<[Key; 4]> = work
         .faces
@@ -339,6 +312,7 @@ fn solve_2x_parity(
     let mut state = ParityState {
         work,
         around,
+        selected_points: locked.iter().flatten().copied().collect(),
         locked,
         face_keys,
         key_edge,
@@ -346,28 +320,29 @@ fn solve_2x_parity(
         odd_faces,
     };
 
-    let mut broke_symmetry = false;
     while !state.odd_faces.is_empty() {
         if let Some(s) = sym {
             if let Some(&f) = state.odd_faces.iter().find(|&&f| {
                 let mf = s.mirror_face[f];
                 mf != f && state.odd_faces.contains(&mf)
-            }) && state.try_symmetric_pair_step(f, s)
+            }) && state.pair(f, Pairing::Mirrored(s))
             {
                 continue;
             }
             if let Some(&f) = state.odd_faces.iter().find(|&&f| s.mirror_face[f] == f)
-                && state.try_midline_step(f, s)
+                && state.pair(f, Pairing::Midline(s))
             {
                 continue;
             }
-            broke_symmetry = true;
+            report.broke_symmetry = true;
         }
         let start = *state.odd_faces.iter().next().expect("non-empty odd_faces");
-        state.general_step(start)?;
+        if !state.pair(start, Pairing::Free) {
+            return Err("unable to close odd-parity transition faces in 2x mode".into());
+        }
     }
 
-    let expanded = state
+    report.expanded += state
         .face_keys
         .iter()
         .enumerate()
@@ -377,7 +352,12 @@ fn solve_2x_parity(
                 && keys.iter().any(|k| state.split_edges.contains(k))
         })
         .count();
-    Ok((expanded, broke_symmetry))
+    report.extra_rim_splits += state
+        .split_edges
+        .difference(&state.locked)
+        .filter(|k| around[*k].len() == 1)
+        .count();
+    Ok(())
 }
 
 struct CcNet {
@@ -884,7 +864,8 @@ fn refine_once(
     level: usize,
     base_step: u64,
     input_symmetric: bool,
-) -> Result<(WorkCage, usize, bool), String> {
+    parity: &mut ParityReport,
+) -> Result<WorkCage, String> {
     let around = work.around();
     let mut split_edges: BTreeSet<Key> = BTreeSet::new();
     for (fi, quad) in work.faces.iter().enumerate() {
@@ -896,11 +877,9 @@ fn refine_once(
     }
 
     let sym = detect_x_symmetry(work);
-    let (expanded, broke_sym) = if spec.mode == SubdivideMode::X2 {
-        solve_2x_parity(work, &around, sym.as_ref(), &mut split_edges)?
-    } else {
-        (0, false)
-    };
+    if spec.mode == SubdivideMode::X2 {
+        solve_2x_parity(work, &around, sym.as_ref(), &mut split_edges, parity)?;
+    }
 
     let mut cc = compute_cc_net(work, &around, spec.smooth, spec.preserve_boundary);
     if let Some(ref s) = sym {
@@ -972,7 +951,7 @@ fn refine_once(
         snap_x_symmetry(&mut next_work, work.positions.len(), spec.mode, spec.mirror);
     }
 
-    Ok((next_work, expanded, broke_sym))
+    Ok(next_work)
 }
 
 fn validate_spec(cage: &Cage, spec: &SubdivideRegionSpec) -> Result<BTreeSet<usize>, String> {
@@ -1078,18 +1057,26 @@ fn build_subdivide_report(
     refined_faces: &[u64],
     transition_faces: &[u64],
     new_vertices: &[u64],
-    total_parity_expanded: usize,
-    any_broke_sym: bool,
+    parity: &ParityReport,
     before: &Value,
     after: &Value,
 ) -> Value {
     let mut warnings: Vec<String> = Vec::new();
-    if total_parity_expanded > 0 {
+    if parity.expanded > 0 {
         warnings.push(format!(
-            "2x parity closure expanded {total_parity_expanded} additional transition face(s)"
+            "2x parity closure expanded {} additional transition face(s)",
+            parity.expanded
         ));
     }
-    if any_broke_sym {
+    if parity.extra_rim_splits > 0 {
+        warnings.push(format!(
+            "2x split {} extra open rim edge(s) to keep all faces quadrilateral. An odd number of transition faces \
+             needed another split and could not pair within their region or along the mirror plane. \
+             Use mode=\"3x\" to keep unselected rim edges intact.",
+            parity.extra_rim_splits
+        ));
+    }
+    if parity.broke_symmetry {
         warnings.push("2x parity closure could not preserve exact X=0 symmetry for obstructed midline".into());
     }
     if let Some(aspect) = after["quad_aspect_max"].as_f64()
@@ -1106,7 +1093,7 @@ fn build_subdivide_report(
         "selected_faces": selected_faces,
         "refined_faces": refined_faces,
         "transition_faces": transition_faces,
-        "parity_expanded_faces": total_parity_expanded,
+        "parity_expanded_faces": parity.expanded,
         "faces_before": before["polygons"],
         "faces_after": after["polygons"],
         "points_before": before["points"],
@@ -1169,18 +1156,14 @@ pub fn subdivide_region(cage: &Cage, spec: &SubdivideRegionSpec) -> Result<(Sten
 
     let input_symmetric = detect_x_symmetry(&work).is_some();
     let base_step = element_id(&b"subdivide_region".iter().map(|&b| u64::from(b)).collect::<Vec<_>>());
-    let mut total_parity_expanded = 0usize;
-    let mut any_broke_sym = false;
+    let mut parity = ParityReport::default();
     for level in 1..=spec.levels {
-        let (next_work, expanded, broke_sym) = refine_once(&work, spec, level, base_step, input_symmetric)?;
-        if spec.mirror && broke_sym {
+        work = refine_once(&work, spec, level, base_step, input_symmetric, &mut parity)?;
+        if spec.mirror && parity.broke_symmetry {
             return Err(
                 "mirror=true: 2x parity closure cannot preserve exact X=0 symmetry for obstructed midline".into(),
             );
         }
-        total_parity_expanded += expanded;
-        any_broke_sym |= broke_sym;
-        work = next_work;
     }
     if spec.mirror && detect_x_symmetry(&work).is_none() {
         return Err("mirror=true: resulting cage violates X=0 bilateral symmetry".into());
@@ -1209,8 +1192,7 @@ pub fn subdivide_region(cage: &Cage, spec: &SubdivideRegionSpec) -> Result<(Sten
         &refined_faces,
         &transition_faces,
         &new_vertices,
-        total_parity_expanded,
-        any_broke_sym,
+        &parity,
         &before,
         &after,
     );

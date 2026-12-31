@@ -938,7 +938,7 @@ def _parse_seam_mask(
     seam: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector,
     keep_point: int | str | selection.Selector,
 ) -> NDArray[np.bool_]:
-    ids, _ = selection.chain_ids(geometry, seam, label="seam")
+    ids, closed = selection.chain_ids(geometry, seam, label="seam")
     seam_ids = packing.parse_uint64_ids(ids, name="seam", allow_empty=False)
     mesh_extract.validate_seam_ids(seam_ids)
     if isinstance(keep_point, str | Mapping):
@@ -952,7 +952,10 @@ def _parse_seam_mask(
         message = f"keep_point must be a single non-negative integer point ID, got {keep_point!r}"
         raise TypeError(message)
     keep_arr = packing.parse_uint64_ids(int(keep_point), name="keep_point", allow_empty=False, allow_scalar=True)
-    return mesh_extract.extract_mask_by_seam(transfer.tables(geometry), seam_ids, keep_arr)
+    named = isinstance(seam, Mapping) or selection.has_names(seam)
+    return mesh_extract.extract_mask_by_seam(
+        transfer.tables(geometry), seam_ids, keep_arr, closed=closed if named else None
+    )
 
 
 def _piece_rows(geometry: Geometry, *, split_seams: bool) -> tuple[list[list[int]], list[list[int]]]:
@@ -1026,14 +1029,18 @@ def extract_faces(  # noqa: PLR0913
     pieces: NonNegativeInt | Sequence[int] | None = None,
     split_seams: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Keep loose pieces, face IDs, a named region, a `Selector`, or one side of a seam.
+    """Keep loose pieces, face IDs, a named region, a `Selector`, or one side of a closed or rim-to-rim seam.
 
     Give `pieces` one or more numbers from `mesh.pieces` with the same `split_seams`. Grouping leaves the original
     point rows and their attributes separate. Use `mesh.weld` on the result to merge equal positions.
 
     `faces` accepts stable face IDs, face region names, or a face `Selector`. `seam` accepts ordered point IDs,
     named line(s), or an edge `Selector`, paired with `keep_point` (a point ID, landmark/line/face-region name,
-    or point `Selector`). Compacts surviving points, remaps `corner["point"]` and surviving `edge` rows, and
+    or point `Selector`). The seam must divide the mesh. Give a closed loop or an open line with both ends on
+    the open rim. Named lines and selectors use their own edges. A list of three or more IDs closes if its last
+    and first points share an interior edge. Give each ID once and choose a `keep_point` off the seam.
+
+    Compacts surviving points, remaps `corner["point"]` and surviving `edge` rows, and
     preserves all remaining point, corner, face, edge and whole attributes (filtering `whole["landmarks"]` to
     surviving faces).
 

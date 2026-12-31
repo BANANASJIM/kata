@@ -16,6 +16,7 @@ from kata.core import packing
 from kata.core.value import digest as value_digest
 from kata.kernels import native
 from kata.kernels.mesh import seam_curve
+from tests.algorithms.shape_fixtures import quad_grid
 
 
 def _dome(side: int = 5) -> tuple[np.ndarray, list[list[int]], list[int]]:
@@ -1495,6 +1496,40 @@ def test_extract_faces_drops_dangling_edges_and_removed_landmarks() -> None:
     np.testing.assert_array_equal(upper.edge["crease"], np.array([2.0], dtype=np.float32))
 
 
+def test_extract_faces_open_seam_between_rim_points() -> None:
+    grid = quad_grid(3, id_start=0)
+    left, report = mesh.extract_faces(grid, seam=[1, 4, 7], keep_point=0)
+    assert left.point["id"].tolist() == [0, 1, 3, 4, 6, 7]
+    assert left.face["id"].tolist() == [100, 102]
+    assert report["boundary_edges"] == 6
+
+    named, _ = mesh.tag_region(grid, "cut", line=[7, 4, 1])
+    right, _ = mesh.extract_faces(named, seam="cut", keep_point=8)
+    assert right.face["id"].tolist() == [101, 103]
+    assert right.edge["region/cut"].sum() == 2
+
+
+def test_extract_faces_open_seam_needs_two_rim_ends_and_two_sides() -> None:
+    with pytest.raises(ValueError, match=r"open seam.*rim.*9"):
+        mesh.extract_faces(quad_grid(4, id_start=0), seam=[1, 5, 9], keep_point=0)
+    sleeve = _open_quad_sleeve_rings(sides=4, rings=3)
+    with pytest.raises(ValueError, match="does not partition"):
+        mesh.extract_faces(sleeve, seam=[0, 4, 8], keep_point=1)
+
+
+def test_extract_faces_does_not_close_a_named_open_line_across_a_missing_segment() -> None:
+    sleeve = _open_quad_sleeve_rings(sides=4, rings=3)
+    named, _ = mesh.tag_region(sleeve, "arc", line=[4, 5, 6, 7])
+    with pytest.raises(ValueError, match="open seam"):
+        mesh.extract_faces(named, seam={"union": ["arc"]}, keep_point=0)
+
+
+def test_extract_faces_single_cut_edge() -> None:
+    strip, ids, faces = _two_quad_strip_uint64()
+    left, _ = mesh.extract_faces(strip, seam=ids[1:3], keep_point=ids[0])
+    np.testing.assert_array_equal(left.face["id"], faces[:1])
+
+
 def test_extract_faces_by_seam_and_recipe_replay(tmp_path: Path) -> None:
     sides = 6
     id_base = (1 << 63) + 500
@@ -1586,7 +1621,9 @@ def test_extract_faces_validation_errors() -> None:
         mesh.extract_faces(tube, seam=seam_ring)
     with pytest.raises(ValueError, match="together"):
         mesh.extract_faces(tube, keep_point=top_keep)
-    with pytest.raises(ValueError, match="at least 3"):
+    with pytest.raises(ValueError, match="at least two"):
+        mesh.extract_faces(tube, seam=seam_ring[:1], keep_point=top_keep)
+    with pytest.raises(ValueError, match="open seam"):
         mesh.extract_faces(tube, seam=seam_ring[:2], keep_point=top_keep)
     with pytest.raises(ValueError, match="duplicate"):
         mesh.extract_faces(tube, seam=[int(seam_ring[0]), int(seam_ring[1]), int(seam_ring[0])], keep_point=top_keep)

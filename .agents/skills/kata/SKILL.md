@@ -308,7 +308,7 @@ Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliv
 | `cap_holes` | step | Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding. | — |
 | `combine` | step | Join geometries into one mesh, optionally welding them where they meet, such as a head to a body at the neck. | `weld_tolerance_m: float >= 0 \| None` |
 | `cull_faces` | step | Remove faces occluded behind one or more cover geometries, such as skin hidden under layered clothes. | `mode: Literal['visibility', 'rays', 'inside']`, `clearance_m: float finite`, `max_distance_m: float >= 0 \| None`, `cone_deg: float [0, 90) \| None`, `coverage: float (0, 1]`, `margin_rings: int >= 0` |
-| `extract_faces` | step | Keep loose pieces, face IDs, a named region, a `Selector`, or one side of a seam. | `pieces: (int \| Sequence[int]) >= 0 \| None` |
+| `extract_faces` | step | Keep loose pieces, face IDs, a named region, a `Selector`, or one side of a closed or rim-to-rim seam. | `pieces: (int \| Sequence[int]) >= 0 \| None` |
 | `flip_caps` | step | Flip outer edges of interior three-face caps until none remain or caps repeat. | — |
 | `flip_faces` | step | Turn faces over, so that they look the other way: reverse their winding and flip their normals. | — |
 | `intersecting_faces` | query | Where a surface passes through itself, or through `b`: pairs of stable face IDs, each pair once. | `touch: float finite \| None` |
@@ -540,7 +540,7 @@ Polygon cage queries and edits addressed by stable point and face IDs, or by the
 | `ring_insert` | step | Insert an edge loop: cut the whole strip of quads that a seed edge crosses, at a fraction along that edge. | `fraction: float (0, 1)` |
 | `ring_remove` | step | Remove an edge loop: dissolve a line of points between two strips of quads. | — |
 | `roll_in` | step | Grow new rows of quads from an opening, through rings you draw, and close them off at the end. | `offsets: Sequence[Sequence[tuple[float, float, float]]] finite` |
-| `subdivide_region` | step | Locally subdivide selected pure-quad faces with all-quad transition templates and zero T-junctions. | `levels: int [1, 3]`, `mode: Literal['3x', '2x']` |
+| `subdivide_region` | step | Refine selected quads without T-junctions. Use `3x` to limit transitions to edge neighbors. | `levels: int [1, 3]`, `mode: Literal['3x', '2x']` |
 | `surface_layer` | step | Copy selected faces into a new region translated by offset. | `offset: tuple[float, float, float] finite` |
 | `trace_loop` | query | List the points of a named line in order, or trace a quad edge loop or face ring from a seed edge. | `mode: Literal['loop', 'ring']` |
 
