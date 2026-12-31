@@ -1712,7 +1712,8 @@ impl Goal<'_> {
         let hits = search.as_mut().map_or(Ok(Vec::new()), |s| s.hits(self, grid, &pos))?;
         let between = self.between(grid, &pos, &hits);
         let prior = self.prior(stage, &self.lies(grid, &hits, &between));
-        let guard = (searching || self.constrained.contains(&true)).then(|| Guard::new(self, grid, output, searching));
+        let guard = (searching || self.settings.settle && !self.lines.is_empty() || self.constrained.contains(&true))
+            .then(|| Guard::new(self, grid, output, searching));
         let mut aims = Vec::new();
         let mut firmness = vec![1.; self.point_goals.len()];
         let mut meet_firm: Vec<Vec<f64>> = meets.iter().map(|m| vec![1.; m.pairs.len()]).collect();

@@ -320,8 +320,9 @@ impl<'a, 'c> Guard<'a, 'c> {
         let cage = self.goal.cage;
         let checked = |face: &usize| self.everywhere || self.goal.constrained[*face];
         let mut tight = folding_controls(cage, &self.grid.surface, (x, next), (pos, at), checked);
+        // Without settle, a curve can roll a loose part back on itself, as when closing a slit.
         for (i, face) in cage.faces.iter().enumerate() {
-            if checked(&i) && nonconvex(face, next) && !nonconvex(face, x) {
+            if (checked(&i) || self.goal.settings.settle) && nonconvex(face, next) && !nonconvex(face, x) {
                 blame(&mut tight, i, face.iter().copied());
             }
         }
@@ -333,6 +334,9 @@ impl<'a, 'c> Guard<'a, 'c> {
                 blame(&mut tight, *parent, contributors(self.output, face));
             }
             self.cross(x, next, &mut tight);
+            return tight;
+        }
+        if !self.everywhere && !self.goal.constrained.contains(&true) {
             return tight;
         }
         // The following stage may have no residual and never take a step of its own.
