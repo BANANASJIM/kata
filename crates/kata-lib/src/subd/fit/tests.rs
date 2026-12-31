@@ -130,7 +130,8 @@ fn audit_finds_reversed_triangles_inside_quads_by_stable_id() {
     x[24].x = 0.053_607;
     let look = Look::new(&goal, &grid, &[], &x).expect("look");
     let mut report = goal.audit(&look, None).expect("audit");
-    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+    goal.review(&look, &cage.positions, &Course::default(), &mut report)
+        .expect("review");
     assert_eq!(report["folded_face_ids"], json!([cage.face_ids[15], cage.face_ids[21]]));
 }
 
@@ -195,7 +196,8 @@ fn audit_names_saved_triangles_that_collapsed() {
     x[12] = x[13];
     let look = Look::new(&goal, &grid, &[], &x).expect("look");
     let mut report = goal.audit(&look, None).expect("audit");
-    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+    goal.review(&look, &cage.positions, &Course::default(), &mut report)
+        .expect("review");
     assert_eq!(report["folded_face_ids"], json!([cage.face_ids[6], cage.face_ids[10]]));
 }
 
@@ -454,7 +456,8 @@ fn mirrored_fold_and_compressed_support_edge_name_the_nearby_curve() {
     let look = Look::new(&goal, &grid, &sites, &x).expect("look");
     assert_eq!(goal.nearest(&look.tracks, (x[21] + x[22]) / 2.), Some("ear"));
     let mut report = goal.audit(&look, None).expect("report");
-    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+    goal.review(&look, &cage.positions, &Course::default(), &mut report)
+        .expect("review");
     let warnings = report["warnings"].to_string();
     assert_eq!(warnings.matches("point_ids").count(), 1, "{warnings}");
     assert!(
@@ -515,7 +518,8 @@ fn sealed_rows_can_compress_but_must_not_cross_even_within_tolerance() {
         }
         let look = Look::new(&goal, &grid, &[], &x).expect("look");
         let mut report = goal.audit(&look, None).expect("report");
-        goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+        goal.review(&look, &cage.positions, &Course::default(), &mut report)
+            .expect("review");
         let warnings = report["warnings"].to_string();
         assert!(!warnings.contains("support rows"), "{warnings}");
         assert_eq!(warnings.contains("meets[0]"), crossed, "{warnings}");
@@ -584,7 +588,8 @@ fn mirrored_negative_x_fold_names_the_mirrored_curve_in_folded_warning() {
     }
     let look = Look::new(&goal, &grid, &sites, &x).expect("look");
     let mut report = goal.audit(&look, None).expect("audit");
-    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+    goal.review(&look, &cage.positions, &Course::default(), &mut report)
+        .expect("review");
     let folded = report["folded_face_ids"].as_array().expect("folded_face_ids");
     assert!(!folded.is_empty(), "expected -X folded faces: {report}");
     for id in folded {
@@ -618,7 +623,8 @@ fn bunched_reports_compression_along_a_sealed_chain_at_a_shared_corner() {
     x[7].x = x[6].x + 0.001;
     let look = Look::new(&goal, &grid, &[], &x).expect("look");
     let mut report = goal.audit(&look, None).expect("audit");
-    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+    goal.review(&look, &cage.positions, &Course::default(), &mut report)
+        .expect("review");
     let warnings = report["warnings"].to_string();
     assert!(
         warnings.contains("support rows bunch together")
@@ -630,7 +636,8 @@ fn bunched_reports_compression_along_a_sealed_chain_at_a_shared_corner() {
     cross[12].y = cross[7].y + 0.001;
     let look = Look::new(&goal, &grid, &[], &cross).expect("look");
     let mut report = goal.audit(&look, None).expect("audit");
-    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+    goal.review(&look, &cage.positions, &Course::default(), &mut report)
+        .expect("review");
     assert!(!report["warnings"].to_string().contains("support rows"), "{report}");
 }
 
@@ -654,7 +661,8 @@ fn meet_warnings_use_local_edge_tolerances_when_tolerance_is_omitted() {
             .collect();
         let look = Look::new(&goal, &grid, &[], &x).expect("look");
         let mut report = goal.audit(&look, None).expect("audit");
-        goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+        goal.review(&look, &cage.positions, &Course::default(), &mut report)
+            .expect("review");
         let warnings = report["warnings"].to_string();
         (warnings.contains("meets[0]"), warnings.contains("meets[1]"))
     };
@@ -1075,7 +1083,8 @@ fn cage_crossings_catches_control_cage_self_intersection_when_limit_surface_is_c
     x[12].z = 0.011;
     let look = Look::new(&goal, &grid, &[], &x).expect("look");
     let mut report = goal.audit(&look, None).expect("audit");
-    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+    goal.review(&look, &cage.positions, &Course::default(), &mut report)
+        .expect("review");
 
     assert_eq!(report["crossings"], json!([]));
     let cage_crossings = report["cage_crossings"].as_array().expect("cage_crossings");
@@ -1122,7 +1131,8 @@ fn cage_crossings_suppresses_on_start_handles_mixed_polygons_and_deduplicates_mi
     let grid = goal.sample(2).expect("grid");
     let look = Look::new(&goal, &grid, &[], &cage.positions).expect("look");
     let mut report = goal.audit(&look, None).expect("audit");
-    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+    goal.review(&look, &cage.positions, &Course::default(), &mut report)
+        .expect("review");
     let entries = report["cage_crossings"].as_array().expect("cage_crossings");
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["on_start"], json!(true));
@@ -1149,7 +1159,7 @@ fn cage_crossings_suppresses_on_start_handles_mixed_polygons_and_deduplicates_mi
     let mlook = Look::new(&mixed_goal, &mixed_grid, &[], &mx).expect("mixed look");
     let mut mreport = mixed_goal.audit(&mlook, None).expect("mixed audit");
     mixed_goal
-        .review(&mlook, &mixed_cage.positions, &[], &mut mreport)
+        .review(&mlook, &mixed_cage.positions, &Course::default(), &mut mreport)
         .expect("mixed review");
     let mcross = mreport["cage_crossings"].as_array().expect("mixed cage_crossings");
     assert_eq!(mcross.len(), 1);
@@ -1181,7 +1191,7 @@ fn cage_crossings_suppresses_on_start_handles_mixed_polygons_and_deduplicates_mi
     let slook = Look::new(&sym_goal, &sym_grid, &[], &sx).expect("sym look");
     let mut sreport = sym_goal.audit(&slook, None).expect("sym audit");
     sym_goal
-        .review(&slook, &sym_cage.positions, &[], &mut sreport)
+        .review(&slook, &sym_cage.positions, &Course::default(), &mut sreport)
         .expect("sym review");
     let scross = sreport["cage_crossings"].as_array().expect("sym cage_crossings");
     assert_eq!(scross.len(), 1);
@@ -1469,7 +1479,7 @@ fn cage_crossings_keeps_symmetric_midline_straddling_quads_under_mirror() {
             let grid = goal.sample(2).expect("grid");
             let look = Look::new(&goal, &grid, &[], moved_x).expect("look");
             let mut report = goal.audit(&look, None).expect("audit");
-            goal.review(&look, &mesh_cage.positions, &[], &mut report)
+            goal.review(&look, &mesh_cage.positions, &Course::default(), &mut report)
                 .expect("review");
             let entries = report["cage_crossings"].as_array().expect("cage_crossings");
             assert!(

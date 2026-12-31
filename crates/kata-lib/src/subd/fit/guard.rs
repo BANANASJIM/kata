@@ -1,6 +1,6 @@
 //! Local step damping on the working grid and the surface that will be saved.
-use super::{Cage, Edge, Goal, Grid, Surface, apply, double, float, meets::Meet, report};
-use glam::{DMat3, DVec3};
+use super::{Cage, Edge, Goal, Grid, Surface, apply, double, float, held::Tight, meets::Meet, report};
+use glam::DVec3;
 use std::collections::BTreeSet;
 
 /// Edges of the cage around a place that would turn over within which the others slow down for it, and how often a step
@@ -10,7 +10,7 @@ pub(super) const HALVINGS: usize = 6;
 /// Edges of the cage around a hard constraint within which a pull by curves must not turn a triangle over. Found by
 /// trial: a curve that runs one row past a fixed half of a flat sheet turns over 450 triangles with 0, 262 with 1, 6 with
 /// 2 and none with 3. The mouths and ears of three heads come out alike with 0 to 3, so it stays small.
-const TIGHT: usize = 2;
+pub(super) const TIGHT: usize = 2;
 /// Minimum fraction of projected triangle area retained in one step.
 const MIN_STEP_AREA: f64 = 0.1;
 
@@ -45,6 +45,13 @@ pub(in crate::subd) fn preserves_faces(faces: &[Vec<usize>], x: &[DVec3], y: &[D
     !faces.iter().any(|face| Orientation::Step.reversed(face, x, y))
 }
 
+/// Note a face that would turn over at each of the controls that move it.
+fn blame(tight: &mut Tight, face: usize, controls: impl IntoIterator<Item = usize>) {
+    for i in controls {
+        tight.entry(i).or_default().insert(face);
+    }
+}
+
 /// Controls of the `checked` cage faces that turn over from the first controls and samples to the second.
 pub(super) fn folding_controls(
     cage: &Cage,
@@ -52,17 +59,18 @@ pub(super) fn folding_controls(
     (x, y): (&[DVec3], &[DVec3]),
     (before, after): (&[DVec3], &[DVec3]),
     checked: impl Fn(&usize) -> bool,
-) -> BTreeSet<usize> {
+) -> Tight {
     let turned = |face: &[usize], x: &[DVec3], y: &[DVec3]| Orientation::Step.reversed(face, x, y);
-    let faces = cage.faces.iter().enumerate();
-    let mut tight: BTreeSet<_> = faces
-        .filter(|(i, face)| checked(i) && turned(face, x, y))
-        .flat_map(|(_, face)| face)
-        .copied()
-        .collect();
-    let samples = surface.faces.iter().zip(&surface.parents);
-    for (face, _) in samples.filter(|(face, parent)| checked(parent) && turned(face, before, after)) {
-        tight.extend(contributors(surface, face));
+    let mut tight = Tight::new();
+    for (i, face) in cage.faces.iter().enumerate() {
+        if checked(&i) && turned(face, x, y) {
+            blame(&mut tight, i, face.iter().copied());
+        }
+    }
+    for (face, parent) in surface.faces.iter().zip(&surface.parents) {
+        if checked(parent) && turned(face, before, after) {
+            blame(&mut tight, *parent, contributors(surface, face));
+        }
     }
     tight
 }
@@ -94,14 +102,8 @@ impl Goal<'_> {
     /// Cage faces beside a hard constraint, where a pull without room turns triangles over. Elsewhere narrow rows, as of
     /// lids and lips, fold on the way to their curves and open again, or roll through more than a right angle.
     pub(super) fn beside_constraints(&self) -> Vec<bool> {
-        let mut near: Vec<_> = (0..self.free.len())
-            .map(|i| self.settings.settle || self.free[i] != DMat3::IDENTITY || self.compliance[i] < 1.)
-            .collect();
-        for point in &self.point_goals {
-            near[point.control] = true;
-        }
-        let chains = self.meet_chains.iter().flat_map(|(a, b)| [a, b]);
-        for &i in chains.chain(self.locks.controls()).flatten() {
+        let mut near = vec![false; self.free.len()];
+        for i in self.constraints().into_iter().flat_map(|(_, on)| on) {
             near[i] = true;
         }
         if let Some(twins) = &self.twins {
@@ -177,6 +179,15 @@ fn contributors(surface: &Surface, face: &[usize]) -> impl Iterator<Item = usize
         .map(|c| c.0)
 }
 
+/// A move that turns nothing over.
+pub(super) struct Step {
+    pub(super) x: Vec<DVec3>,
+    pub(super) at: Vec<DVec3>,
+    /// Part of the wanted move that each control made, and for the slowed ones the faces that would have turned over.
+    pub(super) part: Vec<f64>,
+    pub(super) because: Tight,
+}
+
 impl<'a, 'c> Guard<'a, 'c> {
     pub(super) fn new(goal: &'a Goal<'c>, grid: &'a Grid, output: &'a Grid, everywhere: bool) -> Self {
         let mut controls = goal.rest.clone();
@@ -195,7 +206,7 @@ impl<'a, 'c> Guard<'a, 'c> {
         }
     }
 
-    fn blocked(&self, x: &[DVec3], pos: &[DVec3], next: &[DVec3], at: &[DVec3], limit: StepLimit) -> BTreeSet<usize> {
+    fn blocked(&self, x: &[DVec3], pos: &[DVec3], next: &[DVec3], at: &[DVec3], limit: StepLimit) -> Tight {
         let cage = self.goal.cage;
         let checked = |face: &usize| self.everywhere || self.goal.constrained[*face];
         let mut tight = folding_controls(cage, &self.grid.surface, (x, next), (pos, at), checked);
@@ -203,7 +214,7 @@ impl<'a, 'c> Guard<'a, 'c> {
         rounded(&mut saved);
         for (i, face) in cage.faces.iter().enumerate().filter(|(i, _)| checked(i)) {
             if self.goal.orientation(i).reversed(face, &self.controls, &saved) {
-                tight.extend(face);
+                blame(&mut tight, i, face.iter().copied());
             }
         }
         // The following stage may have no residual and never take a step of its own.
@@ -216,14 +227,14 @@ impl<'a, 'c> Guard<'a, 'c> {
             if orientation.reversed(face, &self.samples, &samples)
                 || (!self.goal.point_goals.is_empty() && orientation.reversed(&opposite, &self.samples, &samples))
             {
-                tight.extend(contributors(self.output, face));
+                blame(&mut tight, parent, contributors(self.output, face));
             }
         }
         if matches!(limit, StepLimit::Settle) {
             let folded = self.goal.folds(self.output, &samples, report::BACK);
             for (face, parent) in self.output.faces.iter().zip(&self.output.parents) {
                 if folded.contains(parent) {
-                    tight.extend(contributors(self.output, face));
+                    blame(&mut tight, *parent, contributors(self.output, face));
                 }
             }
         }
@@ -235,7 +246,15 @@ impl<'a, 'c> Guard<'a, 'c> {
                 let after_signed = (pa - pb).dot(pair.normal);
                 let rounding = f64::from(f32::EPSILON) * pa.length().max(pb.length()).max(1.0) * 4.0;
                 if after_signed < -rounding && (before_signed >= -rounding || after_signed < before_signed) {
-                    tight.extend(pair.row_diff.iter().map(|&(i, _)| i));
+                    let of_pair = |i: &usize| pair.row_diff.iter().any(|c| c.0 == *i);
+                    for (i, face) in cage
+                        .faces
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, face)| face.iter().any(of_pair))
+                    {
+                        blame(&mut tight, i, face.iter().copied().filter(|i| of_pair(i)));
+                    }
                 }
             }
         }
@@ -243,18 +262,13 @@ impl<'a, 'c> Guard<'a, 'c> {
     }
 
     /// Slow the controls around a face that would turn over, so a tight spot neither tears nor holds back the rest.
-    pub(super) fn careful(
-        &self,
-        x: &[DVec3],
-        pos: &[DVec3],
-        dx: &[DVec3],
-        limit: StepLimit,
-    ) -> (Vec<DVec3>, Vec<DVec3>, Vec<f64>) {
+    pub(super) fn careful(&self, x: &[DVec3], pos: &[DVec3], dx: &[DVec3], limit: StepLimit) -> Step {
         let mut part = match limit {
             StepLimit::Distance(most) => dx.iter().map(|d| (most / d.length()).min(1.)).collect(),
             StepLimit::Guides | StepLimit::Settle => vec![1.; x.len()],
         };
         let edges = std::cell::LazyCell::new(|| self.goal.cage.edges());
+        let mut because = Tight::new();
         for round in 0.. {
             if round > 0 || matches!(limit, StepLimit::Distance(_)) {
                 slow_neighbors(&edges, &mut part);
@@ -267,11 +281,17 @@ impl<'a, 'c> Guard<'a, 'c> {
             self.goal.locks.project(&self.goal.cage.positions, &mut next);
             let at = self.grid.surface.positions(&next);
             let mut tight = self.blocked(x, pos, &next, &at, limit);
-            tight.retain(|&i| part[i] > 0.);
+            tight.retain(|&i, _| part[i] > 0.);
             if tight.is_empty() {
-                return (next, at, part);
+                return Step {
+                    x: next,
+                    at,
+                    part,
+                    because,
+                };
             }
-            for i in tight {
+            for (i, faces) in tight {
+                because.entry(i).or_default().extend(faces);
                 part[i] = if round < HALVINGS { part[i] / 2. } else { 0. };
             }
         }

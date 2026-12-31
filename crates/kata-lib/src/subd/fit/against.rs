@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::report::{Bends, FAR, Look, PLACES, Track, about, list};
 use super::{
     AROUND, Goal, Grid, Hit, PARTNER, Probe, SETTLED_M, TOLERANCE, apply, float,
+    held::Course,
     lines::{Line, Site, Start},
 };
 use crate::project::Projector;
@@ -526,9 +527,8 @@ impl Goal<'_> {
         }))
     }
 
-    /// Why the surface is not where the target is, and the furthest that it stopped short of it. `held` are controls that
-    /// stopped before faces turned over.
-    pub(super) fn apart(&self, look: &Look, held: &BTreeSet<usize>) -> Result<(Vec<String>, f64), String> {
+    /// Why the surface is not where the target is, and the furthest that it stopped short of it.
+    pub(super) fn apart(&self, look: &Look, course: &Course) -> Result<(Vec<String>, f64), String> {
         let (mut out, mut most) = (Vec::new(), 0.);
         if self.targets.is_empty() {
             return Ok((out, most));
@@ -568,7 +568,7 @@ impl Goal<'_> {
         }
         let stuck = |place: &Place| {
             let face = &self.cage.faces[look.grid.probes[place.probe].polygon];
-            face.iter().any(|i| held.contains(i))
+            face.iter().any(|i| course.stopped.held.contains_key(i))
         };
         let (stopped, free): (Vec<_>, Vec<_>) = late.into_iter().partition(|(place, _)| stuck(place));
         let mut parts = BTreeMap::<&str, &Place>::new();

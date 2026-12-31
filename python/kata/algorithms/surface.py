@@ -1566,8 +1566,9 @@ def subd_fit(  # noqa: PLR0913
       groups, with matching locks across x = 0 under `mirror`. `max_residual_m` in the report is the largest miss.
     - `point["stiffness"]` of the cage damps the move and holds controls at 1, unless `respect_stiffness=False`.
 
-    Beside a constraint the pull stops short where a triangle would turn over; move the goal closer or free nearby
-    controls. `settle=True` reduces the remaining misses of curves and points, and guards the whole cage like that.
+    Beside a constraint, one of `points` too, the pull stops short where a triangle would turn over, and a warning names
+    the constraint; free it, or move the goal closer. `settle=True` reduces the remaining misses of curves and points,
+    and guards the whole cage like that.
 
     **Stages**, seldom needed, go from coarse to fine. The `level` of the last one is that of the report. `bend` smooths
     the move and leaves affine changes free, `stretch` resists differences in how far neighbors move. `fair` and `hinge`

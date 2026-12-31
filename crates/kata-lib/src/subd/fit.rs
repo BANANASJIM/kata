@@ -8,6 +8,8 @@ mod fair;
 mod guard;
 pub(super) use guard::preserves_faces;
 use guard::{Guard, StepLimit, rounded};
+mod held;
+use held::{Course, Leg, Stopped};
 mod hinge;
 mod lines;
 mod meets;
@@ -1659,6 +1661,15 @@ impl Goal<'_> {
         out
     }
 
+    fn tightest(&self, sites: &[Site], meets: &[meets::Meet]) -> f64 {
+        sites
+            .iter()
+            .map(|site| site.tolerance)
+            .chain(self.point_goals.iter().map(|pg| pg.tolerance))
+            .chain(meets.iter().flat_map(|m| m.pairs.iter().map(|p| p.tolerance)))
+            .fold(f64::INFINITY, f64::min)
+    }
+
     /// Pull the cage from `x` for one stage. Without a `search` only the curves and pinned points count.
     fn optimize(
         &self,
@@ -1668,12 +1679,12 @@ impl Goal<'_> {
         sites: &[Site],
         x: &mut Vec<DVec3>,
         run_settle: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<(Value, Stopped), String> {
         let (grid, output) = grids;
         let meets = self.build_meets(grid);
         let searching = search.is_some();
         let mut trace = Vec::new();
-        let mut held = Vec::new();
+        let mut stopped = Stopped::default();
         let mut pos = grid.surface.positions(x);
         let hits = search.as_mut().map_or(Ok(Vec::new()), |s| s.hits(self, grid, &pos))?;
         let between = self.between(grid, &pos, &hits);
@@ -1683,13 +1694,11 @@ impl Goal<'_> {
         let mut firmness = vec![1.; self.point_goals.len()];
         let mut meet_firm: Vec<Vec<f64>> = meets.iter().map(|m| vec![1.; m.pairs.len()]).collect();
         let mut settled_down = false;
-        let tightest = sites
-            .iter()
-            .map(|site| site.tolerance)
-            .chain(self.point_goals.iter().map(|pg| pg.tolerance))
-            .chain(meets.iter().flat_map(|m| m.pairs.iter().map(|p| p.tolerance)))
-            .fold(f64::INFINITY, f64::min);
-        let settled = if searching { SETTLED_M } else { SETTLED * tightest };
+        let settled = if searching {
+            SETTLED_M
+        } else {
+            SETTLED * self.tightest(sites, &meets)
+        };
         for k in 0..stage.iterations {
             aims = self.aims(stage, sites, x, aims, k >= TURNS);
             let mut point_short = false;
@@ -1743,15 +1752,15 @@ impl Goal<'_> {
                     } else {
                         StepLimit::Guides
                     };
-                    let (next, at, part) = guard.careful(x, &pos, &dx, limit);
-                    held = stopped(&part, &dx);
-                    (next, at)
+                    let step = guard.careful(x, &pos, &dx, limit);
+                    stopped = Stopped::new(x, &dx, &step.part, step.because);
+                    (step.x, step.at)
                 },
             );
             let step = x.iter().zip(&next).map(|(p, q)| p.distance(*q)).fold(0., f64::max);
             trace.push(step);
             (*x, pos) = (next, at);
-            if !held.is_empty() && step < SETTLED_M && !searching {
+            if !stopped.held.is_empty() && step < SETTLED_M && !searching {
                 break;
             }
             if max < settled && done {
@@ -1768,8 +1777,9 @@ impl Goal<'_> {
         if let Some(twins) = &self.twins {
             twins.even(x, &self.free);
         }
-        let held: Vec<_> = held.into_iter().map(|i| self.cage.point_ids[i]).collect();
-        Ok(json!({"stage":stage,"max_steps_m":trace,"held_point_ids":held,"settled":settled_down}))
+        let held: Vec<_> = stopped.held.keys().map(|&i| self.cage.point_ids[i]).collect();
+        let told = json!({"stage":stage,"max_steps_m":trace,"held_point_ids":held,"settled":settled_down});
+        Ok((told, stopped))
     }
 }
 
@@ -1825,12 +1835,6 @@ const fn term((row, metric, goal): &(Row, DMat3, DVec3)) -> Term<'_> {
         metric: *metric,
         goal: *goal,
     }
-}
-
-fn stopped(part: &[f64], dx: &[DVec3]) -> Vec<usize> {
-    (0..part.len())
-        .filter(|&i| part[i] == 0. && dx[i].length() > SETTLED_M)
-        .collect()
 }
 
 fn longest(steps: &[DVec3]) -> f64 {
@@ -1903,7 +1907,7 @@ struct Pulled {
     grid: Grid,
     sites: Vec<Site>,
     near: Vec<DVec3>,
-    history: Vec<Value>,
+    course: Course,
     search: Option<Search>,
 }
 
@@ -1918,11 +1922,12 @@ impl Goal<'_> {
         let mut x = self.initial();
         let search = target.map(|target| Search::new(target, self, grid.probes.len()));
         let mut search = search.transpose()?;
-        let mut history = Vec::new();
+        let mut course = Course::default();
         // Let the curves bring the cage near before the closest points of a target count.
         if search.is_some() && self.settings.guided() {
             let alone = &self.settings.schedule(false)[0];
-            history.push(self.optimize(None, alone, (&grid, &grid), &sites, &mut x, self.settings.settle)?);
+            let (told, _) = self.optimize(None, alone, (&grid, &grid), &sites, &mut x, self.settings.settle)?;
+            course.history.push(told);
         }
         if target.is_some() {
             self.facing(&grid, &x)?;
@@ -1937,21 +1942,18 @@ impl Goal<'_> {
                 other = (grid, sites);
                 (&other.0, &other.1)
             };
-            history.push(self.optimize(
-                search.as_mut(),
-                stage,
-                (current, &grid),
-                sites,
-                &mut x,
-                self.settings.settle,
-            )?);
+            let settle = self.settings.settle;
+            let (told, stopped) = self.optimize(search.as_mut(), stage, (current, &grid), sites, &mut x, settle)?;
+            course.history.push(told);
+            course.stopped = stopped;
         }
+        course.legs.push((Leg::Pull, x.clone()));
         Ok(Pulled {
             x,
             grid,
             sites,
             near,
-            history,
+            course,
             search,
         })
     }
@@ -1967,7 +1969,7 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
         grid,
         sites,
         near,
-        history,
+        mut course,
         search,
     } = goal.pull(target)?;
     let level = grid.level;
@@ -1978,12 +1980,10 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
         let delta: Vec<_> = (0..x.len())
             .map(|i| (x[i] - cage.positions[i]) * goal.compliance[i])
             .collect();
-        let (next, _, _) =
-            post_guard
-                .as_ref()
-                .expect("post guard")
-                .careful(&cage.positions, &start_pos, &delta, StepLimit::Guides);
-        x = next;
+        let damped = cage.positions.iter().zip(&delta).map(|(p, d)| p + d).collect();
+        let guard = post_guard.as_ref().expect("post guard");
+        x = guard.careful(&cage.positions, &start_pos, &delta, StepLimit::Guides).x;
+        course.legs.extend([(Leg::Damp, damped), (Leg::DampGuard, x.clone())]);
     }
     let mut separation = None;
     if settings.separate.is_some() {
@@ -1992,14 +1992,12 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
             let sep_dx: Vec<_> = (0..x.len()).map(|i| proposed[i] - x[i]).collect();
             if longest(&sep_dx) > 0. {
                 let cur_pos = grid.surface.positions(&x);
-                let (next, _, _) =
-                    post_guard
-                        .as_ref()
-                        .expect("post guard")
-                        .careful(&x, &cur_pos, &sep_dx, StepLimit::Guides);
+                let guard = post_guard.as_ref().expect("post guard");
+                let next = guard.careful(&x, &cur_pos, &sep_dx, StepLimit::Guides).x;
                 let achieved = x.iter().zip(&next).map(|(a, b)| a.distance(*b)).fold(0., f64::max);
                 sep["max_move_m"] = json!(achieved);
                 x = next;
+                course.legs.push((Leg::Separate, x.clone()));
             }
             separation = Some(sep);
         }
@@ -2015,7 +2013,7 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
     result.normals = Some(crate::mesh::vertex_normals(&result.positions, &result.indices));
     let look = Look::new(&goal, &grid, &sites, &x)?;
     let mut report = goal.audit(&look, target)?;
-    goal.review(&look, &near, &history, &mut report)?;
+    goal.review(&look, &near, &course, &mut report)?;
     goal.report_locks(&x, &mut report);
     report["level"] = json!(level);
     report["whole"] = goal.moved();

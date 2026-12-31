@@ -1,5 +1,5 @@
 //! Reduce the remaining guide error while keeping the original smoothness terms active.
-use super::{DMat3, DVec3, Goal, Guard, Row, SETTLED_M, Site, StepLimit, apply, meets::Meet, term};
+use super::{DMat3, DVec3, Goal, Guard, Row, SETTLED_M, Site, StepLimit, apply, guard::Step, meets::Meet, term};
 
 const ROUNDS: usize = 8;
 const GAIN: f64 = 0.85;
@@ -109,7 +109,7 @@ impl Goal<'_> {
             guides.extend(self.meet_terms(meets, x, meet_firm));
             let terms: Vec<_> = guides.iter().chain(&tilts).chain(prior).map(term).collect();
             let dx = self.solve(&terms, x)?;
-            let (next, at, part) = guard.careful(x, &positions, &dx, StepLimit::Settle);
+            let Step { x: next, at, part, .. } = guard.careful(x, &positions, &dx, StepLimit::Settle);
             let previous = error;
             (worst, error) = self.errors(&anchors, &next);
             if round > 0 && error > previous * MAX_GROWTH {
