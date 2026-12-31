@@ -10,7 +10,18 @@ from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
-from kata.core.arguments import Finite, NonNegative, Positive, PositiveInt, Range, UnitInterval, Vec3, real
+from kata.core.arguments import (
+    AT_LEAST_ZERO,
+    UNIT,
+    Finite,
+    NonNegative,
+    Positive,
+    PositiveInt,
+    Range,
+    UnitInterval,
+    Vec3,
+    real,
+)
 from kata.core.value import Data, Geometry, Skeleton
 from kata.geometry import move
 from kata.kernels import native
@@ -1324,7 +1335,7 @@ def _rest_warnings(shift: Mapping[str, float], pushed: Mapping[str, str]) -> lis
     return told
 
 
-_Profile = Annotated[spring_kernel.Profiles, Range()]
+_NonNegativeProfile = Annotated[spring_kernel.Profiles, AT_LEAST_ZERO]
 
 
 @register(id="spring_bones", live=("skeleton", "chains", "colliders", "strands"))
@@ -1336,11 +1347,11 @@ def spring_bones(  # noqa: PLR0913
     strands: Geometry | None = None,
     base: Data | Mapping[str, Any] | None = None,
     collider_groups: Sequence[str] | Mapping[str, Sequence[str]] | None = None,
-    stiffness_force: _Profile | None = None,
-    drag_force: _Profile | None = None,
-    gravity_power: _Profile | None = None,
+    stiffness_force: _NonNegativeProfile | None = None,
+    drag_force: Annotated[spring_kernel.Profiles, UNIT] | None = None,
+    gravity_power: _NonNegativeProfile | None = None,
     gravity_dir: Vec3 = (0.0, -1.0, 0.0),
-    hit_radius: _Profile | None = None,
+    hit_radius: _NonNegativeProfile | None = None,
     limits: spring_kernel.LimitProfiles | None = None,
     center: str | None = None,
 ) -> tuple[Data, dict[str, Any]]:

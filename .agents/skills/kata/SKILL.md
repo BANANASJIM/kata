@@ -220,22 +220,22 @@ Deforming geometries and skeletons with smooth fields and per-vertex displacemen
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
 | `cage_bind` | step | Bind target `geometry` points to a tetrahedral or surface `cage`. | `method: Literal['auto', 'tet', 'mvc', 'green', 'surface']`, `exterior: Literal['rigid', 'affine']` |
-| `cage_deform` | step | Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`. | — |
-| `deform` | step | Deform a geometry with a resolved field `Data`, updating normals, morphs and any `rest` shape. | — |
-| `deform_field` | step | Resolve field terms and optional controls into a world-coordinate field Data. | — |
-| `deform_residual` | step | Add only the deformation that following supports did not already give a driven geometry. | — |
-| `deform_skeleton` | step | Move skeleton joints to follow a deformed skinned geometry and update inverse bind matrices. | — |
-| `displace` | step | Apply raw per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape. | `transport: Literal['surface', 'vertex']` |
+| `cage_deform` | step | Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`. | `gap: float >= 0 \| None`, `FoldPolicy.min_area_ratio: float finite`, `FoldPolicy.squashed: float finite` |
+| `deform` | step | Deform a geometry with a resolved field `Data`, updating normals, morphs and any `rest` shape. | `gap: float >= 0 \| None`, `FoldPolicy.min_area_ratio: float finite`, `FoldPolicy.squashed: float finite` |
+| `deform_field` | step | Resolve field terms and optional controls into a world-coordinate field Data. | `controls: Mapping[str, float] finite \| None` |
+| `deform_residual` | step | Add only the deformation that following supports did not already give a driven geometry. | `gap: float >= 0 \| None`, `FoldPolicy.min_area_ratio: float finite`, `FoldPolicy.squashed: float finite` |
+| `deform_skeleton` | step | Move skeleton joints to follow a deformed skinned geometry and update inverse bind matrices. | `tolerance: float >= 0` |
+| `displace` | step | Apply raw per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape. | `transport: Literal['surface', 'vertex']`, `gap: float >= 0 \| None`, `FoldPolicy.min_area_ratio: float finite`, `FoldPolicy.squashed: float finite` |
 | `displace_points` | query | Read-only query: where `points` `(N, 3)` would move under a resolved `field`. | — |
-| `envelope_relief` | step | Transfer smooth, silhouette-preserving relief from enclosed or nearby obstacle layers onto `geometry`. | — |
-| `geodesic_weights` | query | Compute surface weights for handles named by the caller, one column per handle. | `mode: Literal['harmonic', 'voronoi']` |
-| `harmonic_pose` | step | Re-pose an unrigged surface with harmonic handle weights and dual quaternion skinning. | `mode: Literal['harmonic', 'voronoi']` |
-| `patch_sculpt` | step | Lift, slide and roll a drifting crest on a rectangular quad patch. | `edge: Optional[Literal['left', 'right']]`, `normal_mode: Literal['row', 'surface']` |
-| `rbf_warp` | step | Warp a `Geometry` or `Skeleton` with a 3D sparse-landmark RBF + affine spatial warp. | `kernel: Literal['thin_plate', 'biharmonic', 'wendland']` |
-| `resolve_clearance` | step | Push overlapping layers clear of obstacles and report remaining vertex and face crossings. | — |
-| `surface_conform` | step | Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff. | `falloff: Literal['arap', 'poisson', 'harmonic']`, `transport: Literal['surface', 'vertex']` |
-| `surface_relax` | step | Relax `geometry` along `target` with optional X=0 symmetry and 1D feature-curve locks, preserving attributes. | `mode: Literal['laplacian', 'equalize', 'isotropic']`, `boundary: Literal['fix', 'slide', 'free']`, `transport: Literal['surface', 'vertex']` |
-| `transfer_morphs` | step | Refit the mouth shapes, blinks and other morphs of one character to another shape of the same mesh. | — |
+| `envelope_relief` | step | Transfer smooth, silhouette-preserving relief from enclosed or nearby obstacle layers onto `geometry`. | `thickness_m: float >= 0`, `reach_m: float > 0`, `blend_m: float >= 0`, `smooth_radius_m: float >= 0`, `bending_weight: float [0, 1]`, `relief_strength: float >= 0`, `preserve_silhouette: float [0, 1]`, `silhouette_radius_m: float > 0 \| None`, `inward_scale: float >= 0`, `max_outward_m: float >= 0 \| None`, `max_inward_m: float >= 0 \| None`, `min_clearance_m: float >= 0 \| None`, `ReliefGroup.thickness_m: float >= 0`, `ReliefGroup.reach_m: float > 0`, `ReliefGroup.blend_m: float >= 0`, `ReliefGroup.smooth_radius_m: float >= 0`, `ReliefGroup.bending_weight: float [0, 1]`, `ReliefGroup.relief_strength: float >= 0`, `ReliefGroup.preserve_silhouette: float [0, 1]`, `ReliefGroup.silhouette_radius_m: float > 0 \| None`, `ReliefGroup.inward_scale: float >= 0`, `ReliefGroup.weight: float >= 0` |
+| `geodesic_weights` | query | Compute surface weights for handles named by the caller, one column per handle. | `mode: Literal['harmonic', 'voronoi']`, `geodesic_band_m: float > 0 \| None` |
+| `harmonic_pose` | step | Re-pose an unrigged surface with harmonic handle weights and dual quaternion skinning. | `mode: Literal['harmonic', 'voronoi']`, `geodesic_band_m: float > 0 \| None` |
+| `patch_sculpt` | step | Lift, slide and roll a drifting crest on a rectangular quad patch. | `window: tuple[float, float, float, float] [0, 1]`, `radii: tuple[float, float] > 0`, `peak: tuple[float, float] finite`, `edge: Optional[Literal['left', 'right']]`, `height: float finite`, `slide: float finite`, `twist_deg: float finite`, `normal_mode: Literal['row', 'surface']`, `domain: tuple[float, float] [0, 1]` |
+| `rbf_warp` | step | Warp a `Geometry` or `Skeleton` with a 3D sparse-landmark RBF + affine spatial warp. | `kernel: Literal['thin_plate', 'biharmonic', 'wendland']`, `smoothing: float >= 0`, `support_radius: float > 0 \| None` |
+| `resolve_clearance` | step | Push overlapping layers clear of obstacles and report remaining vertex and face crossings. | `clearance_m: float >= 0`, `falloff_m: float >= 0`, `smooth_iters: int >= 0`, `max_shift_m: float > 0 \| None` |
+| `surface_conform` | step | Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff. | `falloff: Literal['arap', 'poisson', 'harmonic']`, `falloff_m: float > 0 \| None`, `iterations: int >= 0`, `transport: Literal['surface', 'vertex']`, `gap: float >= 0 \| None`, `FoldPolicy.min_area_ratio: float finite`, `FoldPolicy.squashed: float finite` |
+| `surface_relax` | step | Relax `geometry` along `target` with optional X=0 symmetry and 1D feature-curve locks, preserving attributes. | `iterations: int >= 0`, `step: float [0, 1]`, `mode: Literal['laplacian', 'equalize', 'isotropic']`, `max_aspect: float >= 1`, `corner_angle_deg: float [0, 180]`, `boundary: Literal['fix', 'slide', 'free']`, `max_slide_m: float > 0 \| None`, `min_normal_dot: float [-1, 1]`, `transport: Literal['surface', 'vertex']`, `gap: float >= 0 \| None`, `FoldPolicy.min_area_ratio: float finite`, `FoldPolicy.squashed: float finite` |
+| `transfer_morphs` | step | Refit the mouth shapes, blinks and other morphs of one character to another shape of the same mesh. | `regularization: float >= 0`, `zero_threshold: float >= 0` |
 
 ### `kata.algorithms.expression`
 
@@ -353,7 +353,7 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 | `rig_pose` | step | Sample two-axis coupling grids and apply their glide constraints. | — |
 | `rig_refit` | step | Resolve points, joint pivots, centers, regions, landmarks and weighted mixtures before moving any pivot. | — |
 | `sheet_chains` | step | Extract symmetry-paired radial/columnar spring-bone chains from a polygon garment sheet mesh. | `chains: int >= 1`, `bones_per_chain: int >= 1`, `symmetry_axis: Literal['x', 'y', 'z']`, `start: float [0, 1)` |
-| `spring_bones` | step | Make chains of joints sway, bounce and jiggle in a game engine: springs for hair, skirts, ears and tails. | `stiffness_force: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) finite \| None`, `drag_force: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) finite \| None`, `gravity_power: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) finite \| None`, `gravity_dir: tuple[float, float, float] finite`, `hit_radius: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) finite \| None` |
+| `spring_bones` | step | Make chains of joints sway, bounce and jiggle in a game engine: springs for hair, skirts, ears and tails. | `stiffness_force: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) >= 0 \| None`, `drag_force: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) [0, 1] \| None`, `gravity_power: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) >= 0 \| None`, `gravity_dir: tuple[float, float, float] finite`, `hit_radius: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) >= 0 \| None` |
 | `twist_chain` | step | Add evenly spaced twist joints from `parent` to its child joint, with VRM-1.0-valid roll/aim drivers. | `count: int >= 1`, `axis: Optional[Literal['X', 'Y', 'Z']]`, `weights: Sequence[float] [0, 1] \| None`, `mode: Literal['distal', 'proximal']` |
 | `world_matrices` | query | Return model matrices in joint order. | — |
 
@@ -380,8 +380,8 @@ Materials, per-face assignment, corner normals and outline normals. Import via `
 | `material_from_mtlx` | step | Convert an `.mtlx` XML text (typically from a Library preset asset) into a structured material Data value. | — |
 | `material_set` | step | Create or override fields of a structured `material/<name>` Data value (`open_pbr`, `kata_toon`, `draw`). | — |
 | `outline_normals` | step | Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`. | `widths: (float \| Mapping[str, float] \| Sequence[float]) >= 0 \| None`, `z_offsets: (float \| Mapping[str, float] \| Sequence[float]) [-3.4028234663852886e+38, 3.4028234663852886e+38] \| None` |
-| `recompute_normals` | step | Recompute unit `float32` `corner["normal"]` from polygon positions using corner-angle-weighted normals. | `angle_deg: float [0, 180.0] \| None` |
-| `transfer_proxy_normals` | step | Transfer smooth stylized shading normals from a proxy surface, analytic dome, or internal Laplacian proxy. | `blend: float [0, 1]`, `blend_weight: (float \| Sequence[float]) [0, 1] \| None`, `smooth_iters: int >= 0`, `max_distance_m: float >= 0 \| None`, `falloff_m: float >= 0`, `radial_center: tuple[float, float, float] finite \| None`, `radial_axes: tuple[float, float, float] > 0 \| None`, `min_dot: float [-1, 1] \| None`, `min_dot_softness: float >= 0`, `crease_angle_deg: float [0, 180.0] \| None`, `flow_up_axis: tuple[float, float, float] finite` |
+| `recompute_normals` | step | Recompute unit `float32` `corner["normal"]` from polygon positions using corner-angle-weighted normals. | `angle_deg: float [0, 180] \| None` |
+| `transfer_proxy_normals` | step | Transfer smooth stylized shading normals from a proxy surface, analytic dome, or internal Laplacian proxy. | `blend: float [0, 1]`, `blend_weight: (float \| Sequence[float]) [0, 1] \| None`, `smooth_iters: int >= 0`, `max_distance_m: float >= 0 \| None`, `falloff_m: float >= 0`, `radial_center: tuple[float, float, float] finite \| None`, `radial_axes: tuple[float, float, float] > 0 \| None`, `min_dot: float [-1, 1] \| None`, `min_dot_softness: float >= 0`, `crease_angle_deg: float [0, 180] \| None`, `flow_up_axis: tuple[float, float, float] finite` |
 
 ### `kata.algorithms.shape`
 
@@ -423,22 +423,22 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
-| `bind_chains` | step | Bind strands to chains of joints, optionally isolating weights by region or structure. | `isolate_by: Optional[Literal['structure', 'region']]`, `metric: Literal['euclidean', 'geodesic']` |
-| `bind_lines` | step | Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve. | — |
+| `bind_chains` | step | Bind strands to chains of joints, optionally isolating weights by region or structure. | `isolate_by: Optional[Literal['region', 'structure']]`, `metric: Literal['euclidean', 'geodesic']`, `falloff_m: float > 0`, `root_blend_m: float >= 0`, `smooth_iters: int >= 0`, `max_influences: int >= 1` |
+| `bind_lines` | step | Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve. | `rows: int >= 0` |
 | `bind_rigid` | step | Bind all points (or those in `region`) rigidly with weight 1.0 to a single named `joint`. | — |
-| `closest_points` | query | Find the nearest surface points and stable face IDs, optionally filtering by normal and distance. | — |
+| `closest_points` | query | Find the nearest surface points and stable face IDs, optionally filtering by normal and distance. | `max_angle_deg: float [0, 180] \| None`, `max_distance_m: float >= 0 \| None` |
 | `extend_joints` | step | Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights. | — |
-| `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse skinning weights. | — |
-| `pose_skin` | step | Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions. | — |
-| `skin_compress` | step | Rank influences and measure the loss at each supplied pose. | — |
-| `skin_correctives` | step | Store each inverse-skinned residual as a morph named after its sample. | — |
-| `skin_fit` | step | Fit weights to named skin samples (setting whole["joints"]), optionally within a face region. | — |
+| `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse skinning weights. | `limit: int [1, 2147483647]`, `iterations: int [0, 2147483647]`, `transform_iterations: int [0, 2147483647]`, `weight_iterations: int [0, 2147483647]`, `smooth: float >= 0`, `smooth_step: float >= 0`, `affine: float >= 0`, `affine_norm: float > 0`, `prior_lock: float [0, 1]` |
+| `pose_skin` | step | Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions. | `morphs: Mapping[str, float] finite \| None` |
+| `skin_compress` | step | Rank influences and measure the loss at each supplied pose. | `limit: int [1, 4]`, `min_weight: float [0, 1)` |
+| `skin_correctives` | step | Store each inverse-skinned residual as a morph named after its sample. | `base_morphs: (Mapping[str, float] \| Mapping[str, Mapping[str, float]]) finite \| None`, `threshold_m: (int \| float) >= 0` |
+| `skin_fit` | step | Fit weights to named skin samples (setting whole["joints"]), optionally within a face region. | `prior_m: float >= 0`, `limit: int [1, 4]`, `SkinBending.length_m: float > 0`, `SkinBending.normal_weight: float >= 0`, `SkinStrain.length_m: float > 0`, `SkinStrain.ceiling_m: float > 0`, `SkinStrain.target: float > 0`, `SkinStrain.ratio: tuple[float, float] > 0`, `SkinStrain.passes: Sequence[int] >= 1`, `SkinStrain.settle_m: float > 0 \| None` |
 | `skin_paint` | step | Replace rows by stable ID. Use joint names with a skeleton (setting whole["joints"]) or indices without one. | — |
 | `skin_report` | query | Measure point errors, stretch, surface gradients and bending against a reference. | — |
 | `skin_sample` | step | Pair solver or posed point IDs and positions with named skin transforms. | — |
-| `smooth_weights` | step | Laplacian 1-ring weight smoothing on original polygon adjacency, locking unselected vertices bit-for-bit. | — |
-| `strand_trial` | step | Try the springs in several poses and locate the deepest penetration of each chain in world space. | — |
-| `transfer_weights` | step | Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`. | `method: Literal['robust', 'closest']` |
+| `smooth_weights` | step | Laplacian 1-ring weight smoothing on original polygon adjacency, locking unselected vertices bit-for-bit. | `iterations: int >= 0`, `relax: float [0, 1]`, `limit: int >= 1` |
+| `strand_trial` | step | Try the springs in several poses and locate the deepest penetration of each chain in world space. | `over_s: float >= 0` |
+| `transfer_weights` | step | Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`. | `limit: int [1, 4]`, `method: Literal['robust', 'closest']`, `max_distance_ratio: float >= 0`, `max_normal_angle_deg: float [0, 180]` |
 
 ### `kata.algorithms.source`
 

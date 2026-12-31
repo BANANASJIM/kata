@@ -236,7 +236,7 @@ def test_rigid_fit_and_rigid_region_and_invalid_inputs() -> None:
     assert np.linalg.norm(w[4] - w[3]) == pytest.approx(np.linalg.norm(w[5] - w[3]), abs=1e-5)
 
     bad_cases: list[tuple[dict[str, Any], str]] = [
-        ({"extent": 0.0}, "positive"),
+        ({"extent": 0.0}, r"extent.*> 0"),
         ({"shape": [0, 1, 2]}, "positive"),
         ({"falloff": [1.0, 1.0]}, "ordered"),
         ({"frame": {"axes": [[1, 0, 0], [0, 2, 0], [0, 0, 1]]}}, "orthonormal"),
@@ -246,6 +246,20 @@ def test_rigid_fit_and_rigid_region_and_invalid_inputs() -> None:
         base_term: dict[str, Any] = {"at": {"point": [0, 0, 0]}, "extent": 1.0, "falloff": [0.0, 1.0]}
         with pytest.raises(ValueError, match=reason):
             deform.deform(badge, deform.deform_field(terms=[base_term | bad_term])[0])
+
+
+def test_folds_lists_required_fields_and_names_a_missing_one() -> None:
+    for step in ("deform", "deform_residual", "displace", "cage_deform", "surface_conform", "surface_relax"):
+        policy = kata.spec(step)["schemas"]["FoldPolicy"]
+        assert {key for key, field in policy.items() if field["required"]} == {"min_area_ratio", "squashed"}
+    g = _cylinder(1, (0, 1))
+    with pytest.raises(ValueError, match=r"folds.*min_area_ratio"):
+        deform.displace(g, delta=np.zeros_like(g.point["position"]), folds={"squashed": 0.1})
+
+
+def test_extent_rejects_a_boolean_even_though_it_can_be_converted_to_float() -> None:
+    with pytest.raises(TypeError, match=r"extent.*finite real number.*True"):
+        deform.deform_field(terms=[{"at": {"point": [0, 0, 0]}, "extent": True, "falloff": [0.5, 1]}])
 
 
 def test_displace_transports_morphs_handles_uv_seams_and_reports_folds() -> None:
@@ -1376,7 +1390,7 @@ def test_resolve_clearance_validation() -> None:
         deform.resolve_clearance(skin, obs_a, falloff_m=-0.01)
     with pytest.raises(ValueError, match="smooth_iters"):
         deform.resolve_clearance(skin, obs_a, smooth_iters=-1)
-    with pytest.raises(ValueError, match="smooth_iters"):
+    with pytest.raises(TypeError, match=r"smooth_iters.*integer >= 0.*True"):
         deform.resolve_clearance(skin, obs_a, smooth_iters=True)
     with pytest.raises(ValueError, match="max_shift_m"):
         deform.resolve_clearance(skin, obs_a, max_shift_m=0.0)
@@ -1882,6 +1896,25 @@ def test_surface_relax_normal_guard_thin_slab_and_adjacent_fingers() -> None:
     finger_patch = kata.Geometry.polygons(f_pts, quads, 4)
     out_finger, _ = deform.surface_relax(finger_patch, fingers, iterations=10, step=0.4, min_normal_dot=0.2)
     np.testing.assert_allclose(out_finger.point["position"][interior_rows, 0], 0.008, atol=1e-4)
+
+
+def test_surface_relax_publishes_and_checks_its_limits(tmp_path: Path) -> None:
+    params = kata.spec("surface_relax")["parameters"]
+    assert {k: v["range"] for k, v in params.items() if "range" in v} == {
+        "iterations": ">= 0",
+        "step": "[0, 1]",
+        "max_aspect": ">= 1",
+        "corner_angle_deg": "[0, 180]",
+        "max_slide_m": "> 0",
+        "min_normal_dot": "[-1, 1]",
+        "gap": ">= 0",
+    }
+    grid = _cylinder(1, (0, 1))
+    with pytest.raises(ValueError, match=r"step.*surface_relax.*\[0, 1\].*1.5") as direct:
+        deform.surface_relax(grid, grid, step=1.5)
+    with pytest.raises(kata.Refused) as applied:
+        kata.Character(kata.Library(tmp_path)).apply(deform.surface_relax, "mesh", step=1.5)
+    assert str(applied.value) == str(direct.value)
 
 
 def test_surface_relax_validation_weights_and_recipe_cold_replay(tmp_path: Path) -> None:

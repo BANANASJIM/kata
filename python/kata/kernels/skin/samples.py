@@ -36,7 +36,6 @@ class CorrectiveInputs:
 
     mask: ArrayLike | None
     point_shape: tuple[int, ...]
-    threshold_m: float
     base_morphs: Mapping[str, Any] | None
 
 
@@ -146,13 +145,16 @@ def prepare_skin_fit_settings(
     if len(set(joints)) != len(joints):
         message = "Supply distinct candidate joints"
         raise ValueError(message)
-    seed = options.strain.get("seed") if options.strain else None
+    strain = dict(options.strain) if options.strain else None
+    if strain and "passes" in strain:
+        strain["passes"] = list(strain["passes"])
+    seed = strain.get("seed") if strain else None
     return {
         "candidates": [joint_index(joint_names, j) for j in joints],
         "limit": options.limit,
         "prior_m": options.prior_m,
         "selection": options.selection,
-        "strain": dict(options.strain) if options.strain else None,
+        "strain": strain,
         "seed": None if seed is None else [joint_index(joint_names, j) for j in seed],
     }
 
@@ -163,13 +165,6 @@ def validate_morph_weights(available_morphs: Collection[str], weights: Mapping[s
     for morph_name, raw in weights.items():
         if morph_name not in available_morphs:
             message = f"Unknown base morph {morph_name!r}"
-            raise ValueError(message)
-        if (
-            isinstance(raw, bool | np.bool_)
-            or not isinstance(raw, int | float | np.floating | np.integer)
-            or not np.isfinite(raw)
-        ):
-            message = f"Base morph {morph_name!r} weight must be a finite number"
             raise ValueError(message)
         resolved[morph_name] = float(raw)
     return resolved
@@ -210,10 +205,7 @@ def prepare_corrective_base_morphs(
     morph_prefix: str,
     inputs: CorrectiveInputs,
 ) -> dict[str, dict[str, float]]:
-    """Validate corrective mask, threshold, and base morph weights, returning per-sample base morphs."""
-    if isinstance(inputs.threshold_m, bool) or not np.isfinite(inputs.threshold_m) or inputs.threshold_m < 0.0:
-        message = "threshold_m must be finite and nonnegative"
-        raise ValueError(message)
+    """Validate the corrective mask and return per-sample base morphs."""
     if inputs.mask is not None:
         coefficients = np.asarray(inputs.mask)
         if coefficients.shape != inputs.point_shape or not np.all((coefficients >= 0) & (coefficients <= 1)):

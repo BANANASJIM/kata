@@ -252,6 +252,14 @@ def test_envelope_relief_silhouette_bandpass_soft_select_weights_and_clearance_g
     np.testing.assert_allclose(out_seamed.point["position"], out_plain.point["position"], atol=1e-6)
 
 
+def test_layer_overrides_use_the_declared_relief_limits() -> None:
+    sheet = _quad_grid(2, 2)
+    group = kata.spec("envelope_relief")["schemas"]["ReliefGroup"]
+    assert group["bending_weight"]["range"] == "[0, 1]"
+    with pytest.raises(ValueError, match=r"groups\[0\].bending_weight.*\[0, 1\].*1.5"):
+        deform.envelope_relief(sheet, groups=[{"obstacles": "body", "bending_weight": 1.5}])
+
+
 def test_envelope_relief_recipe_cold_replay_determinism_and_validation(tmp_path: Path) -> None:
     sheet = _quad_grid(11, 11, span=0.06, z=0.0)
     obs_a = _closed_box((-0.03, -0.03, -0.03), (-0.005, 0.03, -0.001))

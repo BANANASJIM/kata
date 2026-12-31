@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from numpy.typing import DTypeLike
 
 import kata
 from kata.algorithms import connect, deform, shape, simulate, source
@@ -291,6 +292,23 @@ def test_surface_conform_connect_follow_soft_bindings_and_recipe_without_cycles(
     np.testing.assert_array_equal(again.point["position"], after_shift.point["position"])
 
 
+def test_offset_arrays_follow_the_array_protocol_even_with_a_mask() -> None:
+    g = kata.Geometry.polygons([[0, 0, 0.1], [1, 0, 0.1], [0, 1, 0.1]], [0, 1, 2])
+    floor = _plane_grid((2, 2), ((-1, 2), (-1, 2)))
+    values = [0.01, 0.02, 0.03]
+
+    class Offsets:
+        def __array__(self, dtype: DTypeLike | None = None, *, copy: bool | None = None) -> np.ndarray:
+            return np.array(values, dtype=dtype, copy=copy)
+
+    for offsets in (Offsets(), np.ma.array(values, mask=[True, False, False])):
+        moved, _ = deform.surface_conform(g, floor, offset_m=offsets)
+        np.testing.assert_allclose(moved.point["position"][:, 2], values, atol=1e-7)
+    for bad in (np.nan, np.inf):
+        with pytest.raises(ValueError, match="offset_m must be finite"):
+            deform.surface_conform(g, floor, offset_m=np.ma.array([bad, 0, 0], mask=[True, False, False]))
+
+
 def test_surface_conform_validation_errors() -> None:
     dome = _closed_dome(id_base=10)
     support = _curved_support(id_base=1000)
@@ -309,9 +327,9 @@ def test_surface_conform_validation_errors() -> None:
         deform.surface_conform(dome, support, offset_m=float("nan"))
     with pytest.raises(ValueError, match=r"'falloff'.*one of .*got 'biharmonic'"):
         deform.surface_conform(dome, support, falloff="biharmonic")
-    with pytest.raises(ValueError, match="falloff_m must be finite and positive"):
+    with pytest.raises(ValueError, match=r"falloff_m.*finite real number > 0"):
         deform.surface_conform(dome, support, falloff_m=0.0)
-    with pytest.raises(ValueError, match="falloff_m must be finite and positive"):
+    with pytest.raises(ValueError, match=r"falloff_m.*finite real number > 0"):
         deform.surface_conform(dome, support, falloff_m=-0.1)
     with pytest.raises(ValueError, match="iterations"):
         deform.surface_conform(dome, support, iterations=-1)

@@ -11,7 +11,7 @@ from kata.kernels import native
 from kata.kernels.skin.weights import joint_index
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
     from numpy.typing import NDArray
 
@@ -70,30 +70,6 @@ class BoneFitSolved:
     warnings: list[str]
 
 
-def _check_nonneg_finite(params: Mapping[str, Any], keys: Sequence[str]) -> None:
-    for key in keys:
-        val = float(params[key])
-        if not np.isfinite(val) or val < 0.0:
-            message = f"{key} must be finite and nonnegative"
-            raise ValueError(message)
-
-
-def _validate_bone_fit_params(params: Mapping[str, Any]) -> None:
-    iter_min = min(params["iterations"], params["transform_iterations"], params["weight_iterations"])
-    if params["limit"] < 1 or iter_min < 0:
-        message = "limit must be >= 1 and iteration counts must be >= 0"
-        raise ValueError(message)
-    _check_nonneg_finite(params, ("weights_smooth", "weights_smooth_step", "trans_affine"))
-    affine_norm = float(params["trans_affine_norm"])
-    prior_lock = float(params["prior_lock"])
-    if not np.isfinite(affine_norm) or affine_norm <= 0.0:
-        message = "affine_norm must be finite and positive"
-        raise ValueError(message)
-    if not np.isfinite(prior_lock) or not 0.0 <= prior_lock <= 1.0:
-        message = "prior_lock must be finite and in [0, 1]"
-        raise ValueError(message)
-
-
 def prepare_bone_fit_spec(
     joint_names: Sequence[str],
     joints: Sequence[str],
@@ -102,18 +78,6 @@ def prepare_bone_fit_spec(
     params: Mapping[str, Any],
 ) -> BoneFitSpec:
     """Validate `fit_bone_transforms` inputs and return a resolved `BoneFitSpec`."""
-    free_indices, cand_indices = validate_bone_fit_args(joint_names, joints, candidates, sample_names, params)
-    return BoneFitSpec(joints, free_indices, cand_indices, sample_names, params)
-
-
-def validate_bone_fit_args(
-    joint_names: Sequence[str],
-    joints: Sequence[str],
-    candidates: Sequence[str] | None,
-    sample_names: Collection[str],
-    params: Mapping[str, Any],
-) -> tuple[list[int], list[int]]:
-    """Validate `fit_bone_transforms` arguments and resolve `(free_indices, cand_indices)`."""
     if not sample_names or "geometry" in sample_names:
         message = "Supply at least one named sample and do not name a sample 'geometry'"
         raise ValueError(message)
@@ -123,10 +87,9 @@ def validate_bone_fit_args(
     if candidates is not None and len(set(candidates)) != len(candidates):
         message = "Supply distinct candidate joints"
         raise ValueError(message)
-    _validate_bone_fit_params(params)
     free_indices = [joint_index(joint_names, name) for name in joints]
     cand_indices = [] if candidates is None else [joint_index(joint_names, name) for name in candidates]
-    return free_indices, cand_indices
+    return BoneFitSpec(joints, free_indices, cand_indices, sample_names, params)
 
 
 def extract_submesh(
