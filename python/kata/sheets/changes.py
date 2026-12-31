@@ -82,25 +82,46 @@ def _front(depths: Sequence[NDArray[np.float32]]) -> NDArray[Any]:
     return nearest
 
 
+def _view_changes(
+    pairs: Sequence[tuple[Shot, Shot]], seen: int
+) -> tuple[NDArray[np.intp], NDArray[np.float32], NDArray[np.int16]] | None:
+    """The strongest change at each pixel and depth of one view."""
+    layers = []
+    for pair in pairs:
+        apart = strength(pair, seen)
+        if not apart.any():
+            continue
+        depth = _front([shot.depth for shot in pair])
+        pixel = np.flatnonzero((apart > 0) & np.isfinite(depth))
+        if len(pixel):
+            layers.append((pixel, depth.ravel()[pixel], apart.ravel()[pixel]))
+    if not layers:
+        return None
+    if len(layers) == 1:
+        return layers[0]
+
+    pixel, depth, amount = (np.concatenate(values) for values in zip(*layers, strict=True))
+    order = np.lexsort((depth, pixel))
+    pixel, depth = pixel[order], depth[order]
+    first = np.flatnonzero(np.r_[True, (pixel[1:] != pixel[:-1]) | (depth[1:] != depth[:-1])])
+    return pixel[first], depth[first], np.maximum.reduceat(amount[order], first)
+
+
 def _changed_pixels(
     views: Mapping[str, tuple[CameraPlane, Sequence[tuple[Shot, Shot]]]], seen: int
 ) -> tuple[_Pixels, float]:
     """The pixels that changed and how long a picture is where they are, in metres."""
     rows, lengths = [], []
     for number, (plane, pairs) in enumerate(views.values()):
-        # Coincident pixels in two rows can show unrelated surfaces at different depths.
-        for pair in pairs:
-            apart = strength(pair, seen)
-            if not apart.any():
-                continue
-            depth = _front([shot.depth for shot in pair])
-            row, column = np.nonzero((apart > 0) & np.isfinite(depth))
-            if not len(row):
-                continue
-            far = depth[row, column].astype(np.float64)
-            points = plane.unproject(np.stack((column, row), axis=1) + 0.5, far)
-            rows.append((points, np.full(len(row), number), row, column, apart[row, column].astype(np.int64)))
-            lengths.append(float(np.median(plane.pixel_m(far))) * max(plane.size))
+        samples = _view_changes(pairs, seen)
+        if samples is None:
+            continue
+        pixel, depth, amount = samples
+        row, column = np.unravel_index(pixel, plane.size[::-1])
+        far = depth.astype(np.float64)
+        points = plane.unproject(np.stack((column, row), axis=1) + 0.5, far)
+        rows.append((points, np.full(len(row), number), row, column, amount.astype(np.int64)))
+        lengths.append(float(np.median(plane.pixel_m(far))) * max(plane.size))
     if not rows:
         return _Pixels(np.empty((0, 3)), *(np.empty(0, dtype=np.intp) for _ in range(4))), 0.0
     return _Pixels(*(np.concatenate(column) for column in zip(*rows, strict=True))), float(np.median(lengths))
