@@ -20,11 +20,11 @@ from kata.core.arguments import (
     Range,
     UInt64,
     UnitInterval,
+    Vec3,
 )
 from kata.core.value import Geometry
 from kata.kernels import native
 
-_VEC3_LEN = 3
 _BankAngle = Annotated[float, Range(ge=-85, le=85)]
 _Latitude = Annotated[float, Range(gt=-89, lt=89)]
 _PositiveShare = Annotated[float, Range(gt=0, le=1)]
@@ -32,14 +32,6 @@ _PositiveShare = Annotated[float, Range(gt=0, le=1)]
 
 def _curve_whole(curves: Geometry) -> dict[str, Any]:
     return {**curves.whole, "deliver": False}
-
-
-def _check_vec3(value: Sequence[float], name: str) -> list[float]:
-    items = list(value)
-    if len(items) != _VEC3_LEN:
-        message = f"{name} must have {_VEC3_LEN} components, got {len(items)}"
-        raise ValueError(message)
-    return items
 
 
 def _resolve_curve_weights(
@@ -211,8 +203,8 @@ def curve_field_deform(  # noqa: PLR0913
     *,
     wave_amplitude: Finite = 0.0,
     wave_frequency: Finite = 1.0,
-    wave_direction: Sequence[Finite] = (0.0, -1.0, 0.0),
-    wave_axis: Sequence[Finite] = (1.0, 0.0, 0.0),
+    wave_direction: Vec3 = (0.0, -1.0, 0.0),
+    wave_axis: Vec3 = (1.0, 0.0, 0.0),
     wave_phase: Finite = 0.0,
     curl_amplitude: Finite = 0.0,
     curl_frequency: Finite = 4.0,
@@ -222,12 +214,12 @@ def curve_field_deform(  # noqa: PLR0913
     curl_gain: Finite = 0.5,
     curl_kind: Literal["perlin", "simplex", "cellular", "value"] = "perlin",
     vortex_angle_deg: Finite = 0.0,
-    vortex_origin: Sequence[Finite] = (0.0, 0.0, 0.0),
-    vortex_axis: Sequence[Finite] = (0.0, 1.0, 0.0),
+    vortex_origin: Vec3 = (0.0, 0.0, 0.0),
+    vortex_axis: Vec3 = (0.0, 1.0, 0.0),
     vortex_falloff_m: Positive | None = None,
-    gravity: Finite | Sequence[float] = (0.0, 0.0, 0.0),
+    gravity: float | Vec3 = (0.0, 0.0, 0.0),
     radial_expand: Finite = 0.0,
-    radial_origin: Sequence[Finite] = (0.0, 0.0, 0.0),
+    radial_origin: Vec3 = (0.0, 0.0, 0.0),
     start_u: Finite = 0.0,
     end_u: Finite = 1.0,
     envelope_power: Positive = 1.5,
@@ -247,7 +239,7 @@ def curve_field_deform(  # noqa: PLR0913
     >>> bool(report["max_displacement_m"] > 0.0), out.point["position"][0].tolist()
     (True, [0.0, 1.0, 0.0])
     """
-    grav = [0.0, -gravity, 0.0] if isinstance(gravity, float) else _check_vec3(gravity, "gravity")
+    grav = [0.0, -gravity, 0.0] if isinstance(gravity, float) else list(gravity)
     spec: dict[str, Any] = {
         "wave_amplitude": wave_amplitude,
         "wave_frequency": wave_frequency,
@@ -448,8 +440,8 @@ def curve_gather(  # noqa: PLR0913
     region: str | None = None,
     ids: Any = None,
     mirror: bool = False,
-    center: Sequence[Finite],
-    axis: Sequence[Finite] | None = None,
+    center: Vec3,
+    axis: Vec3 | None = None,
     cinch_mode: Literal["u_norm", "plane"] = "u_norm",
     radius_m: NonNegative = 0.015,
     gather_u: UnitInterval = 0.35,
@@ -811,8 +803,8 @@ def curve_wrap_surface(  # noqa: PLR0913
     strands: PositiveInt = 8,
     turns: Positive = 1.5,
     samples: Annotated[int, Range(ge=4)] = 32,
-    axis: Sequence[Finite] | None = None,
-    origin: Sequence[Finite] | None = None,
+    axis: Vec3 | None = None,
+    origin: Vec3 | None = None,
     clearance_m: NonNegative = 0.002,
     width_m: Positive = 0.02,
     thickness_m: Positive = 0.006,
@@ -866,9 +858,9 @@ def curve_wrap_surface(  # noqa: PLR0913
 def curve_knot(  # noqa: PLR0913
     *,
     pattern: Literal["rosette", "figure_eight", "torus_coil", "folded_bun"] = "rosette",
-    center: Sequence[Finite] = (0.0, 0.0, 0.0),
-    axis: Sequence[Finite] | None = None,
-    up: Sequence[Finite] | None = None,
+    center: Vec3 = (0.0, 0.0, 0.0),
+    axis: Vec3 | None = None,
+    up: Vec3 | None = None,
     radius_m: Positive = 0.04,
     lobes: PositiveInt = 3,
     layers: PositiveInt = 1,
@@ -898,9 +890,9 @@ def curve_knot(  # noqa: PLR0913
     """
     spec: dict[str, Any] = {
         "pattern": pattern,
-        "center": _check_vec3(center, "center"),
-        "axis": None if axis is None else _check_vec3(axis, "axis"),
-        "up": None if up is None else _check_vec3(up, "up"),
+        "center": list(center),
+        "axis": None if axis is None else list(axis),
+        "up": None if up is None else list(up),
         "radius_m": radius_m,
         "lobes": lobes,
         "layers": layers,

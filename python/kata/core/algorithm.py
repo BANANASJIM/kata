@@ -111,17 +111,32 @@ def _ranges(hint: Any) -> Iterable[Range]:
         yield from _ranges(arg)
 
 
+def _sequence_size(branch: Any) -> int | None:
+    if typing.get_origin(branch) is not tuple:
+        return None
+    args = typing.get_args(branch)
+    if not all(t == args[0] for t in args):
+        message = f"Range needs a homogeneous fixed tuple, got {format_annotation(branch)}"
+        raise TypeError(message)
+    return len(args)
+
+
 def _bounded(branches: list[Any], bounds: Range) -> Constraint:
     numbers: set[type] = set()
     items: list[Any] = []
     values: list[Any] = []
     literals: list[Any] = []
+    size = None
     for branch in branches:
         origin = typing.get_origin(branch)
         args = typing.get_args(branch)
         if branch in (int, float):
             numbers.add(branch)
-        elif origin in (Sequence, list) and args:
+        elif origin in (Sequence, list, tuple) and args:
+            if items and size != _sequence_size(branch):
+                message = "Range cannot mix sequence lengths"
+                raise TypeError(message)
+            size = _sequence_size(branch)
             items.extend(_flatten_hint(args[0]))
         elif origin in (Mapping, dict) and args and not list(_ranges(args[0])):
             values.extend(_flatten_hint(args[1]))
@@ -140,6 +155,7 @@ def _bounded(branches: list[Any], bounds: Range) -> Constraint:
         kind,
         bounds,
         options=Constraint.literal(*literals).options,
+        size=size,
         items=_bounded(items, bounds) if items else None,
         values=_bounded(values, bounds) if values else None,
         preserve_int=int in numbers and float in numbers,
@@ -153,7 +169,7 @@ def _constraint(hint: Any, param: inspect.Parameter | None = None) -> Constraint
     ranges = tuple(dict.fromkeys(_ranges(hint)))
     variadic = param is not None and param.kind in (param.VAR_KEYWORD, param.VAR_POSITIONAL)
     if ranges:
-        if param is None or variadic:
+        if variadic:
             message = "Range requires a named parameter"
             raise TypeError(message)
         if len(ranges) != 1:
@@ -174,7 +190,7 @@ def _range_type(hint: Any) -> str:
     labels = []
     for branch in _flatten_hint(hint):
         origin = typing.get_origin(branch)
-        if origin in (Sequence, list, Mapping, dict):
+        if origin in (Sequence, list, tuple, Mapping, dict):
             args = ", ".join(_range_type(t) for t in typing.get_args(branch))
             labels.append(f"{origin.__name__}[{args}]")
         else:
@@ -221,7 +237,7 @@ def _typeddict_lineage(hint: type) -> list[type]:
 def _typeddict_hints(hint: type, fallback: dict[str, Any] | None) -> dict[str, Any]:
     lineage = _typeddict_lineage(hint)
     if len(lineage) <= 1:
-        return typing.get_type_hints(hint, globalns=_type_hint_globals(hint, fallback))
+        return typing.get_type_hints(hint, globalns=_type_hint_globals(hint, fallback), include_extras=True)
     resolved: dict[str, Any] = {}
     raw_seen: dict[str, Any] = {}
     for cls in lineage:
@@ -235,9 +251,67 @@ def _typeddict_hints(hint: type, fallback: dict[str, Any] | None) -> dict[str, A
         }
         if own:
             holder = types.SimpleNamespace(__annotations__=own)
-            resolved.update(typing.get_type_hints(holder, globalns=_type_hint_globals(cls, fallback)))
+            resolved.update(
+                typing.get_type_hints(holder, globalns=_type_hint_globals(cls, fallback), include_extras=True)
+            )
             raw_seen.update(own)
     return resolved
+
+
+def _field_type(hint: Any) -> Any:
+    if typing.get_origin(hint) in (typing.Required, typing.NotRequired):
+        return typing.get_args(hint)[0]
+    return hint
+
+
+def _record_fields(hint: type, globalns: dict[str, Any], parents: tuple[type, ...]) -> dict[str, Constraint]:
+    fields = {}
+    for name, raw in _typeddict_hints(hint, globalns).items():
+        field_type = _field_type(raw)
+        try:
+            rule = _constraint(field_type) if list(_ranges(field_type)) else _field_rules(field_type, globalns, parents)
+        except (TypeError, ValueError) as error:
+            message = f"{hint.__name__}.{name}: {error}"
+            raise type(error)(message) from error
+        if rule:
+            fields[name] = rule
+    return fields
+
+
+def _field_rules(hint: Any, globalns: dict[str, Any], parents: tuple[type, ...] = ()) -> Constraint | None:
+    rules = []
+    branches = _flatten_hint(hint)
+    for branch in branches:
+        if typing.is_typeddict(branch) and branch not in parents:
+            if fields := _record_fields(branch, globalns, (*parents, branch)):
+                rules.append(Constraint(fields=fields))
+        elif args := typing.get_args(branch):
+            origin = typing.get_origin(branch)
+            for index, arg in enumerate(args):
+                nested = _field_rules(arg, globalns, parents)
+                if nested is None:
+                    continue
+                if origin in (Sequence, list):
+                    rules.append(Constraint(items=nested))
+                elif origin in (Mapping, dict) and index == 1:
+                    rules.append(Constraint(values=nested))
+                else:
+                    message = f"Range in a TypedDict inside {format_annotation(branch)} is unsupported"
+                    raise TypeError(message)
+    if len(rules) > 1:
+        message = "Range in multiple TypedDict alternatives is ambiguous"
+        raise TypeError(message)
+    return replace(rules[0], optional=types.NoneType in branches) if rules else None
+
+
+def _describe_rule(entry: dict[str, Any], hint: Any, rule: Constraint) -> None:
+    if rule.options:
+        entry["options"] = list(rule.options)
+    if rule.bounds is not None:
+        entry["type"] = _range_type(hint)
+        interval = str(rule.bounds)
+        if interval or rule.kind is not int:
+            entry["range"] = interval or "finite"
 
 
 def _collect_typeddict_schemas(
@@ -259,13 +333,15 @@ def _collect_typeddict_schemas(
         required_keys: frozenset[str] = getattr(hint, "__required_keys__", frozenset())
         field_hints = _typeddict_hints(hint, globalns)
         fields: dict[str, Any] = {}
-        for field_name, field_type in field_hints.items():
+        for field_name, raw in field_hints.items():
+            field_type = _field_type(raw)
             entry: dict[str, Any] = {
                 "type": format_annotation(field_type),
-                "required": field_name in required_keys,
+                "required": typing.get_origin(raw) is typing.Required
+                or (typing.get_origin(raw) is not typing.NotRequired and field_name in required_keys),
             }
-            if (rule := _constraint(field_type)) and rule.options:
-                entry["options"] = list(rule.options)
+            if rule := _constraint(field_type):
+                _describe_rule(entry, field_type, rule)
             fields[field_name] = entry
             _collect_typeddict_schemas(field_type, schemas, seen, globalns=globalns)
         schemas[hint.__name__] = fields
@@ -294,13 +370,7 @@ def _parameter_specs(
         if parameter.default is not parameter.empty:
             entry["default"] = parameter.default
         if rule := constraints.get(name):
-            if rule.options:
-                entry["options"] = list(rule.options)
-            if rule.bounds is not None:
-                entry["type"] = _range_type(hint)
-                interval = str(rule.bounds)
-                if interval or rule.kind is not int:
-                    entry["range"] = interval or "finite"
+            _describe_rule(entry, hint, rule)
         _collect_typeddict_schemas(hint, schemas, seen, globalns=globalns)
         params[name] = entry
     return params, dict(sorted(schemas.items()))
@@ -387,6 +457,10 @@ def _check_keywords(signature: inspect.Signature, label: str, kwargs: Mapping[st
         raise TypeError(message)
 
 
+class InvalidSignatureError(ValueError):
+    """A published function cannot be registered with this build."""
+
+
 class _Registered:
     id: str
     function: Callable[..., Any]
@@ -422,7 +496,8 @@ class _Registered:
         rules = {}
         for name, param in self.signature.parameters.items():
             try:
-                rule = _constraint(self._type_hints.get(name), param)
+                hint = self._type_hints.get(name)
+                rule = _constraint(hint, param) or _field_rules(hint, self.function.__globals__)
             except (TypeError, ValueError) as error:
                 message = f"parameter {name!r} of {self.id!r}: {error}"
                 raise type(error)(message) from error
@@ -505,7 +580,12 @@ class Algorithm(_Registered):
     point_sources: PointSources | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        try:
+            super().__post_init__()
+        except (NameError, TypeError, ValueError) as error:
+            if self.origin != "library":
+                raise
+            raise InvalidSignatureError(str(error)) from error
         # What `help` and `inspect` read. The signature leads the text because `help` prints none for an object.
         function = self.function
         doc = f"{function.__name__}{self.signature}\n\n{inspect.getdoc(function) or ''}"

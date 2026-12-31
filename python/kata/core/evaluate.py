@@ -328,8 +328,15 @@ def _prefixed(path: str, prefix: str) -> str:
     return f"{kind}{prefix}/{path.removeprefix(kind)}" if prefix else path
 
 
-def resolve_step(step: recipe.Step, library: Library | None) -> algorithm.Algorithm | None:
-    return algorithm.find(step.algorithm, step.version, library, step.sha256, origin=step.origin)
+def resolve_step(
+    step: recipe.Step, library: Library | None, invalid: dict[str, str] | None = None
+) -> algorithm.Algorithm | None:
+    try:
+        return algorithm.find(step.algorithm, step.version, library, step.sha256, origin=step.origin)
+    except algorithm.InvalidSignatureError as error:
+        if invalid is not None:
+            invalid[step.id] = str(error)
+        return None
 
 
 def _rewrite_paths(given: Any, slot: Callable[[str], str], nested_key: str | None) -> Any:
@@ -702,7 +709,8 @@ class _MarkGraph:
         _check_unique_step_ids(steps)
         self.steps, self.library = steps, library
         self.index = {step.id: index for index, step in enumerate(steps)}
-        self.algorithms = [resolve_step(step, library) for step in steps]
+        self._invalid: dict[str, str] = {}
+        self.algorithms = [resolve_step(step, library, self._invalid) for step in steps]
         if bad := unreadable(steps):
             raise Refused("the recipe does not hold together:\n" + "\n".join(bad))
         self.writers: dict[str, list[int]] = {}
@@ -827,7 +835,9 @@ class _MarkGraph:
             why = f"it reads {empty}, left empty by an earlier pending step; fill that one"
         elif self.algorithms[index] is None:
             name = f"its algorithm {step.algorithm} version {step.version}"
-            if step.origin == "builtin":
+            if step.id in self._invalid:
+                why = f"{name} has an invalid signature: {self._invalid[step.id]}"
+            elif step.origin == "builtin":
                 why = f"{name} is missing from this build. Use a Kata build that includes it"
             elif self.library is not None and step.version in self.library.versions(step.algorithm):
                 why = (
