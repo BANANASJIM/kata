@@ -444,7 +444,7 @@ def test_a_scar_over_the_eye_is_one_line_when_it_is_shut(head: Geometry) -> None
     line = [[x, y + 0.02], [x, y], [x, y - 0.015]]
     stroke = {"points": line, "width": 0.002, "state": "eye.blink.L"}
     scar, report = layer.layer_strip(g, strokes={"scar": stroke}, lift_m=2e-4)
-    assert "warnings" not in report
+    assert report["warnings"] == []
     # One even line down the shut eye, as it was drawn, and none over the open one.
     shown = spans(scar, x=x, state="eye.blink.L")
     np.testing.assert_allclose((shown[0][0], shown[-1][1]), (y - 0.015, y + 0.02), atol=1.5e-4)
@@ -939,7 +939,7 @@ def test_default_eyes_clear_the_white_at_full_turns_and_linear_midpoints(head: G
     assert design["anatomy"]["iris_side_wrap"] == [0.0, 0.6]
     assert design["anatomy"]["yaw_track"] == pytest.approx(0.45)
     layers, layer_report = face.eye_layers(values["face"], skeleton, roles=["iris", "sclera"])
-    assert "warnings" not in layer_report
+    assert layer_report["warnings"] == []
 
     def posed(yaw: float, pitch: float) -> np.ndarray[Any, Any]:
         gaze = face.eye_gaze(skeleton, expressions, yaw=yaw, pitch=pitch)

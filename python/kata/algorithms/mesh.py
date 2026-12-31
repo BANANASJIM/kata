@@ -147,7 +147,7 @@ def flip_faces(
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
     >>> over, report = flip_faces(g)
     >>> over.corner["point"].tolist(), report
-    ([0, 3, 2, 1], {'faces': 1})
+    ([0, 3, 2, 1], {'faces': 1, 'warnings': []})
     """
     if "size" not in geometry.face or not len(geometry.face["size"]):
         message = "flip_faces needs a geometry with faces"
@@ -850,7 +850,7 @@ def mirror(
     ([-1.0, -2.0, -1.0], [0, 2, 1])
     >>> right, report = mirror(append_chains(chains=[[("hand.L", [1, 0, 0])]]))
     >>> right.names, right.joint["translation"].tolist(), report
-    (('hand.R',), [[-1.0, 0.0, 0.0]], {'renamed': 1})
+    (('hand.R',), [[-1.0, 0.0, 0.0]], {'renamed': 1, 'warnings': []})
     """
     names = _names(geometry) if swap_sides else []
     report: dict[str, Any] = {"renamed": sum(mesh_mirror.swap_side_name(name) != name for name in names)}
@@ -1364,10 +1364,10 @@ def tag_region(  # noqa: PLR0913
     ... )
     >>> tagged, report = tag_region(g, "left", faces=[10])
     >>> tagged.face["region/left"].tolist(), report
-    ([True, False], {'region': 'left', 'faces': 1})
+    ([True, False], {'region': 'left', 'faces': 1, 'warnings': []})
     >>> named, report = tag_region(g, "fold", line=[1, 2])
     >>> report
-    {'region': 'fold', 'edges': 1}
+    {'region': 'fold', 'edges': 1, 'warnings': []}
     """
     region_name = selection.check_name(name, "region")
     given = [key for key, value in (("line", line), ("faces", faces), ("points", points)) if value is not None]

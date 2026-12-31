@@ -419,6 +419,12 @@ def format_annotation(annotation: Any) -> str:
 _format_annotation = format_annotation
 
 
+def _public_result(result: Any) -> Any:
+    if isinstance(result, tuple) and _is_result_pair(result):
+        return result[0], value.public_report(result[1])
+    return result
+
+
 def _is_result_pair(given: Any) -> bool:
     match given:
         case (first, Mapping()):
@@ -613,7 +619,7 @@ class Algorithm(_Registered):
                     "`result, report = step(...)`"
                 )
                 raise TypeError(message)
-        return self.slot_results(self.invoke(*args, **kwargs), arguments, {})
+        return _public_result(self.slot_results(self.invoke(*args, **kwargs), arguments, {}))
 
     def slot_results(self, result: Any, arguments: Mapping[str, Any], edits: Mapping[str, str]) -> Any:
         """Match direct and grouped values to the input names used by the recipe."""
@@ -860,7 +866,7 @@ def query[F: Callable[..., Any]](*, id: str) -> Callable[[F], F]:
         @functools.wraps(function)
         def checked(*args: Any, **kwargs: Any) -> Any:
             _check_keywords(meta.signature, id, kwargs)
-            return meta.invoke(*args, **kwargs)
+            return _public_result(meta.invoke(*args, **kwargs))
 
         return typing.cast("F", checked)
 

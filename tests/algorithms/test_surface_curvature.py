@@ -97,6 +97,7 @@ def _quad_grid(nx: int, ny: int, height: object) -> kata.Geometry:
 
 def test_curvature_sphere_and_inverted_sphere_match_analytical() -> None:
     expected_keys = {
+        "warnings",
         "mean_min",
         "mean_max",
         "mean_p05",

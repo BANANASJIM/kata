@@ -49,7 +49,7 @@ def test_guide_move_stops_before_inverting_a_triangle(x: float, *, settle: bool)
         assert any(str(mid) in w and "turn over" in w for w in report["warnings"])
     else:
         assert report["points"]["max_m"] <= report["points"]["tolerance_m"]
-        assert "warnings" not in report
+        assert report["warnings"] == []
 
 
 @pytest.mark.parametrize("corner", [True, False])
@@ -307,7 +307,7 @@ def test_a_partly_stiff_row_far_from_a_roll_leaves_it_alone(value: float, column
     free, _ = surface.subd_fit(start, settings=settings)
     fitted, report = surface.subd_fit(_stiff(start, 0, column, value), settings=settings)
     assert max(curve["max_m"] for curve in report["curves"].values()) < 5e-5
-    assert "warnings" not in report
+    assert report["warnings"] == []
     was, now, bare = (g.point["position"].reshape(7, 7, 3) for g in (start, fitted, free))
     np.testing.assert_array_equal(now[1:], bare[1:])
     np.testing.assert_allclose((now - was)[0, column], (1 - value) * (bare - was)[0, column], atol=1e-7)
@@ -367,7 +367,7 @@ def test_steps_that_each_make_a_part_of_the_miss_are_named_by_the_largest() -> N
     start, settings = _roll(7, 120)
     stiff = start.replace(point={"stiffness": np.repeat([0, 0.4, 0], [21, 14, 14]).astype(np.float32)})
     _, report = surface.subd_fit(stiff, settings=settings, respect_stiffness=False)
-    assert "warnings" not in report
+    assert report["warnings"] == []
     _, report = surface.subd_fit(stiff, settings=settings)
     (warning,) = [word for word in report["warnings"] if "row3 at" in word and "does not reach" in word]
     assert "stiffness" in warning

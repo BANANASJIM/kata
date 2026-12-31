@@ -244,6 +244,11 @@ def report_warnings(report: Any) -> tuple[str, ...]:
     return tuple(raw)
 
 
+def public_report(report: Mapping[str, Any]) -> dict[str, Any]:
+    """Expose an empty list even for cached and frozen reports, without changing their stored content."""
+    return {**report, "warnings": list(report_warnings(report))}
+
+
 def freeze_report(report: Any) -> Any:
     # Non-finite diagnostics are readable in memory. Saving or freezing a step requires finite JSON.
     return _freeze_plain(report, path="report", finite=False)

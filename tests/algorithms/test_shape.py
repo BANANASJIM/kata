@@ -490,7 +490,7 @@ def test_place_transports_normals_and_morphs_and_preserves_rest() -> None:
     # Rigid 90-deg rotation around X: [x, y, z] -> [x, -z, y].
     rot_x = kata.Data(arrays={"id": [10, 20, 30], "position": [[0, 0, 0], [1, 0, 0], [0, 0, 1]]})
     placed_x, rep_x = shape.place(geom, rot_x)
-    assert rep_x == {"moved": 3, "missing": []}
+    assert rep_x == {"warnings": [], "moved": 3, "missing": []}
     np.testing.assert_allclose(placed_x.corner["normal"], [[0, -1, 0]] * 3, atol=1e-6)
     np.testing.assert_allclose(placed_x.corner["shading_normal"], [[1, 0, 0]] * 3, atol=1e-6)
     np.testing.assert_allclose(placed_x.point["outline_normal"], [[0, 0, 1]] * 3, atol=1e-6)
@@ -622,7 +622,7 @@ def test_fair_and_place_preserve_uint64_ids_straddling_int64_max() -> None:
         }
     )
     moved, place_rep = shape.place(quad, placed, update_normals=False)
-    assert place_rep == {"moved": 1, "missing": [17224402621524736312]}
+    assert place_rep == {"warnings": [], "moved": 1, "missing": [17224402621524736312]}
     np.testing.assert_allclose(moved.point["position"][1], [2.0, 0.0, 0.0])
 
 
@@ -1290,7 +1290,10 @@ def test_morph_pairs_points_by_stable_id_and_keeps_the_others() -> None:
     np.testing.assert_allclose(out.point["morph/mouth.ih"][2], [0, 0, 0.25])
     np.testing.assert_array_equal(out.point["morph/old"], rest.point["morph/old"])
     np.testing.assert_array_equal(out.point["position"], rest.point["position"])
-    assert report == {"moved": {"mouth.aa": {"points": 1, "max_m": 0.5}, "mouth.ih": {"points": 1, "max_m": 0.25}}}
+    assert report == {
+        "warnings": [],
+        "moved": {"mouth.aa": {"points": 1, "max_m": 0.5}, "mouth.ih": {"points": 1, "max_m": 0.25}},
+    }
 
 
 def test_morph_says_which_points_a_shape_lacks_and_what_looks_wrong() -> None:

@@ -116,12 +116,17 @@ def test_weld_merges_equal_positions_keeps_corner_uvs_and_reports_point_diffs(tm
     assert welded.point["id"].tolist() == [10, 11, 12, 13]
     np.testing.assert_array_equal(welded.corner["uv"], uv)
     assert welded.edge["point"].tolist() == [[0, 1], [2, 1]]
-    assert report == {"vertices": [6, 4], "differing": {"id": 2, "tag": 1}, "degenerate_faces": 0}
+    assert report == {
+        "warnings": [],
+        "vertices": [6, 4],
+        "differing": {"id": 2, "tag": 1},
+        "degenerate_faces": 0,
+    }
 
     empty = kata.Geometry.polygons(np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.uint32), 3)
     welded_empty, empty_report = mesh.weld(empty)
     assert len(welded_empty.point["position"]) == 0
-    assert empty_report == {"vertices": [0, 0], "differing": {}, "degenerate_faces": 0}
+    assert empty_report == {"warnings": [], "vertices": [0, 0], "differing": {}, "degenerate_faces": 0}
 
     lib = kata.Library(tmp_path / "lib")
     asset = lib.add("quad", g, kind="geometry", source="test", author="test", license="MIT")
@@ -264,7 +269,7 @@ def test_sheets_builds_aligned_attributes_and_charts_and_runs_as_step(tmp_path: 
 
     target_pos = ring.point["position"][0] + np.array([0.0, 0.0, 0.3], dtype=np.float32)
     placed, place_rep = shape.place(ring, kata.Data(arrays={"id": [ring.point["id"][0]], "position": [target_pos]}))
-    assert place_rep == {"moved": 1, "missing": []}
+    assert place_rep == {"warnings": [], "moved": 1, "missing": []}
     assert len(mesh.boundary_loops(placed)) == 2
     np.testing.assert_allclose(placed.point["position"][0], target_pos)
 
@@ -295,7 +300,7 @@ def test_shape_offset_and_place_handle_empty_mesh_bad_frame_and_zero_normal() ->
         empty, kata.Data(arrays={"id": [1], "position": np.array([[1, 2, 3]], dtype=np.float32)})
     )
     assert len(pl_empty.point["position"]) == 0
-    assert pl_rep == {"moved": 0, "missing": [1]}
+    assert pl_rep == {"warnings": [], "moved": 0, "missing": [1]}
 
     isolated = kata.Geometry(point={"id": [7], "position": np.array([[1.0, 2.0, 3.0]], dtype=np.float32)})
     moved, report = shape.offset(isolated, ids=[7], delta=[[0.1, 0.2, 0.3]], frame="surface")
@@ -904,7 +909,7 @@ def test_cap_holes_closes_quad_cylinder_with_outward_winding_and_attrs(tmp_path:
 
     # Already-closed mesh is a no-op.
     again, noop = mesh.cap_holes(capped)
-    assert noop == {"loops": 0, "added_points": 0, "added_faces": 0, "cap_face_ids": []}
+    assert noop == {"warnings": [], "loops": 0, "added_points": 0, "added_faces": 0, "cap_face_ids": []}
     assert again is capped
 
     # Custom region name and empty region validation.
@@ -1406,7 +1411,13 @@ def test_extract_faces_by_uint64_ids_and_region_preserves_attributes() -> None:
     )
 
     sub, rep = mesh.extract_faces(g, faces=[int(big_face_ids[1]), int(big_face_ids[2])])
-    assert rep == {"points": [8, 7], "faces": [3, 2], "removed_faces": 1, "boundary_edges": 7}
+    assert rep == {
+        "warnings": [],
+        "points": [8, 7],
+        "faces": [3, 2],
+        "removed_faces": 1,
+        "boundary_edges": 7,
+    }
     assert sub.face["id"].tolist() == [int(big_face_ids[1]), int(big_face_ids[2])]
     assert sub.face["size"].tolist() == [4, 5]
     assert sub.point["id"].tolist() == big_point_ids[1:].tolist()
@@ -1423,7 +1434,13 @@ def test_extract_faces_by_uint64_ids_and_region_preserves_attributes() -> None:
     assert set(sub.whole["landmarks"]) == {"keep_lm"}
 
     by_reg, reg_rep = mesh.extract_faces(g, region="front")
-    assert reg_rep == {"points": [8, 5], "faces": [3, 2], "removed_faces": 1, "boundary_edges": 5}
+    assert reg_rep == {
+        "warnings": [],
+        "points": [8, 5],
+        "faces": [3, 2],
+        "removed_faces": 1,
+        "boundary_edges": 5,
+    }
     assert by_reg.face["id"].tolist() == [int(big_face_ids[0]), int(big_face_ids[1])]
     assert by_reg.face["size"].tolist() == [3, 4]
     assert by_reg.edge["point"].tolist() == [[0, 1], [3, 4]]
@@ -1452,7 +1469,13 @@ def test_extract_faces_drops_dangling_edges_and_removed_landmarks() -> None:
         whole={"landmarks": {"only_on_removed": {"face": 30, "triangle": 0, "barycentric": [0.2, 0.3, 0.5]}}},
     )
     sub, rep = mesh.extract_faces(tri_mesh, faces=[10, 20])
-    assert rep == {"points": [4, 4], "faces": [3, 2], "removed_faces": 1, "boundary_edges": 4}
+    assert rep == {
+        "warnings": [],
+        "points": [4, 4],
+        "faces": [3, 2],
+        "removed_faces": 1,
+        "boundary_edges": 4,
+    }
     assert sub.edge["point"].tolist() == [[0, 1], [1, 3]]
     np.testing.assert_array_equal(sub.edge["crease"], np.array([1.0, 2.0], dtype=np.float32))
     assert "landmarks" not in sub.whole
@@ -1484,8 +1507,20 @@ def test_extract_faces_by_seam_and_recipe_replay(tmp_path: Path) -> None:
     lower, lower_rep = mesh.extract_faces(tube, seam=seam_ring, keep_point=bot_keep)
 
     # Upper keeps 2 rings of quads (12) + 6 top cap tris = 18 faces; lower keeps 1 ring (6) + 6 bottom cap tris = 12.
-    assert upper_rep == {"points": [26, 19], "faces": [30, 18], "removed_faces": 12, "boundary_edges": sides}
-    assert lower_rep == {"points": [26, 13], "faces": [30, 12], "removed_faces": 18, "boundary_edges": sides}
+    assert upper_rep == {
+        "warnings": [],
+        "points": [26, 19],
+        "faces": [30, 18],
+        "removed_faces": 12,
+        "boundary_edges": sides,
+    }
+    assert lower_rep == {
+        "warnings": [],
+        "points": [26, 13],
+        "faces": [30, 12],
+        "removed_faces": 18,
+        "boundary_edges": sides,
+    }
     assert int((upper.face["size"] == 4).sum()) == 12
     assert int((upper.face["size"] == 3).sum()) == 6
     assert set(upper.face["id"].tolist()) | set(lower.face["id"].tolist()) == set(tube.face["id"].tolist())
@@ -1510,7 +1545,13 @@ def test_extract_faces_by_seam_and_recipe_replay(tmp_path: Path) -> None:
         seam=open_sleeve.point["id"][6:12],
         keep_point=int(open_sleeve.point["id"][18]),
     )
-    assert open_rep == {"points": [24, 18], "faces": [18, 12], "removed_faces": 6, "boundary_edges": 12}
+    assert open_rep == {
+        "warnings": [],
+        "points": [24, 18],
+        "faces": [18, 12],
+        "removed_faces": 6,
+        "boundary_edges": 12,
+    }
     assert len(open_top.face["size"]) == 12
 
     # Recipe cold replay.
@@ -1637,7 +1678,7 @@ def test_tag_region_by_faces_and_points_uint64() -> None:
     g, pids, fids = _two_quad_strip_uint64()
 
     by_face, rep_f = mesh.tag_region(g, "left", faces=[int(fids[0])])
-    assert rep_f == {"region": "left", "faces": 1}
+    assert rep_f == {"warnings": [], "region": "left", "faces": 1}
     assert by_face.face["region/left"].tolist() == [True, False]
     assert by_face.face["region/existing"].tolist() == [False, True]
     np.testing.assert_array_equal(by_face.point["id"], pids)
@@ -1646,22 +1687,22 @@ def test_tag_region_by_faces_and_points_uint64() -> None:
     assert by_face.whole["tag_keep"] == "preserved"
 
     unioned, rep_u = mesh.tag_region(by_face, "left", faces=[int(fids[1])], replace=False)
-    assert rep_u == {"region": "left", "faces": 2}
+    assert rep_u == {"warnings": [], "region": "left", "faces": 2}
     assert unioned.face["region/left"].tolist() == [True, True]
     replaced, rep_r = mesh.tag_region(unioned, "left", faces=[int(fids[1])], replace=True)
-    assert rep_r == {"region": "left", "faces": 1}
+    assert rep_r == {"warnings": [], "region": "left", "faces": 1}
     assert replaced.face["region/left"].tolist() == [False, True]
 
     any_pt, rep_any = mesh.tag_region(g, "shared", points=[int(pids[1])])
-    assert rep_any == {"region": "shared", "faces": 2}
+    assert rep_any == {"warnings": [], "region": "shared", "faces": 2}
     assert any_pt.face["region/shared"].tolist() == [True, True]
 
     all_pt, rep_all = mesh.tag_region(g, "strict_left", points=pids[:4], all_points=True)
-    assert rep_all == {"region": "strict_left", "faces": 1}
+    assert rep_all == {"warnings": [], "region": "strict_left", "faces": 1}
     assert all_pt.face["region/strict_left"].tolist() == [True, False]
 
     cleared, rep_empty = mesh.tag_region(by_face, "left", faces=[])
-    assert rep_empty == {"region": "left", "faces": 0}
+    assert rep_empty == {"warnings": [], "region": "left", "faces": 0}
     assert cleared.face["region/left"].tolist() == [False, False]
 
     slashed, _ = mesh.tag_region(g, "sleeve/L", faces=[int(fids[0])])
@@ -1701,9 +1742,9 @@ def test_tag_region_validation_and_cold_replay(tmp_path: Path) -> None:
         .apply(kata.algorithms.source.load, "part/strip", id="load", value=asset)
         .apply(mesh.tag_region, "part/strip", id="tag_f", name="torso", faces=[int(fids[0])])
     )
-    assert ch.receipt.reports["tag_f"] == {"region": "torso", "faces": 1}
+    assert ch.receipt.reports["tag_f"] == {"warnings": [], "region": "torso", "faces": 1}
     ch = ch.apply(mesh.tag_region, "part/strip", id="tag_p", name="belt", points=[int(pids[1]), int(pids[2])])
-    assert ch.receipt.reports["tag_p"] == {"region": "belt", "faces": 2}
+    assert ch.receipt.reports["tag_p"] == {"warnings": [], "region": "belt", "faces": 2}
     saved = tmp_path / "saved_tag"
     kata.save(ch, saved)
     shutil.rmtree(saved / "cache")
@@ -3362,7 +3403,7 @@ def test_flip_faces_turns_winding_normals_and_landmarks_and_back() -> None:
         whole={"landmarks": marks},
     )
     over, report = mesh.flip_faces(cube)
-    assert report == {"faces": 6}
+    assert report == {"warnings": [], "faces": 6}
     np.testing.assert_allclose(mesh.vertex_normals(over), -mesh.vertex_normals(cube), atol=1e-6)
     np.testing.assert_allclose(over.corner["normal"], shading.recompute_normals(over).corner["normal"], atol=1e-6)
     np.testing.assert_allclose(over.point["outline_normal"], -cube.point["outline_normal"])
@@ -3388,7 +3429,7 @@ def test_flip_faces_turns_a_named_piece_and_leaves_the_rest() -> None:
     sheet = kata.Geometry.polygons([[x, y, 0] for y in range(2) for x in range(3)], [[0, 1, 4, 3], [1, 2, 5, 4]], 4)
     sheet, _ = mesh.tag_region(shading.recompute_normals(sheet), "wrong", faces=[1])
     out, report = mesh.flip_faces(sheet, faces="wrong")
-    assert report == {"faces": 1}
+    assert report == {"warnings": [], "faces": 1}
     assert out.corner["point"].tolist() == [0, 1, 4, 3, 1, 4, 5, 2]
     assert out.corner["normal"][:, 2].tolist() == [1] * 4 + [-1] * 4
 
@@ -3469,12 +3510,15 @@ def test_mirrored_morphs_of_two_sides_change_places() -> None:
 def test_mirror_says_how_many_names_changed_and_when_none_did() -> None:
     g, skeleton, drivers = _sleeve()
     assert [mesh.mirror(value)[1] for value in (g, skeleton, drivers)] == [
-        {"renamed": 6},
-        {"renamed": 5},
-        {"renamed": 2},
+        {"warnings": [], "renamed": 6},
+        {"warnings": [], "renamed": 5},
+        {"warnings": [], "renamed": 2},
     ]
-    assert mesh.mirror(g, swap_sides=False)[1] == {"renamed": 0}
-    assert mesh.mirror(g.replace(point={"morph/fist.L": None}, whole={"joints": None}))[1] == {"renamed": 0}
+    assert mesh.mirror(g, swap_sides=False)[1] == {"warnings": [], "renamed": 0}
+    assert mesh.mirror(g.replace(point={"morph/fist.L": None}, whole={"joints": None}))[1] == {
+        "warnings": [],
+        "renamed": 0,
+    }
 
 
 def test_mirror_tells_of_names_that_look_like_a_side_and_of_no_others() -> None:
@@ -3484,7 +3528,7 @@ def test_mirror_tells_of_names_that_look_like_a_side_and_of_no_others() -> None:
     _, report = mesh.mirror(skeleton)
     assert report["renamed"] == 1
     assert str(odd) in report["warnings"][0]
-    assert mesh.mirror(rig.prune_joints(skeleton, keep=plain))[1] == {"renamed": 0}
+    assert mesh.mirror(rig.prune_joints(skeleton, keep=plain))[1] == {"warnings": [], "renamed": 0}
 
 
 @pytest.mark.parametrize(

@@ -450,7 +450,7 @@ def test_inherited_mouth_aa_is_reported_in_kept_without_warning() -> None:
     with_inherited = source.replace(point={"morph/mouth.aa": inherited_aa})
     out, report = face.mouth_rig(with_inherited)
     assert report["kept"] == ["mouth.aa"]
-    assert "warnings" not in report
+    assert report["warnings"] == []
     np.testing.assert_array_equal(out["face"].point["morph/mouth.aa"], inherited_aa)
 
     # Explicitly redrawing mouth.aa in lips replaces the inherited morph and clears `kept`.
@@ -458,7 +458,7 @@ def test_inherited_mouth_aa_is_reported_in_kept_without_warning() -> None:
     lower = [[-0.015, -0.029], [0.0, -0.036], [0.015, -0.029]]
     redrawn, redrawn_report = face.mouth_rig(with_inherited, lips={"mouth.aa": {"upper": line, "lower": lower}})
     assert redrawn_report["kept"] == []
-    assert "warnings" not in redrawn_report
+    assert redrawn_report["warnings"] == []
     assert not np.allclose(redrawn["face"].point["morph/mouth.aa"], inherited_aa, atol=5e-4)
 
 
@@ -491,7 +491,7 @@ def test_mouth_rig_keep_existing_false_regenerates_inherited_visemes() -> None:
     fresh_face = fresh_out["face"]
     assert isinstance(fresh_face, Geometry)
     assert fresh_report["kept"] == []
-    assert "warnings" not in fresh_report
+    assert fresh_report["warnings"] == []
     np.testing.assert_allclose(fresh_face.point["morph/mouth.aa"], bare_out["face"].point["morph/mouth.aa"], atol=1e-6)
     assert "morph/mouth.open_smile" not in fresh_face.point
     open_smile_expr = fresh_out["expressions"].value["mouth.open_smile"]["morphs"]
@@ -517,7 +517,7 @@ def test_mouth_rig_keep_existing_false_regenerates_inherited_visemes() -> None:
     edited = fresh_face.replace(point={"morph/mouth.aa": edited_aa})
     rebuilt, rebuilt_report = face.mouth_rig(edited, fresh_out["skeleton"], keep_existing=False)
     assert rebuilt_report["kept"] == []
-    assert "warnings" not in rebuilt_report
+    assert rebuilt_report["warnings"] == []
     np.testing.assert_allclose(rebuilt["face"].point["morph/mouth.aa"], fresh_face.point["morph/mouth.aa"], atol=1e-6)
 
     with pytest.raises(TypeError, match="keep_existing"):

@@ -435,7 +435,7 @@ def test_apply_uv_id_and_topology_matching_preserves_upstream_attributes(tmp_pat
         edge={"point": np.array([[4, 3]], dtype=np.uint32), "seam": np.array([True])},
     )
     applied_id, rep_id = texture.apply_uv(base, reordered_src)
-    assert rep_id == {"matched_by": "id", "uv_sets": ["uv", "uv1"], "copied_seams": 1}
+    assert rep_id == {"warnings": [], "matched_by": "id", "uv_sets": ["uv", "uv1"], "copied_seams": 1}
     # Face 10 corners [0,1,2,3] -> rotated +1 in source so corner 0 maps to index 7, 1->4, 2->5, 3->6.
     np.testing.assert_allclose(applied_id.corner["uv"][:4], [[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]])
     # Face 20 corners [1,4,5,2] -> rotated +3 in source so corner 0 maps to index 1, 1->2, 2->3, 3->0.
@@ -674,7 +674,7 @@ def test_paint_goes_where_the_front_view_shows_it() -> None:
     image, report = texture.paint(_panel(), svg=dot, **sized)
     assert _painted(image, 30, 40) == _painted(image, 30, 36) == red
     assert _painted(image, 30, 33) == _painted(image, -30, 40) == white
-    assert report == {"landed": pytest.approx(1, abs=0.01)}
+    assert report == {"warnings": [], "landed": pytest.approx(1, abs=0.01)}
     both, _ = texture.paint(_panel(), svg=dot, mirror=True, **sized)
     assert _painted(both, 30, 40) == _painted(both, -30, 40) == red
     # In a state that lifts both sides by a centimetre the same place is another one of the skin.
@@ -685,7 +685,7 @@ def test_paint_goes_where_the_front_view_shows_it() -> None:
     assert _painted(lifted, 30, 40) == white
     wide = '<rect x="-0.02" y="0.01" width="0.04" height="0.01" fill="#ff0000"/>'
     kept, report = texture.paint(_panel(), svg=wide, region="left", **sized)
-    assert report == {"landed": pytest.approx(1, abs=0.01)}
+    assert report == {"warnings": [], "landed": pytest.approx(1, abs=0.01)}
     # Not a pixel of what lies beside the region is touched, and the picture goes on past the edge of an island.
     assert (kept.pixels[60:80, 60:100] == 255).all()
     assert (kept.pixels[60:80, 101:139] == red).all()
@@ -808,7 +808,7 @@ def test_paint_on_sides_that_share_their_uvs() -> None:
         assert image.pixels[60, 60, 3] == 255
         assert "share their UVs" in report["warnings"][0]
     _, report = texture.paint(both, svg=dot.format(0.03), mirror=True, width=100, height=100)
-    assert "warnings" not in report
+    assert report["warnings"] == []
 
 
 def test_painted_text_and_pictures_stand_upright() -> None:

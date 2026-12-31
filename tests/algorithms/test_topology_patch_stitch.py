@@ -227,7 +227,7 @@ def test_minimal_6x6_grid_center_2x2_preserves_outside_bit_for_bit() -> None:
     assert report["removed_vertices"] == [124]
     assert sorted(report["replaced_faces"]) == [714, 715, 720, 721]
     assert (len(report["new_vertices"]), len(report["new_faces"])) == (9, 12)
-    assert "warnings" not in report
+    assert report["warnings"] == []
 
     after = report["after"]
     assert (after["valid"], after["non_manifold_edges"], after["flipped_faces"]) == (True, [], [])

@@ -300,14 +300,14 @@ def test_compress_asks_when_a_border_can_be_a_seam_or_a_mouth() -> None:
         assert np.ptp(jaw_share(out, rows["seam"]), axis=0).max() == 0
         np.testing.assert_allclose(jaw_share(out, rows["lips"]), given["lips"], atol=1e-6)
         assert report["seams_undecided"] == []
-        assert "warnings" not in report
+        assert report["warnings"] == []
 
     out, report = skin.skin_compress(g, weld_seams=True)
     assert all(np.ptp(jaw_share(out, at), axis=0).max() == 0 for at in rows.values())
-    assert "warnings" not in report
+    assert report["warnings"] == []
     out, report = skin.skin_compress(g, weld_seams=False)
     assert report["seam_vertices_welded"] == 0
-    assert "warnings" not in report
+    assert report["warnings"] == []
 
     one_side = rows["seam"][: len(rows["seam"]) // 2].tolist()
     _, report = skin.skin_compress(g, weld_seams=one_side)
@@ -323,7 +323,7 @@ def test_compress_takes_the_name_of_the_lips_and_tells_of_points_without_weights
     out, report = skin.skin_compress(named, weld_seams={"exclude": ["lips"]})
     assert np.ptp(jaw_share(out, rows["seam"]), axis=0).max() == 0
     np.testing.assert_allclose(jaw_share(out, rows["lips"]), jaw_share(g, rows["lips"]), atol=1e-6)
-    assert "warnings" not in report
+    assert report["warnings"] == []
 
     weights = np.array(g.point["skin_weight"])
     weights[lips] = 0
@@ -1750,7 +1750,7 @@ def test_the_line_further_out_leads_whatever_the_skeleton_says() -> None:
     # Twist joints stand beside the hand, though their lines lie before its own.
     g, s = _sleeve()
     bound, report = skin.bind_lines(g, s, lines=ARM_LINES)
-    assert "warnings" not in report
+    assert report["warnings"] == []
     at = {"fore": 0, "twist.fore.01": 0, "twist.fore.02": 0, "hand": 0}
     assert report["ahead_m"] == pytest.approx(at, abs=1e-5)
     assert skin.bind_lines(g, s, lines={"hand": "r9"})[1]["ahead_m"] == pytest.approx({"hand": 1}, abs=1e-5)
@@ -1770,7 +1770,7 @@ def test_a_line_that_does_not_fit_its_joint_is_told() -> None:
     _, report = skin.bind_lines(g, s, lines=crossed)
     assert sum("does not go round its bone" in line for line in report["warnings"]) == 2
     _, report = skin.bind_lines(g, s, lines=FINGERS)
-    assert "warnings" not in report
+    assert report["warnings"] == []
     assert report["apart"] == []
     with pytest.raises(ValueError, match="disconnected"):
         skin.bind_lines(g, s, lines={"a.01": ["a_root", "b_root"]})
@@ -1792,7 +1792,7 @@ def test_a_piece_without_a_line_is_told() -> None:
     assert [piece["points"] for piece in report["apart"]] == [3]
     assert "1 piece(s) that no line is on went whole to up: 3 points" in report["warnings"][0]
     _, report = skin.bind_lines(bound, s, lines=lines)
-    assert "warnings" not in report
+    assert report["warnings"] == []
 
 
 def test_bind_lines_looks_at_the_weights_it_is_given() -> None:

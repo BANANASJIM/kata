@@ -494,7 +494,7 @@ def test_place_and_trace_split_ids_across_save(tmp_path: Path, mode: Literal["no
         assert isinstance(placed, kata.Geometry)
         np.testing.assert_allclose(placed.point["position"][[1, 3], 2], [0.025, 0.025])
         assert seen.trace("M", [_MAX_ID]) == ["src", "first_row", "edit"]
-        assert seen.report("edit") == {"moved": 2, "missing": [8]}
+        assert seen.report("edit") == {"warnings": [], "moved": 2, "missing": [8]}
 
 
 @pytest.mark.parametrize("mode", ["none", "reachable", "all"])

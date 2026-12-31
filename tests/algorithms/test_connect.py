@@ -478,7 +478,7 @@ def test_a_cover_tells_of_faces_that_were_cut() -> None:
     _, report = connect.follow(TOOTH, binding, gum=_cut("inset"))
     assert re.search(r"cover: \d of its \d points stand on faces of gum that were cut", report["warnings"][0])
     _, report = connect.follow(TOOTH, binding, gum=GRID)
-    assert "warnings" not in report or not report["warnings"]
+    assert report["warnings"] == []
 
 
 def test_a_sliding_point_begins_beside_its_old_points_and_not_on_a_sheet_that_came_close() -> None:

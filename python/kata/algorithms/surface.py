@@ -14,7 +14,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
-from kata.core.value import Data, Geometry, Skeleton
+from kata.core.value import Data, Geometry, Skeleton, public_report
 from kata.geometry import curve_schema
 from kata.kernels import lift as lift_kernel
 from kata.kernels import native, strands
@@ -98,7 +98,7 @@ def curve_fit(
     ['a.0', 'a.1']
     """
     _numbers(points=points, tangents=tangents, tolerance_m=tolerance_m)
-    return native.curve_fit(points, controls, closed, tangents, tolerance_m)
+    return public_report(native.curve_fit(points, controls, closed, tangents, tolerance_m))
 
 
 def _shares(
@@ -1909,7 +1909,7 @@ def subd_measure(  # noqa: PLR0913
         report["drawing"], report["look"] = _fit_drawing(
             cage, found | {"level": level}, mirror=bool((settings or {}).get("mirror"))
         )
-    return report
+    return public_report(report)
 
 
 def _lines(cage: Geometry, lines: str | Sequence[str] | None, given: Mapping[str, Any]) -> dict[str, list[int]]:
