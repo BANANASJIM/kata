@@ -529,7 +529,7 @@ Polygon cage queries and edits addressed by stable point and face IDs, or by the
 | --- | --- | --- | --- |
 | `bevel` | step | Bevel a line of edges into a strip of quads (`segments=1`), or lay a support loop on each side (`segments=2`). | `width_m: float > 0`, `segments: Literal[1, 2]` |
 | `bridge_loops` | step | Connect two open boundary loops on two geometries (or one when `b is None`) with a quad transition strip. | `rows: int >= 1` |
-| `cage_topology` | query | Report cage topology, quad quality and nonconvex quads by stable ID. | — |
+| `cage_topology` | query | Report cage topology and quad quality. Give a level to check both cage and limit surface for intersections. | `level: int >= 1 \| None` |
 | `crease` | step | Keep edges or corners sharp under subdivision, or make them smooth again with a sharpness of 0. | `sharpness: (int \| float) [0, 3]` |
 | `curve_bind` | step | Bind a directed curve to an ordered point chain and refit its limit samples. | `t: Sequence[float] [0, 1] \| None`, `divisions: int >= 1`, `level: int >= 1`, `tolerance_m: float > 0 \| None` |
 | `densify` | step | Add columns of edges: cut strips of quads in half, each from a seed edge, optionally ending at given faces. | — |

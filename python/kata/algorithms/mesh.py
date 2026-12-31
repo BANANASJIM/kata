@@ -12,7 +12,7 @@ from kata.core import packing, selection
 from kata.core.algorithm import PointRows, points_from, query, register
 from kata.core.arguments import Finite, NonNegative, NonNegativeInt, Positive, Range, UnitInterval
 from kata.core.value import Data, Geometry, Skeleton, require_geometry
-from kata.geometry import transfer
+from kata.geometry import inspection, transfer
 from kata.kernels import native
 from kata.kernels import symmetry as symmetry_kernel
 from kata.kernels.mesh import assemble as mesh_assemble
@@ -42,11 +42,6 @@ def _triangles_and_faces(geometry: Geometry) -> tuple[NDArray[Any], NDArray[np.i
     return packing.triangles(geometry), packing.triangle_faces(geometry)
 
 
-def _triangle_face_ids(geometry: Geometry) -> NDArray[np.uint64]:
-    ids: NDArray[np.uint64] = geometry.face["id"][packing.triangle_faces(geometry)]
-    return ids
-
-
 def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
     return mesh_seam.SeamMesh(
         geometry.point,
@@ -60,20 +55,7 @@ def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
 
 
 def _eval_subd_boundary(geometry: Geometry, level: int) -> tuple[NDArray[Any], list[list[int]]]:
-    edge = (
-        {"point": geometry.edge["point"], "crease": geometry.edge["crease"]}
-        if "point" in geometry.edge and "crease" in geometry.edge
-        else {}
-    )
-    point = {k: geometry.point[k] for k in ("id", "position", "corner_sharpness") if k in geometry.point}
-    cage = Geometry(
-        point=point,
-        corner={"point": geometry.corner["point"]},
-        face={"id": geometry.face["id"], "size": geometry.face["size"]},
-        edge=edge,
-    )
-    raw, _ = native.subd_evaluate(packing.from_geometry(cage), level, derivatives=False)
-    subd = packing.to_geometry(raw)
+    subd = inspection.limit(geometry, level, regions=False)
     return subd.point["position"], mesh_topology.polygon_boundary_loops(
         mesh_topology.polygon_faces(subd.corner, subd.face)
     )
@@ -299,15 +281,7 @@ def intersecting_faces(
     >>> intersecting_faces(a, b)["crossing"].tolist()
     [[7, 9]]
     """
-    return _intersecting_faces(a, b, touch=touch)
-
-
-def _intersecting_faces(a: Geometry, b: Geometry | None, *, touch: float | None) -> dict[str, NDArray[np.uint64]]:
-    second = () if b is None else (b.point["position"], packing.triangles(b))
-    raw = native.intersecting_faces(a.point["position"], packing.triangles(a), *second, touch=touch)
-    return mesh_queries.face_pairs(
-        raw, _triangle_face_ids(a), _triangle_face_ids(a if b is None else b), self_mode=b is None
-    )
+    return inspection.intersections(a, b, touch=touch)
 
 
 @query(id="intersecting_pairs")
@@ -357,7 +331,7 @@ def intersecting_pairs(  # noqa: PLR0913
             }
         return {"pairs": {}, "checked": 0, "crossing": 0, "touching": 0}
     mesh_inputs = [(geometries[name].point["position"], packing.triangles(geometries[name])) for name in names]
-    tri_face_ids = {row: _triangle_face_ids(geometries[name]) for row, name in enumerate(names)}
+    tri_face_ids = {row: inspection.triangle_face_ids(geometries[name]) for row, name in enumerate(names)}
     if not detail:
         raw_hits = native.intersecting_pairs(mesh_inputs, pair_indices, touch=touch)
         return mesh_queries.aggregate_pair_hits(names, raw_hits, tri_face_ids, len(pair_indices))
@@ -407,7 +381,7 @@ def ray_hits(
         subset=subset,
         all_hits=all_hits,
     )
-    hits["face_id"] = _triangle_face_ids(geometry)[hits["triangle_row"]]
+    hits["face_id"] = inspection.triangle_face_ids(geometry)[hits["triangle_row"]]
     return hits
 
 
@@ -722,8 +696,8 @@ def intersecting_faces_diff(
         message = "before_b and after_b must both be provided or both be None"
         raise ValueError(message)
     return mesh_queries.diff_face_pairs(
-        _intersecting_faces(before_a, before_b, touch=touch),
-        _intersecting_faces(after_a, after_b, touch=touch),
+        inspection.intersections(before_a, before_b, touch=touch),
+        inspection.intersections(after_a, after_b, touch=touch),
         self_mode=before_b is None,
     )
 
