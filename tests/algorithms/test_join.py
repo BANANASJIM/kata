@@ -65,7 +65,7 @@ def test_part_numbering_on_subdivision(level: int) -> None:
 
 def test_smooth_across_the_seam_and_report_a_residual_bend_by_output_id() -> None:
     base = _tube([-0.03, -0.02, -0.01, 0])
-    part = _tube([0.01 * row for row in range(9)])
+    part = _tube([0.008 + 0.01 * row for row in range(9)])
     xyz = part.point["position"].copy()
     xyz[16:24, 0] += 0.01
     xyz[48:56, 0] += 0.04
@@ -94,6 +94,64 @@ def test_weld_keeps_the_host_line_separate_from_a_line_inside_the_part() -> None
     assert len(topology.trace_loop(joined, "tip/ring")["point_ids"]) == 8
     out, _ = mesh.extract_faces(joined, part="tip")
     assert set(topology.trace_loop(out, "ring")["point_ids"]) == set(part.point["id"][8:16])
+
+
+def test_a_recovered_host_takes_new_parts_under_the_old_names() -> None:
+    base = _tube([-0.1, 0])
+    base, _ = mesh.tag_region(base, "ring", line=base.point["id"][-8:], closed=True)
+    tip = _tube([0, 0.1, 0.2])
+    tip, _ = mesh.tag_region(tip, "ring", line=tip.point["id"][:8], closed=True)
+    tip, _ = mesh.tag_region(tip, "nail", faces=tip.face["id"][:2])
+    joined, report = mesh.combine(stitch="base", base=base, tip=tip)
+    host, _ = mesh.extract_faces(joined, part="base")
+    assert host.edge.keys() == base.edge.keys()
+    assert host.face.keys() == base.face.keys()
+    again, second = mesh.combine(stitch="base", base=host, tip=tip)
+    assert second["welded_points"] == report["welded_points"]
+    assert again.edge.keys() == joined.edge.keys()
+    view, _ = surface.subd_evaluate(joined, level=1)
+    refined, _ = mesh.extract_faces(view, part="base")
+    assert "region/tip/ring" not in refined.edge
+    assert len(topology.trace_loop(refined, "ring")["point_ids"]) == 16
+
+
+def _shifted(part: Geometry, offset: list[float]) -> Geometry:
+    return part.replace(point={"position": part.point["position"] + np.asarray(offset, dtype=np.float32)})
+
+
+def test_a_misplaced_part_is_named_with_its_distance() -> None:
+    base, tip = _tube([-0.3, -0.2, -0.1, 0]), _tube([0, 0.1, 0.2, 0.3])
+    width = 2 * np.linalg.norm(base.point["position"][-8:] - base.point["position"][-8:].mean(0), axis=1).mean()
+    _, report = mesh.combine(stitch="base", base=base, tip=_shifted(tip, [0, 0.2 * width, 0]))
+    assert not report["warnings"]
+    _, report = mesh.combine(stitch="base", base=base, tip=_shifted(tip, [0, 0.3 * width, 0]), validate_seams=False)
+    assert any(f"seam tip: the rims are {300 * width:.1f} mm apart" in note for note in report["warnings"])
+    with pytest.raises(ValueError, match=rf"'base' to 'tip'.*{1100 * width:.1f} mm apart.*Move the part"):
+        mesh.combine(stitch="base", base=base, tip=_shifted(tip, [0, 1.1 * width, 0]))
+
+
+def test_a_crossing_fit_only_suggests_what_combine_can_do() -> None:
+    base = _tube([-0.5, *(-0.005 * row for row in range(12, -1, -1))])
+    tip = _shifted(_tube([0, 0.1, 0.2]), [0.03, -0.08, 0])
+    with pytest.raises(ValueError, match="self-crossing") as error:
+        mesh.combine(stitch="base", base=base, tip=tip)
+    assert "85.4 mm apart. Move the part" in str(error.value)
+    assert "balance" not in str(error.value)
+
+
+def test_smoothing_moves_no_more_than_the_gap() -> None:
+    base, part = _tube([-0.03, -0.02, -0.01, 0]), _tube([0.01 * row for row in range(9)])
+    xyz = part.point["position"].copy()
+    xyz[16:24, 0] += 0.01
+    part = part.replace(point={"position": xyz})
+    joined, report = mesh.combine(stitch="base", base=base, tip=part)
+    assert report["seams"][0]["moved_m"] == {"base": 0.0, "tip": 0.0}
+    np.testing.assert_array_equal(mesh.extract_faces(joined, part="tip")[0].point["position"], xyz)
+    gap = 0.001
+    joined, report = mesh.combine(stitch="base", base=base, tip=_shifted(part, [0, gap, 0]))
+    moved = np.linalg.norm(mesh.extract_faces(joined, part="tip")[0].point["position"] - xyz - [0, gap, 0], axis=1)
+    assert gap / 2 < moved.max() < 1.5 * gap
+    assert report["seams"][0]["moved_m"]["tip"] == pytest.approx(moved.max(), abs=1e-6)
 
 
 def test_two_parts_cannot_claim_the_same_rim() -> None:

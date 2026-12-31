@@ -128,10 +128,13 @@ def _spread(mesh: SeamMesh, band: RingBand, target: NDArray[np.float64]) -> NDAr
 
 
 def _position_changes(
-    mesh: SeamMesh, band: RingBand, moved: NDArray[np.float64]
+    mesh: SeamMesh,
+    band: RingBand,
+    moved: NDArray[np.float64],
+    hint: str = "Adjust balance or transition_rings, or reshape the rim",
 ) -> tuple[NDArray[np.float64], dict[str, Any]]:
     pos = moved.astype(np.float32)
-    _check_blend(mesh, pos, band.seam_rows)
+    _check_blend(mesh, pos, band.seam_rows, hint)
     updates = {"position": pos}
     for name, column in mesh.point.items():
         if name != "position" and mesh.rule("point", name).get("space") == "position":
@@ -146,7 +149,7 @@ def _rim_component(faces: Sequence[Sequence[int]], rows: Sequence[int]) -> NDArr
     return mesh_topology.flood_fill_faces(len(faces), seed, edges, owners, set())
 
 
-def _check_blend(mesh: SeamMesh, positions: NDArray[np.float32], rows: Sequence[int]) -> None:
+def _check_blend(mesh: SeamMesh, positions: NDArray[np.float32], rows: Sequence[int], hint: str) -> None:
     """Reject newly crossing polygon pairs within the component of the blended rim."""
     before = mesh.point["position"]
     moved = np.any(before != positions, axis=1)
@@ -174,10 +177,7 @@ def _check_blend(mesh: SeamMesh, positions: NDArray[np.float32], rows: Sequence[
     for a, b in introduced:
         if component[a] and component[b]:
             ids = mesh.face["id"]
-            message = (
-                f"seam blending introduces self-crossing faces {ids[a]} and {ids[b]}. "
-                "Adjust balance or transition_rings, or reshape the rim"
-            )
+            message = f"seam blending introduces self-crossing faces {ids[a]} and {ids[b]}. {hint}"
             raise ValueError(message)
 
 
@@ -393,25 +393,26 @@ def _blend_1to1_positions(
     pos_h = np.asarray(host.point["position"], dtype=np.float64)
     pos_p = np.asarray(part.point["position"], dtype=np.float64)
     target = (1 - opts.balance) * pos_h[band_h.seam_rows] + opts.balance * pos_p[band_p.seam_rows]
-    profile: dict[str, Any] = {}
-    if opts.mode == "combine":
-        pos_h = seam_profile.fit(pos_h, faces[0], band_h, target)
-        pos_p = seam_profile.fit(pos_p, faces[1], band_p, target)
-        pos_h, pos_p, profile = seam_profile.smooth((pos_h, pos_p), bands)
-        profile["_host_band"] = np.concatenate(band_h.rings)
-    else:
-        if opts.balance > 0:
-            pos_h = _spread(host, band_h, target)
-        if opts.balance < 1:
-            pos_p = _spread(part, band_p, target)
-
     h_up: dict[str, Any] = {}
     p_up: dict[str, Any] = {}
+    if opts.mode == "combine":
+        gap = float(np.linalg.norm(pos_h[band_h.seam_rows] - pos_p[band_p.seam_rows], axis=1).max())
+        hint = f"The rims were {gap * 1000:.1f} mm apart. Move the part onto its opening or reshape the rim"
+        fitted = seam_profile.fit(pos_h, faces[0], band_h, target), seam_profile.fit(pos_p, faces[1], band_p, target)
+        new_h, new_p, profile = seam_profile.smooth(fitted, bands, gap)
+        profile["_host_band"] = np.concatenate(band_h.rings)
+        profile["moved_m"] = [
+            float(np.linalg.norm(new - old, axis=1).max()) for new, old in ((new_h, pos_h), (new_p, pos_p))
+        ]
+        pos_h, h_up["point"] = _position_changes(host, band_h, new_h, hint)
+        pos_p, p_up["point"] = _position_changes(part, band_p, new_p, hint)
+        return pos_h, pos_p, h_up, p_up, profile
+
     if opts.balance > 0:
-        pos_h, h_up["point"] = _position_changes(host, band_h, pos_h)
+        pos_h, h_up["point"] = _position_changes(host, band_h, _spread(host, band_h, target))
     if opts.balance < 1:
-        pos_p, p_up["point"] = _position_changes(part, band_p, pos_p)
-    return pos_h, pos_p, h_up, p_up, profile
+        pos_p, p_up["point"] = _position_changes(part, band_p, _spread(part, band_p, target))
+    return pos_h, pos_p, h_up, p_up, {}
 
 
 def stitch_seam_tables(
@@ -439,7 +440,9 @@ def stitch_seam_tables(
         ).max()
     )
 
+    notes: list[str] = []
     if opts.mode == "combine":
+        notes = seam_profile.check_gap(gap_before, pos_h0[loop_h])
         band_h = seam_profile.band(faces_h, loop_h)
         band_p = seam_profile.band(faces_p, matched_p)
     else:
@@ -465,6 +468,7 @@ def stitch_seam_tables(
     h_skin_up, p_skin_up, skin_synced, warnings = seam_stitch_sync.sync_skin_1to1(
         host_cur, part_cur, (band_h, band_p), opts.skin_mode
     )
+    warnings = [*notes, *warnings]
     merge_change_dicts(host_changes, h_skin_up)
     merge_change_dicts(part_changes, p_skin_up)
     host_cur, part_cur = _with_changes(host, host_changes), _with_changes(part, part_changes)

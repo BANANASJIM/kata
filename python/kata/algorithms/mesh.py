@@ -877,7 +877,10 @@ def _separate_lines(host: Geometry, part: Geometry, name: str) -> tuple[Geometry
     if not renamed:
         return part, {}
     if taken := renamed.keys() & (host.edge.keys() | host.face.keys() | part.edge.keys() | part.face.keys()):
-        message = f"cannot separate lines: {sorted(taken)} already in use"
+        message = (
+            f"cannot separate lines: {sorted(taken)} already in use. "
+            f"If the host held an earlier {name!r}, take it with extract_faces(part=...)"
+        )
         raise ValueError(message)
 
     def changes(table: Mapping[str, Any]) -> dict[str, Any]:
@@ -944,12 +947,13 @@ def combine(  # noqa: PLR0913
     order: Sequence[str] | None = None,
     **parts: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Combine meshes, fit and weld open rims to a host, or weld nearby boundary points.
+    """Attach parts such as a head or hands to the open rims of a body, or join any meshes into one.
 
     To fit several parts already in place, name the host with `stitch`. Each part's closest pair of open rims
     must have equal counts. Opposite winding and the best cyclic shift determine the weld. Only those points
     are joined. The host comes first and keeps its IDs. The rims meet halfway. The change fades over up to six
-    rows on each side. The fit smooths unbranched strips and leaves the next row fixed.
+    rows on each side. The fit also smooths unbranched strips, which moves no point by more than the gap. The next
+    row stays fixed. Rims further apart than the opening is wide are refused, and a quarter of that gives a warning.
     With `mirror=True`, supply one side (such as `hand.L`) and its missing partner follows across X=0. A part
     without a side such as `head` joins once. For a rigid or similarity fit or explicit loops see `stitch_seam`.
     When a line name is used on both sides, the part's name gains its prefix (like `hand.L/wrist.L`).
@@ -966,8 +970,9 @@ def combine(  # noqa: PLR0913
     removed row in the concatenated inputs (in `parts` order) with its surviving output row.
     `report["seams"]` has one record per welded seam, with its normal angle and UV and skin gaps, and what looks wrong
     is in `report["warnings"]`. Seams are None when unchecked (`validate_seams=False`, or no welding). With `stitch`,
-    each seam also gives `gap_before_m`, the largest change of direction before and after smoothing
-    (`max_turn_before`, `max_turn`) and all remaining `sharp_turns` over the seam normal angle limit.
+    each seam also gives `gap_before_m`, the furthest a point of each part moved (`moved_m`), the largest change of
+    direction before and after smoothing (`max_turn_before`, `max_turn`) and all remaining
+    `sharp_turns` over the seam normal angle limit.
     Each turn has `turn_deg`, the output `point_id` and the `ring` (zero at the seam, negative on the host
     and positive on the part). Only unbranched paths contribute. Without one, the maxima are None.
     With tagged welds, `extract_faces(part=...)` recovers the input's IDs at the assembled positions.
@@ -1145,7 +1150,8 @@ def extract_faces(  # noqa: PLR0913
 
     Give `part` the name of an input to a tagged weld by `combine` to get its original point order and
     point and face IDs at the current positions, including the welded ring. Keep the face order and connectivity
-    of the weld. On a `subd_evaluate` result the IDs match the part subdivided by itself. The report gives
+    of the weld. Regions brought by the other parts are left out, so a host taken this way accepts new parts under
+    the old names. On a `subd_evaluate` result the IDs match the part subdivided by itself. The report gives
     `source_point_ids` and `source_face_ids` in output order to locate them on the assembled mesh.
     Use `faces` to keep the assembled IDs.
 

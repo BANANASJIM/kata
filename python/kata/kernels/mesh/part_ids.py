@@ -57,8 +57,12 @@ def restore(tables: dict[str, Any], record: Mapping[str, Any], report: dict[str,
 
 
 def _restore_regions(tables: dict[str, Any], record: Mapping[str, Any]) -> None:
-    """Remove the tags added at this weld so the part can be attached again under the same name."""
+    """Remove what this weld and the other parts brought, so that parts can be attached again under the same names."""
     whole = tables["whole"]
+    foreign = {name for other in whole["part_ids"].values() for name in other["regions"]}
+    for name in foreign.difference(record["regions"]):
+        tables["edge"].pop(name, None)
+        tables["face"].pop(name, None)
     for new, old in record.get("renamed", {}).items():
         for element in ("edge", "face"):
             if new in tables[element]:

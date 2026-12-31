@@ -69,6 +69,7 @@ def _profile(
         return {"ring": turn["ring"], "point_id": int(ids[start + turn["row"]]), "turn_deg": turn["turn_deg"]}
 
     report["gap_before_m"] = fit["max_gap_before_align_m"]
+    report["moved_m"] = dict(zip(report["parts"], fit["moved_m"], strict=True))
     for key in ("max_turn_before", "max_turn"):
         report[key] = locate(fit[key]) if fit[key] else None
     peak = report["max_turn"]
@@ -88,6 +89,9 @@ def _number_parts(
         if len(part.mesh.face.get("size", ())):
             records[part.name] = part_ids.numbering(part.mesh)
             records[part.name]["tags"] = part.mesh.whole.get("part_tags", ())
+            records[part.name]["regions"] = sorted(
+                name for name in part.mesh.edge.keys() | part.mesh.face.keys() if name.startswith("region/")
+            )
             if fits and i:
                 records[part.name]["renamed"] = fits[i - 1]["renamed"]
     whole["part_ids"] = records

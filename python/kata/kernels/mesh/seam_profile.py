@@ -16,6 +16,18 @@ if TYPE_CHECKING:
 
 _PASSES = 16
 _TRANSITION_RINGS = 6
+# Share of the width of an opening at which a gap gets a warning. A gap wider than the opening is refused.
+_WIDE_GAP = 0.25
+
+
+def check_gap(gap: float, rim: NDArray[np.float64]) -> list[str]:
+    """Closing a gap stretches both surfaces, so one that is large for its opening means a misplaced part."""
+    width = 2 * float(np.linalg.norm(rim - rim.mean(axis=0), axis=1).mean())
+    message = f"the rims are {gap * 1000:.1f} mm apart at an opening {width * 1000:.1f} mm wide"
+    if gap > width:
+        message += ". Move the part onto its opening first"
+        raise ValueError(message)
+    return [f"{message}, and both sides were stretched to meet. Check the placement"] if gap > _WIDE_GAP * width else []
 
 
 def band(faces: list[list[int]], loop: list[int]) -> RingBand:
@@ -53,8 +65,9 @@ def _steps(band: RingBand, offset: int) -> dict[int, list[int]]:
 def smooth(
     positions: tuple[NDArray[np.float64], NDArray[np.float64]],
     bands: tuple[RingBand, RingBand],
+    limit: float,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], dict[str, Any]]:
-    """Relax along the strips with the outer rows fixed to preserve the cross section."""
+    """Relax along the strips by at most `limit`, with the outer rows fixed to preserve the cross section."""
     host, part = bands
     offset = len(positions[0])
     xyz = np.concatenate(positions)
@@ -97,10 +110,15 @@ def smooth(
         return {"ring": rings[i], "row": rows[i] - (offset if rings[i] > 0 else 0), "turn_deg": float(turns[i])}
 
     initial = angles()
+    fitted = xyz.copy()
     for _ in range(_PASSES):
         target = xyz[before] + along * (xyz[after] - xyz[before])
         xyz[mid] += weights * (target - xyz[mid]) / 2
         xyz[other] = xyz[seam]
+    shift = xyz - fitted
+    furthest = float(np.linalg.norm(shift, axis=1).max())
+    if furthest > limit:
+        xyz = fitted + shift * (limit / furthest)
     turns = angles()
     return (
         xyz[:offset],
