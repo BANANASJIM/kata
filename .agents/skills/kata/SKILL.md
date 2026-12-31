@@ -214,7 +214,7 @@ Deforming geometries and skeletons with smooth fields and per-vertex displacemen
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
 | `cage_bind` | step | Bind target `geometry` points to a tetrahedral or surface `cage`. | `method: Literal['auto', 'tet', 'mvc', 'green', 'surface']`, `exterior: Literal['rigid', 'affine']` |
-| `cage_deform` | step | Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`. | `transport: Literal['surface', 'vertex', 'none']` |
+| `cage_deform` | step | Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`. | — |
 | `deform` | step | Deform a geometry with a resolved field `Data`, updating normals, morphs and any `rest` shape. | — |
 | `deform_field` | step | Resolve field terms and optional controls into a world-coordinate field Data. | — |
 | `deform_residual` | step | Add only the deformation that following supports did not already give a driven geometry. | — |

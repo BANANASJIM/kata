@@ -84,6 +84,7 @@ pub(super) fn place(mesh: &mut Mesh, world: Mat4) {
             let v = match transform {
                 VectorTransform::Normal => turned(v),
                 VectorTransform::Tangent => (linear * v).normalize_or_zero(),
+                VectorTransform::Offset => linear * v,
             };
             row[..3].copy_from_slice(&v.to_array());
             if mirrored && let Some(handedness) = row.get_mut(3) {

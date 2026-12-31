@@ -11,7 +11,7 @@ from kata.algorithms import deform, surface
 from kata.core import packing
 from tests.algorithms.test_surface_cage import _cage, _patch
 
-TRANSPORTS = ("surface", "vertex", "none")
+CARRY = (True, False)
 
 
 def _hinge(height: float, scale: float, tilt: float = 0.0) -> Geometry:
@@ -37,8 +37,8 @@ def _signed_area(g: Geometry) -> np.ndarray[Any, Any]:
 
 
 @pytest.mark.parametrize("height", [0.04, 0.041, 0.06, 0.08])
-@pytest.mark.parametrize("transport", TRANSPORTS)
-def test_complete_fold_reports_only_the_reversed_face(height: float, transport: str) -> None:
+@pytest.mark.parametrize("carry", CARRY)
+def test_complete_fold_reports_only_the_reversed_face(height: float, *, carry: bool) -> None:
     for scale in (0.1, 1.0, 4.0):
         cage = _hinge(height, scale)
         target = cage.replace(point={"morph/up": np.tile([0, 0, 0.0005 * scale], (4, 1))})
@@ -46,9 +46,7 @@ def test_complete_fold_reports_only_the_reversed_face(height: float, transport: 
         for offset in (-0.01, 0.0, 0.01):
             xyz = cage.point["position"].copy()
             xyz[3] = np.array([offset, 0.02, 0.0]) * scale
-            moved, report = deform.cage_deform(
-                target, binding, cage.replace(point={"position": xyz}), transport=transport
-            )
+            moved, report = deform.cage_deform(target, binding, cage.replace(point={"position": xyz}), carry=carry)
             np.testing.assert_allclose(_signed_area(moved), np.array([0.004, -0.002]) * scale**2, rtol=1e-6)
             assert report["folds"]["faces"] == {"rest": [1], "up": [1]}
             assert report["folds"]["inverted"] == 2
@@ -56,15 +54,15 @@ def test_complete_fold_reports_only_the_reversed_face(height: float, transport: 
 
 
 @pytest.mark.parametrize("height", [0.04, 0.041, 0.08])
-@pytest.mark.parametrize("transport", TRANSPORTS)
-def test_all_refined_children_follow_the_fold(height: float, transport: str) -> None:
+@pytest.mark.parametrize("carry", CARRY)
+def test_all_refined_children_follow_the_fold(height: float, *, carry: bool) -> None:
     cage = _hinge(height, 1.0)
     xyz = cage.point["position"].copy()
     xyz[3] = [0.01, 0.02, 0.0]
     target = cage
     for count in (1, 4, 16):
         binding, _ = deform.cage_bind(target, cage, method="surface")
-        out, report = deform.cage_deform(target, binding, cage.replace(point={"position": xyz}), transport=transport)
+        out, report = deform.cage_deform(target, binding, cage.replace(point={"position": xyz}), carry=carry)
         reversed_faces = np.flatnonzero(_signed_area(out) < 0).tolist()
         assert reversed_faces == list(range(count, 2 * count))
         assert report["folds"]["faces"] == {"rest": reversed_faces}
@@ -79,8 +77,8 @@ def _rotation(direction: np.ndarray[Any, Any], degrees: float) -> np.ndarray[Any
     return np.asarray(np.eye(3) + np.sin(angle) * skew + (1 - np.cos(angle)) * (skew @ skew))
 
 
-@pytest.mark.parametrize("transport", TRANSPORTS)
-def test_proper_rotations_keep_winding(transport: str) -> None:
+@pytest.mark.parametrize("carry", CARRY)
+def test_proper_rotations_keep_winding(*, carry: bool) -> None:
     cage, fine = _cage(), _patch()
     binding, _ = deform.cage_bind(fine, cage, method="surface")
     axes = ([1, 0, 0], [0, 1, 0], [0, 0, 1], [1, -2, 3], [-0.26, -0.7, 0], [1, 1, -1])
@@ -88,7 +86,7 @@ def test_proper_rotations_keep_winding(transport: str) -> None:
     for axis, degrees in product(axes, (0.0, 46.0, 89.0, 91.0, 135.0, 179.999, 180.0, 180.001, 240.0, 335.0)):
         rotation = _rotation(np.asarray(axis, dtype=float), degrees)
         posed = cage.replace(point={"position": cage.point["position"] @ rotation.T + shift})
-        out, report = deform.cage_deform(fine, binding, posed, transport=transport)
+        out, report = deform.cage_deform(fine, binding, posed, carry=carry)
         assert report["folds"]["faces"] == {}
         np.testing.assert_allclose(
             out.point["position"], fine.point["position"] @ rotation.T + shift, rtol=0, atol=1e-6
@@ -100,9 +98,9 @@ def test_weighted_shear_and_collapse_match_signed_areas() -> None:
     binding, _ = deform.cage_bind(fine, cage, method="surface")
     shifts = ([0.06, 0, 0], [0.08, 0.005, 0], [0.08, 0.04, 0], [-0.09, -0.07, 0], [0, 0.03, 0])
     weights = ([1, 0, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0], [1, 0.5, 0, 0, 0.3, 0])
-    for shift, blend, mode in product(shifts, weights, TRANSPORTS):
+    for shift, blend, mode in product(shifts, weights, CARRY):
         moved = cage.replace(point={"position": cage.point["position"] + shift})
-        out, report = deform.cage_deform(fine, binding, moved, weights=blend, transport=mode)
+        out, report = deform.cage_deform(fine, binding, moved, weights=blend, carry=mode)
         ratio = _signed_area(out) / _signed_area(fine)
         assert report["folds"]["inverted"] == 2 * np.count_nonzero(ratio < -1e-5)
         assert report["folds"]["collapsed"] == 2 * np.count_nonzero(np.abs(ratio) <= 1e-5)
@@ -120,8 +118,8 @@ def test_grid_edit_matches_signed_areas(size: int) -> None:
 
 
 @pytest.mark.parametrize("tilt", [-5.0, -3.0, -1.0, 1.0, 3.0, 5.0])
-@pytest.mark.parametrize("transport", TRANSPORTS)
-def test_tilted_flap_folding_flat_detects_every_child(tilt: float, transport: str) -> None:
+@pytest.mark.parametrize("carry", CARRY)
+def test_tilted_flap_folding_flat_detects_every_child(tilt: float, *, carry: bool) -> None:
     rot = _rotation(np.array([1.0, -2.0, 3.0]), 133.0)
     for scale, height in product((0.1, 1.0, 4.0), (0.041, 0.06, 0.08)):
         cage = _hinge(height, scale, tilt)
@@ -132,9 +130,7 @@ def test_tilted_flap_folding_flat_detects_every_child(tilt: float, transport: st
         for count in (1, 4, 16):
             bind, _ = deform.cage_bind(target, cage, method="surface")
             for positions in (xyz, turned):
-                _, report = deform.cage_deform(
-                    target, bind, cage.replace(point={"position": positions}), transport=transport
-                )
+                _, report = deform.cage_deform(target, bind, cage.replace(point={"position": positions}), carry=carry)
                 assert report["folds"]["faces"] == {"rest": list(range(count, 2 * count))}
             target = _refine(target)
 
@@ -211,8 +207,8 @@ def test_small_moving_flap_can_have_more_triangles_than_its_support() -> None:
         assert report["folds"]["faces"] == {"rest": [1, 2, 3]}
 
 
-@pytest.mark.parametrize("transport", TRANSPORTS)
-def test_rigid_curved_patches_including_exact_half_turns(transport: str) -> None:
+@pytest.mark.parametrize("carry", CARRY)
+def test_rigid_curved_patches_including_exact_half_turns(*, carry: bool) -> None:
     rng = np.random.default_rng(51)
     for bend in (-0.9, -0.3, 0.3, 0.9):
         angles = np.linspace(-bend, bend, 6)
@@ -223,9 +219,7 @@ def test_rigid_curved_patches_including_exact_half_turns(transport: str) -> None
             for angle in (180.0, rng.uniform(-180, 180)):
                 rotation = _rotation(direction, angle)
                 xyz = cage.point["position"] @ rotation.T + rng.uniform(-0.5, 0.5, 3)
-                out, report = deform.cage_deform(
-                    cage, binding, cage.replace(point={"position": xyz}), transport=transport
-                )
+                out, report = deform.cage_deform(cage, binding, cage.replace(point={"position": xyz}), carry=carry)
                 assert not report["folds"]["faces"]
                 np.testing.assert_allclose(out.point["position"], xyz, rtol=0, atol=1e-6)
 
@@ -293,8 +287,8 @@ def test_three_triangle_flap_selection_is_tessellation_independent(tilt: float) 
     assert r2["folds"]["faces"] == {"rest": [5, 6, 7]}
 
 
-@pytest.mark.parametrize("transport", TRANSPORTS)
-def test_weighted_translation_reversing_whole_connected_patch_is_reported(transport: str) -> None:
+@pytest.mark.parametrize("carry", CARRY)
+def test_weighted_translation_reversing_whole_connected_patch_is_reported(*, carry: bool) -> None:
     quad = Geometry.polygons([[0, 0, 0], [0.1, 0, 0], [0.1, 0.05, 0], [0, 0.05, 0]], [[0, 1, 2], [0, 2, 3]])
     binding, _ = deform.cage_bind(quad, quad, method="surface")
     for dy, expected_faces, expected_kinds in (
@@ -303,7 +297,7 @@ def test_weighted_translation_reversing_whole_connected_patch_is_reported(transp
         (-0.08, {"rest": [0, 1]}, {"rest": ["inverted", "inverted"]}),
     ):
         moved = quad.replace(point={"position": quad.point["position"] + [0, dy, 0]})
-        _, report = deform.cage_deform(quad, binding, moved, weights=[0, 0, 1, 1], transport=transport)
+        _, report = deform.cage_deform(quad, binding, moved, weights=[0, 0, 1, 1], carry=carry)
         assert report["folds"]["faces"] == expected_faces
         assert report["folds"]["kinds"] == expected_kinds
         assert bool(report["warnings"]) == bool(expected_faces)
@@ -321,7 +315,7 @@ def test_weighted_translation_reversing_whole_connected_patch_is_reported(transp
         for target, bound, blend in ((grid, b_full, weights), (both, b_loc, weights + [0.0] * len(pos))):
             for dy in (-0.5 * ymax, -1.6 * ymax):
                 posed = grid.replace(point={"position": pos + np.array([0.0, dy, 0.0])})
-                out, report = deform.cage_deform(target, bound, posed, weights=blend, transport=transport)
+                out, report = deform.cage_deform(target, bound, posed, weights=blend, carry=carry)
                 reversed_faces = np.flatnonzero(_signed_area(out) < 0).tolist()
                 assert report["folds"]["faces"] == ({"rest": reversed_faces} if reversed_faces else {})
                 assert bool(report["warnings"]) == bool(reversed_faces)
@@ -361,8 +355,8 @@ def test_small_folded_and_tied_patches_survive_character_height_translation() ->
             target = _refine(target)
 
 
-@pytest.mark.parametrize("transport", TRANSPORTS)
-def test_weighted_translation_inversions_on_tapered_box_and_bent_corner(transport: str) -> None:
+@pytest.mark.parametrize("carry", CARRY)
+def test_weighted_translation_inversions_on_tapered_box_and_bent_corner(*, carry: bool) -> None:
     # Closed 4.3 deg tapered box (12 tris and refined 48 tris) pushed inside-out.
     pts = (
         np.array(
@@ -397,21 +391,21 @@ def test_weighted_translation_inversions_on_tapered_box_and_bent_corner(transpor
     box = Geometry.polygons(pts, tris)
     b_box, _ = deform.cage_bind(box, box, method="surface")
     pushed = box.replace(point={"position": pts + np.array([0.0, 0.0, -0.2])})
-    _, r_box = deform.cage_deform(box, b_box, pushed, weights=[0, 0, 0, 0, 1, 1, 1, 1], transport=transport)
+    _, r_box = deform.cage_deform(box, b_box, pushed, weights=[0, 0, 0, 0, 1, 1, 1, 1], carry=carry)
     assert r_box["folds"]["faces"] == {"rest": list(range(4, 12))}
     assert r_box["folds"]["kinds"] == {"rest": ["inverted"] * 8}
     assert r_box["warnings"]
     box48 = _refine(box)
     b_box48, _ = deform.cage_bind(box48, box, method="surface")
     w48 = (box48.point["position"][:, 2] / 0.1).tolist()
-    _, r_box48 = deform.cage_deform(box48, b_box48, pushed, weights=w48, transport=transport)
+    _, r_box48 = deform.cage_deform(box48, b_box48, pushed, weights=w48, carry=carry)
     assert r_box48["folds"]["faces"] == {"rest": list(range(16, 48))}
     assert r_box48["warnings"]
     rng = np.random.default_rng(19)
     for _ in range(10):
         rot = _rotation(rng.normal(size=3), rng.uniform(-180, 180))
         posed = box.replace(point={"position": pts @ rot.T + rng.uniform(-0.5, 0.5, 3)})
-        _, r_rigid = deform.cage_deform(box, b_box, posed, transport=transport)
+        _, r_rigid = deform.cage_deform(box, b_box, posed, carry=carry)
         assert r_rigid["folds"]["faces"] == {}
         assert not r_rigid["warnings"]
 
@@ -435,15 +429,15 @@ def test_weighted_translation_inversions_on_tapered_box_and_bent_corner(transpor
             b_c,
             corner.replace(point={"position": p_c + np.array([0.0, -0.08, 0.0])}),
             weights=[0, 0, 1, 1, 0, 0],
-            transport=transport,
+            carry=carry,
         )
         assert r_c["folds"]["faces"] == {"rest": [0, 1]}
         assert r_c["folds"]["kinds"] == {"rest": ["inverted", "inverted"]}
         assert r_c["warnings"]
 
 
-@pytest.mark.parametrize("transport", TRANSPORTS)
-def test_weighted_translation_inversions_on_curved_arc_and_hemisphere_dome(transport: str) -> None:
+@pytest.mark.parametrize("carry", CARRY)
+def test_weighted_translation_inversions_on_curved_arc_and_hemisphere_dome(*, carry: bool) -> None:
     def _opposing_faces(before_geom: Geometry, after_geom: Geometry) -> list[int]:
         faces = packing.triangles(before_geom)
         p0 = before_geom.point["position"][faces].astype(float)
@@ -464,7 +458,7 @@ def test_weighted_translation_inversions_on_curved_arc_and_hemisphere_dome(trans
             b_a,
             arc.replace(point={"position": p_a + np.array([0.0, -2.0 * ymax, 0.0])}),
             weights=p_a[:, 1] / ymax,
-            transport=transport,
+            carry=carry,
         )
         expected = _opposing_faces(arc, out_a)
         assert expected
@@ -497,7 +491,7 @@ def test_weighted_translation_inversions_on_curved_arc_and_hemisphere_dome(trans
         b_d,
         dome.replace(point={"position": p_d + np.array([0.0, -2.0 * ymax_d, 0.0])}),
         weights=p_d[:, 1] / ymax_d,
-        transport=transport,
+        carry=carry,
     )
     expected_d = _opposing_faces(dome, out_d)
     assert len(expected_d) == 48
@@ -505,8 +499,8 @@ def test_weighted_translation_inversions_on_curved_arc_and_hemisphere_dome(trans
     assert r_d["warnings"]
 
 
-@pytest.mark.parametrize("transport", TRANSPORTS)
-def test_frozen_and_slightly_compressed_support_not_blamed_over_larger_flap(transport: str) -> None:
+@pytest.mark.parametrize("carry", CARRY)
+def test_frozen_and_slightly_compressed_support_not_blamed_over_larger_flap(*, carry: bool) -> None:
     # A1. Frozen weight=0 support vs compressed 3-triangle moving flap flipped 180 deg.
     z = 0.041 * np.tan(np.deg2rad(1.0))
     pf = np.array([[-0.05, 0, 0], [0.05, 0, 0], [0, 0.04, 0], [0, -0.041, z], [-0.055, -0.041, z], [0.055, -0.041, z]])
@@ -515,7 +509,7 @@ def test_frozen_and_slightly_compressed_support_not_blamed_over_larger_flap(tran
     pm_comp = pf.copy()
     pm_comp[3:] = [[0, 0.02, 0], [-0.055, 0.02, 0], [0.055, 0.02, 0]]
     _, rf_comp = deform.cage_deform(
-        g, bf, g.replace(point={"position": pm_comp}), weights=[0, 0, 0, 1, 1, 1], transport=transport
+        g, bf, g.replace(point={"position": pm_comp}), weights=[0, 0, 0, 1, 1, 1], carry=carry
     )
     assert rf_comp["folds"]["faces"] == {"rest": [1, 2, 3]}
     assert rf_comp["folds"]["kinds"] == {"rest": ["inverted"] * 3}
@@ -525,7 +519,7 @@ def test_frozen_and_slightly_compressed_support_not_blamed_over_larger_flap(tran
     pm_iso = pf.copy()
     pm_iso[3:] = [[0, 0.041, 0], [-0.055, 0.041, 0], [0.055, 0.041, 0]]
     _, rf_iso = deform.cage_deform(
-        g, bf, g.replace(point={"position": pm_iso}), weights=[0, 0, 0, 1, 1, 1], transport=transport
+        g, bf, g.replace(point={"position": pm_iso}), weights=[0, 0, 0, 1, 1, 1], carry=carry
     )
     assert rf_iso["folds"]["faces"] == {"rest": [0, 1, 2, 3]}
     assert rf_iso["folds"]["kinds"] == {"rest": ["ambiguous"] * 4}
@@ -536,9 +530,7 @@ def test_frozen_and_slightly_compressed_support_not_blamed_over_larger_flap(tran
         b2, _ = deform.cage_bind(g2, g2, method="surface")
         m2 = p2.copy()
         m2[3] = [0, h_flap, 0]
-        _, r2 = deform.cage_deform(
-            g2, b2, g2.replace(point={"position": m2}), weights=[0, 0, 0, 1], transport=transport
-        )
+        _, r2 = deform.cage_deform(g2, b2, g2.replace(point={"position": m2}), weights=[0, 0, 0, 1], carry=carry)
         assert r2["folds"]["faces"] == {"rest": [0, 1]}
         assert r2["folds"]["kinds"] == {"rest": ["ambiguous", "ambiguous"]}
 
@@ -551,14 +543,14 @@ def test_frozen_and_slightly_compressed_support_not_blamed_over_larger_flap(tran
     target = g3
     for count in (1, 4):
         b3, _ = deform.cage_bind(target, g3, method="surface")
-        _, r3 = deform.cage_deform(target, b3, g3.replace(point={"position": m3}), transport=transport)
+        _, r3 = deform.cage_deform(target, b3, g3.replace(point={"position": m3}), carry=carry)
         assert r3["folds"]["faces"] == {"rest": list(range(count, 2 * count))}
         assert r3["folds"]["kinds"] == {"rest": ["inverted"] * count}
         target = _refine(target)
 
 
-@pytest.mark.parametrize("transport", TRANSPORTS)
-def test_distant_smooth_bend_cannot_silence_arc_inversion(transport: str) -> None:
+@pytest.mark.parametrize("carry", CARRY)
+def test_distant_smooth_bend_cannot_silence_arc_inversion(*, carry: bool) -> None:
     # Open curved strip: 60-deg arc reflected y'=-y + smoothly bent tangent extension (60..180 deg).
     n_arc, n_ext, ds = 4, 8, 0.02
     angs = np.linspace(0, np.deg2rad(60), n_arc + 1)
@@ -589,15 +581,15 @@ def test_distant_smooth_bend_cannot_silence_arc_inversion(transport: str) -> Non
             p_def[2 * (n_arc + k)] = [0.0, cur[1], cur[2]]
             p_def[2 * (n_arc + k) + 1] = [0.1, cur[1], cur[2]]
         _, rep = deform.cage_deform(
-            strip, b_strip, strip.replace(point={"position": p_def}), weights=w_arc, transport=transport
+            strip, b_strip, strip.replace(point={"position": p_def}), weights=w_arc, carry=carry
         )
         assert rep["folds"]["faces"] == {"rest": [0, 1, 2, 3, 4, 5]}
         assert rep["folds"]["kinds"] == {"rest": ["inverted"] * 6}
         assert rep["warnings"]
 
 
-@pytest.mark.parametrize("transport", TRANSPORTS)
-def test_distant_twisted_or_bent_chimney_cannot_silence_tapered_box_inversion(transport: str) -> None:
+@pytest.mark.parametrize("carry", CARRY)
+def test_distant_twisted_or_bent_chimney_cannot_silence_tapered_box_inversion(*, carry: bool) -> None:
     # Closed manifold tapered box pushed inside-out + smoothly Z-twisted or X-bent top chimney.
     r0, r1, r2 = 0.05, 0.044, 0.015
     rings_r = [
@@ -641,7 +633,7 @@ def test_distant_twisted_or_bent_chimney_cannot_silence_tapered_box_inversion(tr
                 center = center + r_acc @ [0.0, 0.0, 0.015]
                 rings_d.append((sq @ r_acc.T) + center)
             _, rep_c = deform.cage_deform(
-                box_c, b_box, box_c.replace(point={"position": np.vstack(rings_d)}), weights=w_box, transport=transport
+                box_c, b_box, box_c.replace(point={"position": np.vstack(rings_d)}), weights=w_box, carry=carry
             )
             assert rep_c["folds"]["faces"] == {"rest": list(range(2, 10))}
             assert rep_c["folds"]["kinds"] == {"rest": ["inverted"] * 8}

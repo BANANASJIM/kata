@@ -64,6 +64,7 @@ pub struct ColumnSpec {
     pub unit: UnitSpec,
     #[serde(default)]
     pub transform: Option<VectorTransform>,
+    pub space: Option<String>,
 }
 
 impl CoreStandard {
@@ -120,6 +121,15 @@ impl CoreStandard {
 
     #[must_use]
     pub fn vector_transform(&self, level: Level, name: &str) -> Option<VectorTransform> {
-        self.attribute(level, name).and_then(|spec| spec.transform)
+        let name = bare_name(name, level);
+        // A direction means the same on points and on their corners, so either can hold it.
+        let twin = match level {
+            Level::Point => Level::Corner,
+            Level::Corner => Level::Point,
+            other => other,
+        };
+        let spec = self.attribute(level, name).or_else(|| self.attribute(twin, name))?;
+        let offset = spec.space.as_deref() == Some("vector");
+        spec.transform.or_else(|| offset.then_some(VectorTransform::Offset))
     }
 }

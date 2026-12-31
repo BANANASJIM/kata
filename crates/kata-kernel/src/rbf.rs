@@ -6,7 +6,7 @@ use kata_model::{Mesh, Skeleton};
 use nalgebra::DMatrix;
 use serde::Serialize;
 
-use crate::field::{carry_rest_with, displace_mesh_with_jacobian, move_joints, referenced, rest_worlds};
+use crate::field::{Centres, carry_rest_with, displace_mesh_with_jacobian, move_joints, referenced, rest_worlds};
 
 const COINCIDENT_TOL: f64 = 1e-10;
 const AFFINE_RANK_TOL: f64 = 1e-10;
@@ -387,7 +387,7 @@ pub fn warp_mesh(mesh: &Mesh, warp: &RbfWarp, carry_morphs: bool, update_rest: b
         }
     };
 
-    let mut out = displace_mesh_with_jacobian(&working, &shift, &jac).unwrap_or(working);
+    let mut out = displace_mesh_with_jacobian(&working, Centres::Move, &shift, &jac).unwrap_or(working);
     if update_rest {
         let used = referenced(mesh);
         carry_rest_with(&mut out, &used, &shift);

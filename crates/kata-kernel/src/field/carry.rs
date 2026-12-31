@@ -1,13 +1,16 @@
+use std::collections::HashMap;
+
 use glam::{DMat3, DQuat, DVec3, Vec3};
 use kata_model::standard::core_standard;
-use kata_model::{Column, Level, Mesh, Morph, Values, VectorTransform, area_sums_f64};
+use kata_model::{Column, Level, Mesh, Morph, Values, VectorTransform};
+use rayon::prelude::*;
 
+use super::around::centres;
+use super::rings::{INVERTIBLE, Ring, rings, rotations};
 use crate::surface::shifted;
 
-const JACOBIAN_DET_TOL: f64 = 1e-12;
-
 pub fn curve_edges(mesh: &Mesh) -> impl Iterator<Item = [usize; 2]> {
-    let rows: std::collections::HashMap<_, _> = mesh.point_keys().iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    let rows: HashMap<_, _> = mesh.point_keys().iter().enumerate().map(|(i, &id)| (id, i)).collect();
     mesh.attributes
         .values()
         .filter_map(|a| a.edges.as_deref())
@@ -32,42 +35,40 @@ pub fn referenced(mesh: &Mesh) -> Vec<bool> {
 
 type Rows = Column<[f32; 3]>;
 
-// Rotate authored directions by the change of the local area normal. Keep
-// separate indices separate, including split normals on a hard edge.
+/// What a move does to the places that offsets such as `hinge` lead to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Centres {
+    /// Nothing: it edits the surface alone.
+    Stay,
+    /// It moves them as it moves the vertex at such a place, by the same function.
+    Move,
+}
+
+/// How a move shifts vertices or, along with them, the places that morphs and offsets lead to.
+pub type Field<'a> = dyn Fn(&[(usize, Vec3)]) -> Vec<Vec3> + 'a;
+
+/// Turn the differences that a morph makes to normals, whose `bases` are the normals before and after.
 pub(super) fn transport(
-    faces: &[[u32; 3]],
+    mesh: &Mesh,
     before: &[[f32; 3]],
     after: &[[f32; 3]],
     authored: &Rows,
     bases: Option<(&Rows, &Rows)>,
 ) -> Rows {
-    turned_rows(
-        &area_sums_f64(faces, before),
-        &area_sums_f64(faces, after),
-        authored,
-        bases,
-    )
-}
-
-fn turned_rows(old: &[DVec3], new: &[DVec3], authored: &Rows, bases: Option<(&Rows, &Rows)>) -> Rows {
-    authored
+    let base = |v: usize| bases.map_or((Vec3::ZERO, Vec3::ZERO), |(was, now)| (was[v].into(), now[v].into()));
+    let full: Vec<[f32; 3]> = (0..authored.len())
+        .map(|v| (base(v).0 + Vec3::from(authored[v])).to_array())
+        .collect();
+    rotations(&rings(&mesh.indices, &mesh.point_keys(), Some(&full), before, after))
         .iter()
         .enumerate()
-        .map(|(v, &row)| {
-            let (base, now) = bases.map_or((Vec3::ZERO, Vec3::ZERO), |(a, b)| (a[v].into(), b[v].into()));
-            if old[v] == new[v] && base == now {
-                return row;
+        .map(|(v, turn)| {
+            let (was, now) = base(v);
+            if turn.is_none() && was == now {
+                return authored[v];
             }
-            let n = base + Vec3::from(row);
-            let moved = match (old[v].try_normalize(), new[v].try_normalize()) {
-                (Some(a), Some(b)) => (DQuat::from_rotation_arc(a, b) * n.as_dvec3()).as_vec3(),
-                _ => n,
-            };
-            if n == moved && base == now {
-                row
-            } else {
-                (moved - now).to_array()
-            }
+            let n = Vec3::from(full[v]);
+            (turn.map_or(n, |turn| (turn * n.as_dvec3()).as_vec3()) - now).to_array()
         })
         .collect()
 }
@@ -78,7 +79,7 @@ pub fn morph_target(mesh: &Mesh, positions: Vec<[f32; 3]>) -> Morph {
     let normals = mesh.normals.as_ref().map(|rest| {
         let moved: Rows = shifted(&mesh.positions, &positions).map(|p| p.to_array()).collect();
         let zeros: Rows = vec![[0.; 3]; rest.len()].into();
-        transport(&mesh.indices, &mesh.positions, &moved, &zeros, Some((rest, rest)))
+        transport(mesh, &mesh.positions, &moved, &zeros, Some((rest, rest)))
     });
     Morph {
         positions: positions.into(),
@@ -104,7 +105,7 @@ fn rotate_dir(old: DVec3, new: DVec3, dir: [f32; 3]) -> [f32; 3] {
 
 fn curve_tangent_sums(mesh: &Mesh, positions: &[[f32; 3]]) -> Vec<DVec3> {
     let mut sums = vec![DVec3::ZERO; positions.len()];
-    let rows: std::collections::HashMap<_, _> = mesh.point_keys().iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    let rows: HashMap<_, _> = mesh.point_keys().iter().enumerate().map(|(i, &id)| (id, i)).collect();
     // Prefer the canonical directed edge["point"] table so extra undirected edge attributes
     // (stored sorted [min, max]) never cancel descending directed edges.
     if let Some(edges) = mesh.column(Level::Edge, "point").and_then(|a| a.edges.as_deref()) {
@@ -135,7 +136,7 @@ fn curve_tangent_sums(mesh: &Mesh, positions: &[[f32; 3]]) -> Vec<DVec3> {
 }
 
 fn transform_normal_jacobian(jac: DMat3, dir: [f32; 3]) -> Option<[f32; 3]> {
-    if jac.determinant().abs() <= JACOBIAN_DET_TOL {
+    if jac.determinant().abs() <= INVERTIBLE {
         return None;
     }
     let inv_t = jac.inverse().transpose();
@@ -145,7 +146,7 @@ fn transform_normal_jacobian(jac: DMat3, dir: [f32; 3]) -> Option<[f32; 3]> {
 }
 
 fn transform_tangent_jacobian(jac: DMat3, dir: [f32; 3]) -> Option<[f32; 3]> {
-    if jac.determinant().abs() <= JACOBIAN_DET_TOL {
+    if jac.determinant().abs() <= INVERTIBLE {
         return None;
     }
     let v = Vec3::from(dir).as_dvec3();
@@ -183,164 +184,164 @@ fn transport_normals_jacobian(
         .collect()
 }
 
-fn transport_vec3_column(
-    vals: &mut [f32],
-    old: &[DVec3],
-    new: &[DVec3],
+fn turn_normals(
+    rows: &mut [f32],
     used: &[bool],
-    jacs: Option<&[DMat3]>,
-    is_normal: bool,
+    jacobians: Option<&[DMat3]>,
+    turn: &dyn Fn(usize, [f32; 3]) -> [f32; 3],
 ) {
-    for (v, ((chunk, &o), &nw)) in vals.as_chunks_mut::<3>().0.iter_mut().zip(old).zip(new).enumerate() {
-        if !used[v] {
-            continue;
-        }
-        let mapped = jacs.and_then(|js| {
-            if is_normal {
-                transform_normal_jacobian(js[v], *chunk)
-            } else {
-                transform_tangent_jacobian(js[v], *chunk)
-            }
-        });
-        *chunk = mapped.unwrap_or_else(|| rotate_dir(o, nw, *chunk));
-    }
-}
-
-fn transport_tangent4_column(vals: &mut [f32], old: &[DVec3], new: &[DVec3], used: &[bool], jacs: Option<&[DMat3]>) {
-    for (v, ((chunk, &o), &nw)) in vals.as_chunks_mut::<4>().0.iter_mut().zip(old).zip(new).enumerate() {
-        if !used[v] {
-            continue;
-        }
-        let dir = [chunk[0], chunk[1], chunk[2]];
-        if let Some(([x, y, z], reflected)) = jacs.and_then(|js| {
-            let jac = js[v];
-            transform_tangent_jacobian(jac, dir).map(|xyz| (xyz, jac.determinant() < 0.0))
-        }) {
-            chunk[0] = x;
-            chunk[1] = y;
-            chunk[2] = z;
-            if reflected {
-                chunk[3] = -chunk[3];
-            }
-        } else {
-            let [x, y, z] = rotate_dir(o, nw, dir);
-            chunk[0] = x;
-            chunk[1] = y;
-            chunk[2] = z;
+    for (v, row) in rows.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        if used[v] {
+            *row = jacobians
+                .and_then(|all| transform_normal_jacobian(all[v], *row))
+                .unwrap_or_else(|| turn(v, *row));
         }
     }
 }
 
-/// `frames` sums the area normals around each vertex at the given positions.
-fn transport_vector_attributes(
+/// Map tangents of three columns, or of four with the handedness last, by the field or else by the ring around each.
+fn turn_tangents(rows: &mut [f32], width: usize, rings: &[Option<Ring>], used: &[bool], jacobians: Option<&[DMat3]>) {
+    for (v, row) in rows.chunks_exact_mut(width).enumerate() {
+        if !used[v] {
+            continue;
+        }
+        let dir = [row[0], row[1], row[2]];
+        if let Some((field, xyz)) = jacobians.and_then(|all| Some((all[v], transform_tangent_jacobian(all[v], dir)?))) {
+            row[..3].copy_from_slice(&xyz);
+            if field.determinant() < 0.0
+                && let Some(handedness) = row.get_mut(3)
+            {
+                *handedness = -*handedness;
+            }
+        } else if let Some(xyz) = rings[v].and_then(|ring| (ring.map() * Vec3::from(dir).as_dvec3()).try_normalize()) {
+            row[..3].copy_from_slice(&xyz.as_vec3().to_array());
+        }
+    }
+}
+
+fn stay(places: &[(usize, Vec3)]) -> Vec<Vec3> {
+    vec![Vec3::ZERO; places.len()]
+}
+
+/// Take the far end of each offset to where `centre` shifts it. Says whether any offset changed.
+fn carry_offsets(mesh: &Mesh, out: &mut Mesh, used: &[bool], centre: &Field<'_>) -> bool {
+    let mut changed = false;
+    for (name, attr) in &mut out.attributes {
+        if core_standard().vector_transform(attr.level, name) != Some(VectorTransform::Offset) {
+            continue;
+        }
+        let Values::F32(values) = &mut attr.values else {
+            continue;
+        };
+        let mut rows = values.to_vec();
+        let chunks = rows.as_chunks_mut::<3>().0;
+        // A zero offset leads nowhere.
+        let places: Vec<_> = (0..used.len())
+            .filter(|&v| used[v] && Vec3::from(chunks[v]) != Vec3::ZERO)
+            .map(|v| (v, Vec3::from(mesh.positions[v]) + Vec3::from(chunks[v])))
+            .collect();
+        for (&(v, _), moved) in places.iter().zip(centre(&places)) {
+            let shift = moved - (Vec3::from(out.positions[v]) - Vec3::from(mesh.positions[v]));
+            if shift != Vec3::ZERO {
+                chunks[v] = (Vec3::from(chunks[v]) + shift).to_array();
+                changed = true;
+            }
+        }
+        *values = rows.into();
+    }
+    changed
+}
+
+/// Turn the normals and the unit directions of every column with the faces around each point, or a normal on a curve with
+/// the line through its point.
+pub(super) fn turn_directions(
     mesh: &Mesh,
     out: &mut Mesh,
     used: &[bool],
-    frames: impl Fn(&[[f32; 3]]) -> Vec<DVec3>,
     jacobian: Option<&dyn Fn(usize, Vec3) -> DMat3>,
 ) {
-    let std = core_standard();
-    let has_vectors = out
-        .attributes
-        .iter()
-        .any(|(name, attr)| std.vector_transform(attr.level, name).is_some());
-    if !has_vectors {
+    let (before, after) = (&mesh.positions, &out.positions);
+    if before == after {
         return;
     }
-    let n = out.positions.len();
-    let jacs: Option<Vec<DMat3>> = jacobian.map(|jac| {
-        mesh.positions
+    let std = core_standard();
+    let curves = mesh.indices.is_empty();
+    let columns: Vec<_> = out
+        .attributes
+        .iter_mut()
+        .filter_map(|(name, attr)| Some((std.vector_transform(attr.level, name)?, attr)))
+        .filter(|(transform, attr)| match transform {
+            VectorTransform::Normal => attr.width == 3 && (attr.level == Level::Point || !curves),
+            VectorTransform::Tangent => matches!(attr.width, 3 | 4) && !curves,
+            VectorTransform::Offset => false,
+        })
+        .collect();
+    if columns.is_empty() && mesh.normals.is_none() {
+        return;
+    }
+    let jacobians: Option<Vec<DMat3>> = jacobian.map(|jacobian| {
+        before
             .iter()
             .enumerate()
             .map(|(v, &p)| {
                 if used[v] {
-                    jac(v, Vec3::from(p))
+                    jacobian(v, Vec3::from(p))
                 } else {
                     DMat3::IDENTITY
                 }
             })
             .collect()
     });
-    if out.indices.is_empty() {
-        let old_t = curve_tangent_sums(mesh, &mesh.positions);
-        let new_t = curve_tangent_sums(out, &out.positions);
-        for (name, attr) in &mut out.attributes {
-            if attr.level == Level::Point
-                && std.vector_transform(attr.level, name) == Some(VectorTransform::Normal)
-                && attr.width == 3
-                && let Values::F32(vals) = &mut attr.values
-                && vals.len() == n * 3
-            {
-                let mut next = vals.to_vec();
-                transport_vec3_column(&mut next, &old_t, &new_t, used, jacs.as_deref(), true);
-                *vals = next.into();
+    let jacobians = jacobians.as_deref();
+    let points = mesh.point_keys();
+    let around = |sided: Option<&[[f32; 3]]>| rings(&mesh.indices, &points, sided, before, after);
+    let beside = around(mesh.normals.as_deref());
+    if let Some(normals) = &mesh.normals {
+        let mut rows = normals.to_vec();
+        turn_normals(rows.as_flattened_mut(), used, jacobians, &turned_by(&beside));
+        out.normals = Some(rows.into());
+    }
+    let line = curves.then(|| [before, after].map(|at| curve_tangent_sums(mesh, at)));
+    columns.into_par_iter().for_each(|(transform, attr)| {
+        let Values::F32(values) = &mut attr.values else {
+            return;
+        };
+        let mut rows = values.to_vec();
+        match (&line, attr.level, transform) {
+            (Some([old, new]), ..) => {
+                turn_normals(&mut rows, used, jacobians, &|v, row| rotate_dir(old[v], new[v], row));
+            }
+            // A tangent goes with the normal beside it.
+            (None, Level::Corner, VectorTransform::Tangent) => {
+                turn_tangents(&mut rows, attr.width, &beside, used, jacobians);
+            }
+            // Copies of a point hold one point value between them, whichever side they are on.
+            (None, _, VectorTransform::Tangent) => {
+                turn_tangents(&mut rows, attr.width, &around(None), used, jacobians);
+            }
+            (None, level, _) => {
+                let sided = (level == Level::Corner).then(|| values.as_chunks::<3>().0);
+                turn_normals(&mut rows, used, jacobians, &turned_by(&around(sided)));
             }
         }
-        return;
-    }
-    let old = frames(&mesh.positions);
-    let new = frames(&out.positions);
-    for (name, attr) in &mut out.attributes {
-        let Some(transform) = std.vector_transform(attr.level, name) else {
-            continue;
-        };
-        let Values::F32(vals) = &mut attr.values else {
-            continue;
-        };
-        match transform {
-            VectorTransform::Normal if attr.width == 3 && vals.len() == n * 3 => {
-                let mut next = vals.to_vec();
-                transport_vec3_column(&mut next, &old, &new, used, jacs.as_deref(), true);
-                *vals = next.into();
-            }
-            VectorTransform::Tangent if attr.width == 3 && vals.len() == n * 3 => {
-                let mut next = vals.to_vec();
-                transport_vec3_column(&mut next, &old, &new, used, jacs.as_deref(), false);
-                *vals = next.into();
-            }
-            VectorTransform::Tangent if attr.width == 4 && vals.len() == n * 4 => {
-                let mut next = vals.to_vec();
-                transport_tangent4_column(&mut next, &old, &new, used, jacs.as_deref());
-                *vals = next.into();
-            }
-            _ => {}
-        }
-    }
+        *values = rows.into();
+    });
 }
 
-/// The mesh at new positions, its authored directions turned with the surface. UV seam copies turn as one, also when
-/// their normals differ in the sign of a zero.
+fn turned_by(rings: &[Option<Ring>]) -> impl Fn(usize, [f32; 3]) -> [f32; 3] {
+    let turns = rotations(rings);
+    move |v, row| turns[v].map_or(row, |turn| (turn * Vec3::from(row).as_dvec3()).as_vec3().to_array())
+}
+
+/// The mesh at new positions, its authored directions turned with the surface.
 pub fn moved_to(mesh: &Mesh, positions: Rows) -> Mesh {
-    let mut first = std::collections::HashMap::new();
-    let twins: Vec<u32> = (0_u32..)
-        .zip(mesh.point_keys().iter())
-        .map(|(v, &point)| {
-            let normal = mesh
-                .normals
-                .as_ref()
-                .map(|n| n[v as usize].map(|c| (c + 0.0).to_bits()));
-            *first.entry((point, normal)).or_insert(v)
-        })
-        .collect();
-    let welded: Vec<[u32; 3]> = mesh
-        .indices
-        .iter()
-        .map(|face| face.map(|v| twins[v as usize]))
-        .collect();
-    let frames = |at: &[[f32; 3]]| -> Vec<DVec3> {
-        let sums = area_sums_f64(&welded, at);
-        twins.iter().map(|&v| sums[v as usize]).collect()
-    };
-    let normals = mesh
-        .normals
-        .as_ref()
-        .map(|old| turned_rows(&frames(&mesh.positions), &frames(&positions), old, None));
     let mut out = Mesh {
         positions,
-        normals,
         ..mesh.clone()
     };
-    transport_vector_attributes(mesh, &mut out, &referenced(mesh), frames, None);
+    let used = referenced(mesh);
+    turn_directions(mesh, &mut out, &used, None);
+    carry_offsets(mesh, &mut out, &used, &stay);
     out
 }
 
@@ -358,7 +359,7 @@ fn transport_morph_normals(
     let targets = |rest: &Rows, delta: &Rows| -> Rows { shifted(rest, delta).map(|p| p.to_array()).collect() };
     let old_targets = targets(&mesh.positions, old_delta);
     let area = transport(
-        &mesh.indices,
+        mesh,
         &old_targets,
         &targets(positions, new_delta),
         old_normals,
@@ -381,16 +382,19 @@ fn transport_morph_normals(
 
 fn displace_mesh_inner(
     mesh: &Mesh,
-    displace: &dyn Fn(usize, Vec3) -> Vec3,
+    displace: &Field<'_>,
+    centres: &Field<'_>,
     jacobian: Option<&dyn Fn(usize, Vec3) -> DMat3>,
 ) -> Option<Mesh> {
     let used = referenced(mesh);
-    let shifts: Vec<_> = mesh
-        .positions
-        .iter()
-        .enumerate()
-        .map(|(v, &p)| if used[v] { displace(v, p.into()) } else { Vec3::ZERO })
+    let mut shifts = vec![Vec3::ZERO; used.len()];
+    let vertices: Vec<_> = (0..used.len())
+        .filter(|&v| used[v])
+        .map(|v| (v, Vec3::from(mesh.positions[v])))
         .collect();
+    for (&(v, _), shift) in vertices.iter().zip(displace(&vertices)) {
+        shifts[v] = shift;
+    }
     let positions: Rows = mesh
         .positions
         .iter()
@@ -404,41 +408,29 @@ fn displace_mesh_inner(
         })
         .collect();
     let moved = positions != mesh.positions;
-    let normals = mesh.normals.as_ref().map(|old| {
-        if moved {
-            let area = transport(&mesh.indices, &mesh.positions, &positions, old, None);
-            jacobian.map_or_else(
-                || area.clone(),
-                |jac| transport_normals_jacobian(&mesh.positions, old, None, &used, jac, &area),
-            )
-        } else {
-            old.clone()
-        }
-    });
+    let mut out = Mesh {
+        positions,
+        ..mesh.clone()
+    };
+    turn_directions(mesh, &mut out, &used, jacobian);
     let mut changed = moved;
     let morphs = mesh
         .morphs
         .iter()
         .map(|(name, morph)| {
             let mut affected = false;
-            let deltas: Rows = morph
-                .positions
-                .iter()
-                .enumerate()
-                .map(|(v, &row)| {
-                    if !used[v] {
-                        return row;
-                    }
-                    let delta = Vec3::from(row);
-                    let p = Vec3::from(mesh.positions[v]) + delta;
-                    let shift = if delta == Vec3::ZERO { shifts[v] } else { displace(v, p) };
-                    if shift == shifts[v] {
-                        return row;
-                    }
-                    affected = true;
-                    (p + shift - Vec3::from(positions[v])).to_array()
-                })
+            let mut deltas = morph.positions.to_vec();
+            let places: Vec<_> = (0..used.len())
+                .filter(|&v| used[v] && Vec3::from(deltas[v]) != Vec3::ZERO)
+                .map(|v| (v, Vec3::from(mesh.positions[v]) + Vec3::from(deltas[v])))
                 .collect();
+            for (&(v, p), shift) in places.iter().zip(displace(&places)) {
+                if shift != shifts[v] {
+                    affected = true;
+                    deltas[v] = (p + shift - Vec3::from(out.positions[v])).to_array();
+                }
+            }
+            let deltas: Rows = deltas.into();
             if !affected && !moved {
                 return (name.clone(), morph.clone());
             }
@@ -446,8 +438,8 @@ fn displace_mesh_inner(
             let target_normals = morph.normals.as_ref().map(|old| {
                 transport_morph_normals(
                     mesh,
-                    &positions,
-                    normals.as_ref(),
+                    &out.positions,
+                    out.normals.as_ref(),
                     &morph.positions,
                     &deltas,
                     old,
@@ -464,24 +456,78 @@ fn displace_mesh_inner(
             )
         })
         .collect();
-    changed.then(|| {
-        let mut out = Mesh {
-            positions,
-            normals,
-            morphs,
-            ..mesh.clone()
-        };
-        if moved {
-            let frames = |at: &[[f32; 3]]| area_sums_f64(&mesh.indices, at);
-            transport_vector_attributes(mesh, &mut out, &used, frames, jacobian);
-        }
-        out
-    })
+    out.morphs = morphs;
+    changed |= carry_offsets(mesh, &mut out, &used, centres);
+    changed.then_some(out)
 }
 
+fn each(displace: &dyn Fn(usize, Vec3) -> Vec3) -> impl Fn(&[(usize, Vec3)]) -> Vec<Vec3> {
+    move |places| places.iter().map(|&(v, p)| displace(v, p)).collect()
+}
+
+fn displace_mesh_centres(
+    mesh: &Mesh,
+    centres: Centres,
+    displace: &dyn Fn(usize, Vec3) -> Vec3,
+    jacobian: Option<&dyn Fn(usize, Vec3) -> DMat3>,
+) -> Option<Mesh> {
+    let displace = each(displace);
+    match centres {
+        Centres::Stay => displace_mesh_inner(mesh, &displace, &stay, jacobian),
+        Centres::Move => displace_mesh_inner(mesh, &displace, &displace, jacobian),
+    }
+}
+
+/// Move the vertices with all that is stored on them: directions, morphs and offsets. None when nothing changed.
 #[must_use]
-pub fn displace_mesh(mesh: &Mesh, displace: &dyn Fn(usize, Vec3) -> Vec3) -> Option<Mesh> {
-    displace_mesh_inner(mesh, displace, None)
+pub fn displace_mesh(mesh: &Mesh, centres: Centres, displace: &dyn Fn(usize, Vec3) -> Vec3) -> Option<Mesh> {
+    displace_mesh_centres(mesh, centres, displace, None)
+}
+
+/// Move the vertices by their shifts, the places that morphs lead to by `field`, and those of offsets by `centres`.
+/// `frames` turn the directions, where the motion has its own.
+#[must_use]
+pub(super) fn displace_with_field(
+    mesh: &Mesh,
+    shifts: &[Vec3],
+    field: &Field<'_>,
+    centres: &Field<'_>,
+    frames: Option<&[DMat3]>,
+) -> Option<Mesh> {
+    let displace = |places: &[(usize, Vec3)]| {
+        let (mut out, mut far) = (Vec::with_capacity(places.len()), Vec::new());
+        for &(v, p) in places {
+            if p != Vec3::from(mesh.positions[v]) {
+                far.push((out.len(), (v, p)));
+            }
+            out.push(shifts[v]);
+        }
+        if !far.is_empty() {
+            let (rows, far): (Vec<_>, Vec<_>) = far.into_iter().unzip();
+            for (row, shift) in rows.into_iter().zip(field(&far)) {
+                out[row] = shift;
+            }
+        }
+        out
+    };
+    let turn = frames.map(|frames| move |v: usize, _: Vec3| frames[v]);
+    let turn = turn.as_ref().map(|turn| turn as &dyn Fn(usize, Vec3) -> DMat3);
+    displace_mesh_inner(mesh, &displace, centres, turn)
+}
+
+/// Move the vertices by their shifts, where the motion is known only on the surface.
+///
+/// A morph shifts with its vertex. An offset leads to a centre that its points go round together, and all of them take
+/// it along.
+#[must_use]
+pub fn pose_mesh(mesh: &Mesh, shifts: &[Vec3]) -> Option<Mesh> {
+    displace_with_field(
+        mesh,
+        shifts,
+        &|places| places.iter().map(|&(v, _)| shifts[v]).collect(),
+        &|places| centres(mesh, shifts, places),
+        None,
+    )
 }
 
 /// Displace a mesh using an explicit spatial field and its analytical Jacobian `J(p)` so normals
@@ -489,10 +535,11 @@ pub fn displace_mesh(mesh: &Mesh, displace: &dyn Fn(usize, Vec3) -> Vec3) -> Opt
 #[must_use]
 pub fn displace_mesh_with_jacobian(
     mesh: &Mesh,
+    centres: Centres,
     displace: &dyn Fn(usize, Vec3) -> Vec3,
     jacobian: &dyn Fn(usize, Vec3) -> DMat3,
 ) -> Option<Mesh> {
-    displace_mesh_inner(mesh, displace, Some(jacobian))
+    displace_mesh_centres(mesh, centres, displace, Some(jacobian))
 }
 
 #[cfg(test)]
@@ -513,12 +560,12 @@ mod tests {
             )],
             ..Mesh::default()
         };
-        let out = displace_mesh(&mesh, &|_, p| Vec3::Z * p.y * p.z).expect("moved");
+        let out = displace_mesh(&mesh, Centres::Stay, &|_, p| Vec3::Z * p.y * p.z).expect("moved");
         assert_eq!(out.normals, mesh.normals);
         let deltas = out.morphs[0].1.normals.as_ref().expect("normals");
         assert!((Vec3::X + Vec3::from(deltas[0])).abs_diff_eq((Vec3::Z - Vec3::Y).normalize(), 1e-6));
         assert_eq!(deltas[3], [-1., 0., 1.]);
-        let shifted = displace_mesh(&mesh, &|_, _| Vec3::Y).expect("moved");
+        let shifted = displace_mesh(&mesh, Centres::Stay, &|_, _| Vec3::Y).expect("moved");
         assert_eq!(shifted.positions[3], mesh.positions[3]);
         assert_eq!(shifted.normals, mesh.normals);
         assert_eq!(shifted.morphs, mesh.morphs);
@@ -569,7 +616,7 @@ mod tests {
             ..Mesh::default()
         };
         // Rotate curve 90 deg around Z: (0, y, 0) -> (-y, 0, 0), so curve_normal (1, 0, 0) -> (0, 1, 0).
-        let out = displace_mesh(&mesh, &|_, p| Vec3::new(-p.y - p.x, p.x - p.y, 0.)).expect("moved");
+        let out = displace_mesh(&mesh, Centres::Stay, &|_, p| Vec3::new(-p.y - p.x, p.x - p.y, 0.)).expect("moved");
         let Values::F32(vals) = &out.attributes["curve_normal"].values else {
             panic!("expected f32 curve_normal");
         };
@@ -605,8 +652,13 @@ mod tests {
         // Pure X reflection: det(J) = -1, N=(0,0,1), T=(1,0,0), w=+1 => B=(0,1,0).
         // Under J: N'=(0,0,1), T'=(-1,0,0), J*B=(0,1,0), N'xT'=(0,-1,0) => w' must flip to -1.
         let refl = DMat3::from_diagonal(DVec3::new(-1.0, 1.0, 1.0));
-        let out = displace_mesh_with_jacobian(&mesh, &|_, p| Vec3::new(-2.0 * p.x, 0.0, 0.0), &|_, _| refl)
-            .expect("reflected");
+        let out = displace_mesh_with_jacobian(
+            &mesh,
+            Centres::Stay,
+            &|_, p| Vec3::new(-2.0 * p.x, 0.0, 0.0),
+            &|_, _| refl,
+        )
+        .expect("reflected");
         let n_out = Vec3::from(out.normals.as_ref().expect("normals")[0]);
         let tan = out.attributes["tangent"].as_floats().expect("tangent");
         let t_out = Vec3::new(tan[0], tan[1], tan[2]);
@@ -620,7 +672,8 @@ mod tests {
         // Singular Jacobian (det == 0) must fall back cleanly without NaN and preserve w.
         let singular = DMat3::from_diagonal(DVec3::new(0.0, 1.0, 1.0));
         let fallback =
-            displace_mesh_with_jacobian(&mesh, &|_, _| Vec3::new(0.0, 0.0, 0.1), &|_, _| singular).expect("shifted");
+            displace_mesh_with_jacobian(&mesh, Centres::Stay, &|_, _| Vec3::new(0.0, 0.0, 0.1), &|_, _| singular)
+                .expect("shifted");
         let tan_fb = fallback.attributes["tangent"].as_floats().expect("tangent");
         assert!(tan_fb.iter().all(|v| v.is_finite()));
         assert!((tan_fb[3] - 1.0).abs() < 1e-5);

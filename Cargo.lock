@@ -1189,6 +1189,7 @@ dependencies = [
  "kata-lib",
  "kata-model",
  "nalgebra",
+ "rayon",
  "serde",
  "thiserror 2.0.21",
 ]

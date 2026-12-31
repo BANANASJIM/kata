@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use glam::DVec3;
-use kata_kernel::field::displace_mesh;
+use kata_kernel::field::{Centres, displace_mesh};
 use kata_kernel::resample::{Placement, Stencil, resample, resample_shell};
 use kata_lib::mesh::{position_remap, vertex_normals};
 use kata_lib::panels::face_range;
@@ -162,7 +162,7 @@ pub fn surface_clearance(
     mask: Option<&[bool]>,
 ) -> Result<(Mesh, Value), String> {
     let shifts = clearance_shifts(&mesh.positions, surface, wanted, region, mask)?;
-    let Some(cleared) = displace_mesh(mesh, &|vertex, _| shifts[vertex]) else {
+    let Some(cleared) = displace_mesh(mesh, Centres::Stay, &|vertex, _| shifts[vertex]) else {
         return Ok((mesh.clone(), json!({"moved": 0, "max_m": 0.0, "worst": Value::Null})));
     };
     let keys = mesh.point_keys();

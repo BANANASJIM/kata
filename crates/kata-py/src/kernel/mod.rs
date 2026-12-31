@@ -238,6 +238,7 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         deform::kernel_deform_skeleton,
         deform::kernel_geodesic_weights,
         deform::kernel_dqs_deform,
+        deform::kernel_ring_rotations,
         deform::kernel_cage_bind,
         deform::kernel_cage_deform,
         deform::kernel_surface_conform,

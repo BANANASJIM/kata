@@ -698,7 +698,7 @@ def test_live_volume_shell_connect_bind_and_follow_on_curve_ir(tmp_path: Path) -
     np.testing.assert_allclose(moved_guides.point["curve_normal"], expected_nrm, atol=1e-3)
 
 
-def test_live_volume_cage_deform_curve_normal_and_transport_none(tmp_path: Path) -> None:
+def test_live_volume_cage_deform_curve_normal_and_carry(tmp_path: Path) -> None:
     sheet = surface.subd_cage([[[x * 0.1, (3 - y) * 0.1, 0.0] for x in range(4)] for y in range(4)])
     curves, _ = surface.surface_grid_curves(sheet, strips=3, steps=4)
     _assert_standard_curve_ir(curves)
@@ -736,7 +736,7 @@ def test_live_volume_cage_deform_curve_normal_and_transport_none(tmp_path: Path)
             geometry=kata.At("guides"),
             binding=kata.At("cage_binding"),
             cage=kata.Live("cage"),
-            transport="surface",
+            carry=True,
         )
         .apply(
             deform.cage_deform,
@@ -744,11 +744,11 @@ def test_live_volume_cage_deform_curve_normal_and_transport_none(tmp_path: Path)
             geometry=kata.At("guides"),
             binding=kata.At("cage_binding"),
             cage=kata.Live("cage"),
-            transport="none",
+            carry=False,
         )
     )
 
-    # Deform upstream cage and verify Live recompute on both transport modes.
+    # Deform upstream cage and verify Live recompute whether or not it carries directions.
     char = char.apply(shape.transform, "cage", matrix=rot_y_90.tolist())
 
     out_rot = char["guides_rot"]
@@ -770,9 +770,9 @@ def test_live_volume_cage_deform_curve_normal_and_transport_none(tmp_path: Path)
     np.testing.assert_array_equal(out_rot.edge["point"], curves.edge["point"])
     np.testing.assert_array_equal(out_rot.point["curve_width"], curves.point["curve_width"])
 
-    # transport="surface" rotates curve_normal accurately even under pure axial rotation around Y.
+    # carry=True rotates curve_normal accurately even under pure axial rotation around Y.
     np.testing.assert_allclose(out_rot.point["curve_normal"], expected_nrm, atol=1e-4)
-    # transport="none" keeps curve_normal bit-for-bit untouched.
+    # carry=False keeps curve_normal bit-for-bit untouched.
     np.testing.assert_array_equal(out_none.point["curve_normal"], curves.point["curve_normal"])
 
 
@@ -936,7 +936,7 @@ def test_adversarial_bowtie_and_cage_deform_edge_cases() -> None:
     )
     rot_cage = shape.transform(cage, matrix=rot_y_90.tolist())
     half_w = np.full(len(curves.point["id"]), 0.5, dtype=np.float64)
-    half_out, _ = deform.cage_deform(curves, binding, rot_cage, transport="surface", weights=half_w)
+    half_out, _ = deform.cage_deform(curves, binding, rot_cage, carry=True, weights=half_w)
     _assert_standard_curve_ir(half_out)
     ang = math.radians(45.0)
     rot_y_45 = np.array(
@@ -949,11 +949,11 @@ def test_adversarial_bowtie_and_cage_deform_edge_cases() -> None:
     # Inverted cage (negative determinant reflection) and collapsed cage (zero-volume tets):
     # curve_normal stays finite and unit-length with zero NaNs.
     inv_cage = cage.replace(point={"position": cage.point["position"] * np.array([-1.0, 1.0, 1.0], dtype=np.float32)})
-    inv_out, _ = deform.cage_deform(curves, binding, inv_cage, transport="surface")
+    inv_out, _ = deform.cage_deform(curves, binding, inv_cage, carry=True)
     _assert_standard_curve_ir(inv_out)
 
     deg_cage = cage.replace(point={"position": np.zeros_like(cage.point["position"])})
-    deg_out, _ = deform.cage_deform(curves, binding, deg_cage, transport="surface")
+    deg_out, _ = deform.cage_deform(curves, binding, deg_cage, carry=True)
     _assert_standard_curve_ir(deg_out)
 
 

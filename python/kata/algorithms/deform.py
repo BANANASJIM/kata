@@ -10,6 +10,7 @@ from numpy.typing import ArrayLike, NDArray
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
 from kata.core.value import Data, Geometry, Skeleton, require_geometry
+from kata.geometry import move
 from kata.kernels import native
 from kata.kernels.geometry import normalize_turn, rotation_quaternion
 from kata.kernels.mesh import mirror as mesh_mirror
@@ -858,7 +859,9 @@ def _surface_identity(geometry: Geometry, label: str) -> str:
     return packing.polygon_topology_digest(geometry)
 
 
-_CAGE_INDEX_ARRAYS = frozenset({"point_id", "cage_point_id", "cage_tris", "face", "tet_verts", "exterior", "ext_face"})
+_CAGE_INDEX_ARRAYS = frozenset(
+    {"point_id", "cage_point_id", "cage_tris", "cells", "face", "tet_verts", "exterior", "ext_face"}
+)
 
 
 def _check_cage_arrays(binding: Data) -> None:
@@ -938,6 +941,8 @@ def cage_bind(  # noqa: PLR0913
     at its intended contact shape. Each point keeps a barycentric foot and its full offset, including at an
     open rim. Pass the solved cage directly to `cage_deform` to avoid another shrinking subdivision pass.
     This preserves existing offsets, including gaps already present at bind time.
+    Give `mvc` and `green` a closed cage with room for the points and for where their morphs lead. `green` takes a
+    place outside along with the nearest face of the cage, and jumps where a morph crosses it.
     For `tet`, pass a `Volume` `Data` (`tet_mesh`, `tet_volume`, or `tet_update`) whose surface
     matches `cage`. `exterior` is `rigid` (default; clamped foot with SO(3) polar rotation) or
     `affine` (`tet` only). Pass `ids` (stable, or names of lines and landmarks) or `region` to bind only a localized
@@ -1056,7 +1061,7 @@ def cage_deform(  # noqa: PLR0913
     binding: Data,
     cage: Geometry | Data,
     *,
-    transport: Literal["surface", "vertex", "none"] = "surface",
+    carry: bool = True,
     update_rest: bool = False,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
@@ -1067,12 +1072,15 @@ def cage_deform(  # noqa: PLR0913
     """Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`.
 
     For a surface binding pass a deformed cage with matching polygons and point IDs, or its `soft_solve`
-    result. Local rotations blended across cage edges carry offsets, normals, tangents and morphs.
+    result. Local rotations blended across cage edges carry offsets, normals and tangents.
     The surface fold audit distinguishes open hinges from sheets folded flat onto each other. If the
     geometry cannot distinguish which side folded, both appear in `folds.faces` with `ambiguous` in `folds.kinds`.
-    Preserves quads, UV seams, hard normals, `morph/*` targets and `region/*` masks. On faceless edge-curve
-    geometries, rotates `point["curve_normal"]` when `transport` is `"surface"` or `"vertex"`, or keeps normals
-    untouched in pure-position mode when `transport="none"`. `update_rest=False`
+    `carry=True` (default) takes along all that is stored on the points, `carry=False` moves positions alone. A
+    `morph/*` and a `hinge` lead to a place. With `tet`, `mvc` and `green` the cage moves that place as it would a point
+    there, so an eye shut on the deformed head is the shut eye deformed. With `surface` each point holds on to its own
+    part of the cage: morphs and hinges turn with it and keep their length. Normals and tangents turn with the surface,
+    and `point["curve_normal"]` on faceless edge curves with the cage. UV seams, hard normals and `region/*` stay.
+    `update_rest=False`
     (default) keeps `point["rest"]` intact for simulation/posing; set `update_rest=True` for rest-shape FFD.
     Pass at most one of `weights` (dense 1D `(N,)` array in `[0, 1]` or `{ids, weights}` dict), `region`, or
     `ids` to blend displacements smoothly (`p_out = p_in + w * (p_deformed - p_in)`); vertices with weight `0`
@@ -1095,6 +1103,9 @@ def cage_deform(  # noqa: PLR0913
     """
     if not isinstance(cage, Geometry | Data):
         msg = f"cage must be a Geometry or Data, got {type(cage).__name__}"
+        raise TypeError(msg)
+    if not isinstance(carry, bool | np.bool_):
+        msg = f"carry must be a bool, got {type(carry).__name__}"
         raise TypeError(msg)
     if not isinstance(geometry, Geometry) or not isinstance(binding, Data) or not isinstance(binding.value, Mapping):
         msg = "cage_deform needs a target Geometry and cage_bind Data"
@@ -1136,7 +1147,7 @@ def cage_deform(  # noqa: PLR0913
         binding.arrays,
         cage_curr,
         exterior=exterior,
-        transport=transport,
+        carry=bool(carry),
         update_rest=update_rest,
         folds=_folds_dict(folds),
         gap=_validate_optional_nonnegative_float("gap", gap),
@@ -2753,7 +2764,7 @@ def harmonic_pose(  # noqa: PLR0913
     `mirror=True` requires at least one handle name with a side, such as `tip.L`. It reflects
     the handle across X=0, swaps side names in regions and looks up IDs at exactly reflected positions.
     See `geodesic_weights` for the seed, welding and band rules. Unseeded components stay put.
-    `update_normals` rotates point and corner normals with the same local rotations as the points.
+    `update_normals` turns normals, tangents, morphs and hinges with the same local rotations as the points.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
@@ -2773,16 +2784,11 @@ def harmonic_pose(  # noqa: PLR0913
         weights,
         update_normals=update_normals,
     )
-    point = {"position": positions}
-    corner = {}
+    point: dict[str, Any] = {}
+    corner: dict[str, Any] = {}
     if update_normals:
-        for key in ("normal", "outline_normal", "curve_normal"):
-            if key in geometry.point:
-                point[key] = np.einsum("nij,nj->ni", rotations, geometry.point[key])
-        for key in ("normal", "shading_normal"):
-            if key in geometry.corner:
-                corner[key] = np.einsum("nij,nj->ni", rotations[geometry.corner["point"]], geometry.corner[key])
-    return geometry.replace(point=point, corner=corner), {
+        point, corner = move.by_rotations(geometry, rotations.astype(np.float64))
+    return geometry.replace(point={"position": positions} | point, corner=corner), {
         "handles": list(items),
         "max_move_m": max_move,
         "min_weight": float(weights.min()),

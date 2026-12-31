@@ -1,5 +1,6 @@
 """Move the points of a Geometry together with the directions, morphs and rest shape they carry."""
 
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -15,22 +16,13 @@ _TRANSPORTS = ("surface", "vertex")
 
 def by_matrix(geometry: Geometry, linear: NDArray[Any], offset: NDArray[Any], *, update_rest: bool = False) -> Geometry:
     """Take every point to `linear @ point + offset`. A reflection also reverses winding, tangent signs and twist."""
-    reflected = bool(np.linalg.det(linear) < 0.0)
     point: dict[str, Any] = {"position": geometry.point["position"] @ linear.T + offset}
     if update_rest and "rest" in geometry.point:
         point["rest"] = geometry.point["rest"] @ linear.T + offset
-    corner: dict[str, Any] = {}
-    for element, updates in (("point", point), ("corner", corner)):
-        for name, values in getattr(geometry, element).items():
-            rule = transfer.rule(element, name)
-            if rule.get("transform") == "normal":
-                updates[name] = turn.normals_by_matrix(values, np.linalg.inv(linear.astype(np.float64)).T)
-            elif rule.get("transform") == "tangent":
-                updates[name] = turn.tangents_by_matrix(values, linear, reflected=reflected)
-            elif rule.get("space") == "vector":
-                updates[name] = values @ linear.T
+    point |= turn.columns_by_matrix(geometry.point, partial(transfer.rule, "point"), linear)
+    corner: dict[str, Any] = {**turn.columns_by_matrix(geometry.corner, partial(transfer.rule, "corner"), linear)}
     whole: dict[str, Any] = {}
-    if reflected:
+    if np.linalg.det(linear) < 0.0:
         if "curve_twist" in geometry.point:
             point["curve_twist"] = -geometry.point["curve_twist"]
         corner, whole = packing.flip_winding(geometry, corner)
@@ -43,7 +35,7 @@ def _turns(element: str, name: str) -> bool:
 
 
 def _directions(geometry: Geometry) -> tuple[list[str], list[str]]:
-    """Point and corner columns that turn with the surface."""
+    """Names of the point and corner columns that turn with the surface."""
     return [n for n in geometry.point if _turns("point", n)], [n for n in geometry.corner if _turns("corner", n)]
 
 
@@ -53,15 +45,22 @@ def turned(geometry: Geometry, after: NDArray[np.float32]) -> tuple[dict[str, An
     if not point and not corner:
         return {}, {}
     if packing.has_faces(geometry):
-        rotations, touched = turn.on_surface(geometry.point["position"], after, packing.triangles(geometry))
+        rotations = native.ring_rotations(geometry.point["position"], after, packing.triangles(geometry))
     elif len(geometry.edge.get("point", ())) > 0:
-        rotations, touched = turn.on_lines(geometry.point["position"], after, geometry.edge["point"])
+        rotations = turn.on_lines(geometry.point["position"], after, geometry.edge["point"])
     else:
         return {}, {}
+    return by_rotations(geometry, rotations)
+
+
+def by_rotations(geometry: Geometry, rotations: NDArray[np.float64]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Point and corner directions, each turned by the rotation of its point."""
+    turned_points = (rotations != np.eye(3)).any(axis=(1, 2))
+    point, corner = _directions(geometry)
 
     def turn_column(name: str, values: NDArray[Any], at: Any) -> NDArray[np.float32]:
         change = turn.tangents if name == "tangent" else turn.rows
-        return change(values, rotations[at], touched[at])
+        return change(values, rotations[at], turned_points[at])
 
     return (
         {name: turn_column(name, geometry.point[name], slice(None)) for name in point},
@@ -84,14 +83,8 @@ def _move_faces(geometry: Geometry, deltas: NDArray[Any], transport: str) -> tup
     mesh = packing.from_geometry(geometry.replace(point={"id": row_ids}))
     shifts = deltas[mesh["point_ids"]].astype(np.float32)
     out_mesh, notes = native.displace_mesh(mesh, shifts, transport=transport)
-    out = packing.to_geometry(out_mesh, whole=geometry.whole).replace(point={"id": geometry.point["id"]})
-    # The kernel turns the columns the attribute table marks, which leaves out point tangents.
-    if "tangent" in geometry.point:
-        rotations, touched = turn.on_surface(
-            geometry.point["position"], out.point["position"], packing.triangles(geometry)
-        )
-        out = out.replace(point={"tangent": turn.tangents(geometry.point["tangent"], rotations, touched)})
-    return out, notes
+    out = packing.to_geometry(out_mesh, whole=geometry.whole)
+    return out.replace(point={"id": geometry.point["id"]}), notes
 
 
 def by_deltas(geometry: Geometry, deltas: NDArray[Any], transport: str) -> tuple[Geometry, dict[str, Any]]:
@@ -119,8 +112,7 @@ def by_deltas(geometry: Geometry, deltas: NDArray[Any], transport: str) -> tuple
         moved = {name: out.point[name].astype(np.float64) for name in ("position", "rest") if name in out.point}
         for values in moved.values():
             values[isolated] += deltas[isolated]
-        out = out.replace(point=moved)
-        if not faces:
-            point, corner = turned(geometry, out.point["position"])
-            out = out.replace(point=point, corner=corner)
-    return out.replace(point=hinges_after(geometry, deltas)), notes
+        directions = {} if faces else turned(geometry, moved["position"].astype(np.float32))[0]
+        hinges = hinges_after(out, np.where(isolated[:, None], deltas, 0.0))
+        out = out.replace(point=moved | directions | hinges)
+    return out, notes

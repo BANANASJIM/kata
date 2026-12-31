@@ -218,7 +218,8 @@ mod tests {
             let mut edited = tree.clone();
             edited.parts.insert(
                 path.clone(),
-                crate::field::displace_mesh(&mesh, &|_, p| shift(p)).expect("target changed"),
+                crate::field::displace_mesh(&mesh, crate::field::Centres::Move, &|_, p| shift(p))
+                    .expect("target changed"),
             );
             let folds = Folds::find(&tree, &edited, policy, &BTreeMap::new()).expect("finite");
             assert_eq!((folds.inverted, folds.collapsed), (inverted, collapsed));

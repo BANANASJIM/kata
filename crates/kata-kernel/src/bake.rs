@@ -90,6 +90,10 @@ fn transform_normal_attributes(mesh: &Mesh, out: &mut Mesh, skinning: &[Mat4]) -
                     .collect();
                 attr.values = Values::F32(combined.as_flattened().into());
             }
+            VectorTransform::Offset if attr.width == 3 => {
+                let values = skinned(mesh, data.as_chunks::<3>().0, skinning, 0.)?;
+                attr.values = Values::F32(values.as_flattened().into());
+            }
             _ => {}
         }
     }
