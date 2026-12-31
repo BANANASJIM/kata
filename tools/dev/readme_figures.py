@@ -241,8 +241,8 @@ def eyes(folder: Path) -> None:
         for name, value in values.items()
         if isinstance(value, kata.Geometry) or name.startswith(("material/", "image/"))
     }
-    view = {"target": [0, 0.066, 0], "height_m": 0.09}
-    save(shot(shown, (1440, 720), view, shader="toon", lighting="character"), "eyes")
+    view = {"target": [0, 0.082, 0], "height_m": 0.052}
+    save(shot(shown, (1440, 560), view, shader="toon", lighting="character"), "eyes")
 
 
 def ran() -> dict[str, Any]:

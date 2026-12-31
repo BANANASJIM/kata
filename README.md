@@ -69,7 +69,7 @@ An agent cannot point at a corner of an eye. So Kata can write a number on every
 
 Even the painting inside the eye is written in code.
 
-![A close view of a painted anime face with blue eyes](docs/images/eyes.webp)
+![A close view of two painted blue anime eyes with dark lashes](docs/images/eyes.webp)
 
 There is more: hair, clothes cut from patterns, soft bodies and skeletons. When you are done, save the model as glTF, VRM or OpenUSD and take it to another program.
 
@@ -141,7 +141,7 @@ Did something come out wrong? [Open an issue](https://github.com/BANANASJIM/kata
 | Purple | Terara | Azur Promilia | Skull from Lacrimosa, ears from Lily, Azur Promilia |
 | Pink | Changli | Wuthering Waves | Skull from Lacrimosa |
 
-The painted face is an older study of Munin from Silver Palace.
+The painted eyes are from an older study of Munin from Silver Palace.
 
 Neverness to Everness is by Hotta Studio, Silver Palace by Elementa, Arknights: Endfield by Hypergryph, Azur Promilia by Manjuu and Wuthering Waves by Kuro Games. The characters are theirs, and none of these companies is connected to Kata. No game model or texture is in this repository. One game model appears in a picture, for comparison.
 
