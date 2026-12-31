@@ -658,9 +658,7 @@ impl Goal<'_> {
     /// A word about the places where the surface came to pass through itself.
     fn through(&self, crossings: &[Crossing]) -> Option<String> {
         let new = crossings.iter().filter(|c| !c.on_start);
-        let new: Vec<_> = new
-            .map(|c| format!("{} {}", c.name(), self.whereabouts(c.at)))
-            .collect();
+        let new: Vec<_> = new.map(|c| c.word(&self.whereabouts(c.at))).collect();
         (!new.is_empty()).then(|| {
             format!(
                 "the surface passes through itself where the start does not: {}; look there, then check the start of the curves around it, or add one that guides those faces. The two lines of lips or lids drawn to one place do this, too",
@@ -674,7 +672,7 @@ impl Goal<'_> {
         let new: Vec<_> = crossings
             .iter()
             .filter(|c| !c.on_start)
-            .map(|c| format!("{} {}", c.name(), self.whereabouts(c.at)))
+            .map(|c| c.word(&self.whereabouts(c.at)))
             .collect();
         (!new.is_empty()).then(|| {
             format!(

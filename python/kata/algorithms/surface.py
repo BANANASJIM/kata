@@ -1628,7 +1628,7 @@ def subd_fit(  # noqa: PLR0913
     | `waves` | up to three dents and bumps the start does not have; ears and lips that only differ are some, too |
     | `crossings` | parts of the surface that pass through each other, and whether they do `on_start` |
     | `cage_crossings` | parts of the control cage that self-intersect, and whether they do `on_start` |
-    | `folded_face_ids` | cage faces with a fold or a newly reversed or collapsed cage or surface triangle |
+    | `folded_face_ids` | cage faces with a fold or a newly reversed or collapsed triangle, not those in `crossings` |
     | `regions`, `off`, `turned` | distance to the target, and the places that lie or face the furthest from it |
     | `off_target_curves` | curves that lie off the target surface on active regions beyond their local limit |
 

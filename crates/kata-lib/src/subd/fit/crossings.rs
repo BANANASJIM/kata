@@ -28,6 +28,13 @@ impl Crossing {
         }
     }
 
+    /// For a warning, with how many faces of the cage it is about.
+    pub(super) fn word(&self, whereabouts: &str) -> String {
+        let count = self.faces.len();
+        let faces = if count == 1 { "face" } else { "faces" };
+        format!("{} {whereabouts} ({count} {faces})", self.name())
+    }
+
     pub(super) fn json(&self, ids: &[u64]) -> Value {
         json!({"between":self.between,"on_start":self.on_start,"at_m":float(self.at),
             "face_ids":self.faces.iter().map(|&f| ids[f]).collect::<Vec<_>>()})

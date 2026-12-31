@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import surface, topology
+from kata.algorithms import mesh, surface, topology
 from kata.core.packing import triangles
 
 
@@ -427,3 +427,22 @@ def test_curves_that_do_not_give_a_cage_again_name_the_region_the_miss_and_the_r
     (warning,) = surface.subd_curves(cage, start=start, settings=settings, tolerance_m=2e-4)["warnings"]
     assert re.search(r"points stay off it, rim by about [34] mm", warning)
     assert "fixed, slides or reach_m holds the cage there" in warning
+
+
+def test_two_fingers_pulled_into_each_other_are_named_with_how_many_faces_cross() -> None:
+    def finger(x: float) -> kata.Geometry:
+        turns = np.linspace(0, 2 * np.pi, 8, endpoint=False)
+        rings = [[[x + 0.008 * np.cos(t), y, 0.008 * np.sin(t)] for t in -turns] for y in np.linspace(0, 0.05, 6)]
+        tube: kata.Geometry = surface.subd_cage(rings, closed=True)
+        return tube
+
+    hand, _ = mesh.combine(index=finger(0), middle=finger(0.02))
+    tip = hand.point["id"][40:48]
+    ring = np.add(surface.subd_evaluate(hand, level=2)[0].point["position"][40:48], [0.012, 0, 0])
+    curve = {"points": np.concatenate([ring, ring[:1]]).tolist(), "start": [*tip.tolist(), int(tip[0])]}
+    settings = {"curves": {"tip": curve}, "fixed": hand.point["id"][np.r_[0:8, 48:96]].tolist()}
+    _, report = surface.subd_fit(hand, settings=settings)
+    assert report["folded_face_ids"] == []
+    for words in ("the surface passes through itself where the start does not: ", "the control cage self-intersects"):
+        (word,) = [word for word in report["warnings"] if words in word]
+        assert re.search(r"index through middle near \([^)]*\) mm \(\d+ faces\)", word)
