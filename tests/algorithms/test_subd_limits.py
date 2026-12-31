@@ -202,12 +202,12 @@ def test_probe_precision_is_preserved_after_translation() -> None:
     np.testing.assert_allclose(spot["at_m"], expected, rtol=0, atol=1e-10)
 
 
-def _rolled(degrees: float) -> kata.Geometry:
+def _rolled(degrees: float, columns: int = 7) -> kata.Geometry:
     """A sheet whose last three rows, narrow ones, roll over by an angle."""
     turn = np.radians(degrees)
     lip = 0.0005 * np.arange(1, 4)[:, None] * [np.cos(turn), -np.sin(turn)] + [0.03, 0]
     rows = np.concatenate([[[0.01 * k, 0] for k in range(4)], lip])
-    cage: kata.Geometry = surface.subd_cage([[[0.01 * i, y, z] for i in range(7)] for y, z in rows])
+    cage: kata.Geometry = surface.subd_cage([[[0.01 * i, y, z] for i in range(columns)] for y, z in rows])
     return cage
 
 
@@ -265,39 +265,107 @@ def test_a_curve_too_fine_for_the_cage_is_not_blamed_on_a_point_beside_it(*, set
     assert "too few cage faces" in warning
 
 
-@pytest.mark.parametrize("away", [False, True])
-def test_stiffness_that_takes_back_a_part_of_the_move_is_named(*, away: bool) -> None:
-    """All over it stops the surface half way. In a far row it lets no triangle of the whole cage turn over."""
-    start = _rolled(0) if away else _grid(7)
+def test_stiffness_that_takes_back_a_part_of_the_move_is_named() -> None:
+    start = _grid(7)
     ids = start.point["id"].reshape(7, 7)
-    if away:
-        place = surface.subd_evaluate(_rolled(140), level=2)[0].point["position"][:49].reshape(7, 7, 3)
-        lines = {f"row{row}": {"points": place[row].tolist(), "start": ids[row]} for row in (3, 6)}
-        goals: list[dict[str, Any]] = [{"curves": lines}]
-        values = np.repeat([0.01, 0], [7, 42])
-    else:
-        arch = [[0.01 * i, 0.03, 0.005 * np.sin(np.pi * i / 6)] for i in range(7)]
-        goals = [{"curves": {"arch": {"points": arch, "start": ids[3]}}}, {"points": {int(ids[3, 3]): arch[3]}}]
-        values = np.full(49, 0.5)
-    stiff = start.replace(point={"stiffness": values.astype(np.float32)})
+    arch = [[0.01 * i, 0.03, 0.005 * np.sin(np.pi * i / 6)] for i in range(7)]
+    stiff = start.replace(point={"stiffness": np.full(49, 0.5, dtype=np.float32)})
+    goals: list[dict[str, Any]] = [
+        {"curves": {"arch": {"points": arch, "start": ids[3]}}},
+        {"points": {int(ids[3, 3]): arch[3]}},
+    ]
     for settings in goals:
         settings["tolerance_m"] = 1e-4
         _, report = surface.subd_fit(stiff, settings=settings, respect_stiffness=False)
         assert not any("does not reach" in word for word in report.get("warnings", []))
         _, report = surface.subd_fit(stiff, settings=settings)
         (warning,) = [word for word in report["warnings"] if "does not reach" in word]
-        assert ("anywhere no triangle" if away else "only a part of the way") in warning
+        assert "only a part of the way" in warning
         assert "respect_stiffness=False" in warning
 
 
+def _roll(columns: int, degrees: float) -> tuple[kata.Geometry, dict[str, Any]]:
+    """A flat sheet with a narrow rim, and the settings that roll the rim over by an angle."""
+    start = _rolled(0, columns)
+    ids = start.point["id"].reshape(7, columns)
+    goal = surface.subd_evaluate(_rolled(degrees, columns), level=2)[0].point["position"]
+    place = goal[: 7 * columns].reshape(7, columns, 3)
+    curves = {f"row{row}": {"points": place[row].tolist(), "start": ids[row]} for row in (3, 6)}
+    return start, {"backend": "cpu", "curves": curves, "tolerance_m": 5e-5}
+
+
+def _stiff(cage: kata.Geometry, row: int | slice, column: int | slice, value: float) -> kata.Geometry:
+    stiffness = np.zeros((7, len(cage.point["id"]) // 7), dtype=np.float32)
+    stiffness[row, column] = value
+    return cage.replace(point={"stiffness": stiffness.ravel()})
+
+
+@pytest.mark.parametrize("value", [0.01, 0.5, 0.99])
+@pytest.mark.parametrize("column", [3, slice(None)])
+def test_a_partly_stiff_row_far_from_a_roll_leaves_it_alone(value: float, column: int | slice) -> None:
+    start, settings = _roll(7, 140)
+    free, _ = surface.subd_fit(start, settings=settings)
+    fitted, report = surface.subd_fit(_stiff(start, 0, column, value), settings=settings)
+    assert max(curve["max_m"] for curve in report["curves"].values()) < 5e-5
+    assert "warnings" not in report
+    was, now, bare = (g.point["position"].reshape(7, 7, 3) for g in (start, fitted, free))
+    np.testing.assert_array_equal(now[1:], bare[1:])
+    np.testing.assert_allclose((now - was)[0, column], (1 - value) * (bare - was)[0, column], atol=1e-7)
+
+
+@pytest.mark.parametrize("value", [0.1, 0.5, 0.9])
+def test_a_partly_stiff_point_on_a_roll_holds_back_only_what_is_near(value: float) -> None:
+    start, settings = _roll(21, 140)
+    free, _ = surface.subd_fit(start, settings=settings)
+    fitted, report = surface.subd_fit(_stiff(start, 6, 10, value), settings=settings)
+    assert report["folded_face_ids"] == []
+    was, now, bare = (g.point["position"].reshape(7, 21, 3).astype(float) for g in (start, fitted, free))
+    np.testing.assert_allclose((now - was)[6, 10], (1 - value) * (bare - was)[6, 10], atol=1e-7)
+    far = np.abs(np.arange(21) - 10) > 3
+    np.testing.assert_array_equal(now[:, far], bare[:, far])
+
+
+@pytest.mark.parametrize("value", [0.01, 0.4])
+def test_the_same_stiffness_everywhere_takes_back_that_part_of_the_move(value: float) -> None:
+    start, settings = _roll(7, 140)
+    free, _ = surface.subd_fit(start, settings=settings)
+    fitted, _ = surface.subd_fit(_stiff(start, slice(None), slice(None), value), settings=settings)
+    was, now, bare = (g.point["position"].astype(float) for g in (start, fitted, free))
+    np.testing.assert_allclose(now - was, (1 - value) * (bare - was), atol=1e-7)
+
+
+def test_one_sided_stiffness_holds_both_sides_alike_under_mirror() -> None:
+    x = np.arange(-3, 4) * 0.01
+    start = surface.subd_cage([[[a, 0.01 * k, 0.0] for a in x] for k in range(5)])
+    ids = start.point["id"].reshape(5, 7)
+    arch = {"points": [[a, 0.02, 0.004] for a in x[3:]], "start": ids[2, 3:]}
+    settings = {"curves": {"arch": arch}, "mirror": True}
+    free, _ = surface.subd_fit(start, settings=settings)
+    side = np.zeros((5, 7), dtype=np.float32)
+    side[2, 5] = 0.5
+    fitted, _ = surface.subd_fit(start.replace(point={"stiffness": side.ravel()}), settings=settings)
+    z, bare = (g.point["position"].reshape(5, 7, 3)[2, :, 2] for g in (fitted, free))
+    np.testing.assert_allclose(z, bare * [1, 0.5, 1, 1, 1, 0.5, 1], atol=1e-7)
+
+
+def test_a_partly_stiff_corner_does_not_keep_the_whole_start_from_its_curves() -> None:
+    start = _grid(9)
+    ids = start.point["id"].reshape(9, 9)
+    x, y, _ = start.point["position"].reshape(9, 9, 3).transpose(2, 0, 1)
+    turned = np.stack([np.zeros_like(x), y, 0.05 - x], axis=-1)
+    curves = {str(row): {"points": turned[row].tolist(), "start": ids[row]} for row in (2, 5, 8)}
+    corner = start.replace(point={"stiffness": np.eye(1, 81, dtype=np.float32)[0] * 0.01})
+    free, _ = surface.subd_fit(start, settings={"curves": curves})
+    fitted, report = surface.subd_fit(corner, settings={"curves": curves})
+    assert "kept" not in report["whole"]
+    assert report["whole"]["turn_deg"] == pytest.approx(90, abs=0.1)
+    np.testing.assert_array_equal(fitted.point["position"][1:], free.point["position"][1:])
+
+
 def test_steps_that_each_make_a_part_of_the_miss_are_named_by_the_largest() -> None:
-    """Stiffness stops the pull, takes back a part of the move and guards what is left, none of which makes half."""
-    start = _rolled(0)
-    ids = start.point["id"].reshape(7, 7)
-    place = surface.subd_evaluate(_rolled(120), level=2)[0].point["position"][:49].reshape(7, 7, 3)
-    lines = {f"row{row}": {"points": place[row].tolist(), "start": ids[row]} for row in (3, 6)}
+    """Stiffness takes back a part of the move and holds more back beside it."""
+    start, settings = _roll(7, 120)
     stiff = start.replace(point={"stiffness": np.repeat([0, 0.4, 0], [21, 14, 14]).astype(np.float32)})
-    settings = {"curves": lines, "tolerance_m": 5e-5}
     _, report = surface.subd_fit(stiff, settings=settings, respect_stiffness=False)
     assert "warnings" not in report
     _, report = surface.subd_fit(stiff, settings=settings)

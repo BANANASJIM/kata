@@ -4,6 +4,7 @@ pub use constraints::Constraints;
 mod against;
 mod crossings;
 pub use crossings::shapes;
+mod damp;
 mod fair;
 mod guard;
 pub(super) use guard::preserves_faces;
@@ -365,9 +366,9 @@ struct Goal<'a> {
     lines: Vec<Line<'a>>,
     meet_chains: Vec<(Vec<usize>, Vec<usize>)>,
     point_goals: Vec<PointGoal>,
-    /// Per-control compliance (`1 - stiffness`) in `[0, 1]`.
+    /// Per-control compliance (`1 - stiffness`) in `[0, 1]`. At 0 the control is held in the pull. Another one is free
+    /// there, and keeps that part of its move afterwards.
     compliance: Vec<f64>,
-    has_stiffness: bool,
     /// Valence of each interior pole touched by just one chain.
     lone_poles: BTreeMap<usize, usize>,
     /// Edges across which the move may turn: the starts of folds.
@@ -468,7 +469,6 @@ impl<'a> Goal<'a> {
                 max_stiff[c] = max_stiff[c].max(f64::from(s));
             }
         }
-        let has_stiffness = max_stiff.iter().any(|&s| s > 0.0);
         let compliance: Vec<f64> = max_stiff.iter().map(|&s| (1.0 - s).clamp(0.0, 1.0)).collect();
         let twins = settings.mirror.then(|| Twins::new(cage)).transpose()?;
         let mut free = settings.motion(cage)?;
@@ -504,7 +504,6 @@ impl<'a> Goal<'a> {
             meet_chains,
             point_goals,
             compliance,
-            has_stiffness,
             lone_poles,
             folds,
             twins,
@@ -820,11 +819,7 @@ impl<'a> Goal<'a> {
     }
 
     fn is_held(&self) -> bool {
-        self.settings.held() || self.has_stiffness
-    }
-
-    fn has_partial_stiffness(&self) -> bool {
-        self.compliance.iter().any(|&c| c > 0.0 && c < 1.0)
+        self.settings.held() || self.compliance.contains(&0.)
     }
 
     fn sample(&self, level: u32) -> Result<Grid, String> {
@@ -1003,7 +998,7 @@ impl<'a> Goal<'a> {
             if !self.settings.boundary_locks.is_empty() {
                 return Whole::still("boundary locks hold a part of it");
             }
-            if self.has_stiffness && !self.settings.held() {
+            if !self.settings.held() {
                 return Whole::still("stiffness holds a part of it");
             }
             return Whole::still("fixed, slides or reach_m hold a part of it");
@@ -1976,14 +1971,10 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
     let needs_post_guard = goal.has_partial_stiffness() || settings.separate.is_some();
     let post_guard = needs_post_guard.then(|| Guard::new(&goal, &grid, &grid, true));
     if goal.has_partial_stiffness() {
-        let start_pos = grid.surface.positions(&cage.positions);
-        let delta: Vec<_> = (0..x.len())
-            .map(|i| (x[i] - cage.positions[i]) * goal.compliance[i])
-            .collect();
-        let damped = cage.positions.iter().zip(&delta).map(|(p, d)| p + d).collect();
         let guard = post_guard.as_ref().expect("post guard");
-        x = guard.careful(&cage.positions, &start_pos, &delta, StepLimit::Guides).x;
-        course.legs.extend([(Leg::Damp, damped), (Leg::DampGuard, x.clone())]);
+        let [damped, guarded] = goal.damp(guard, &x);
+        x.clone_from(&guarded);
+        course.legs.extend([(Leg::Damp, damped), (Leg::DampGuard, guarded)]);
     }
     let mut separation = None;
     if settings.separate.is_some() {

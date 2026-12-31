@@ -313,7 +313,7 @@ impl Goal<'_> {
         let bends = self.bends(look, &positions)?;
         let crossings = self.crossings(look, &positions)?;
         let cage_crossings = self.cage_crossings(look)?;
-        let (folded, word) = self.folded(look, &positions, &crossings);
+        let (folded, word) = self.folded(look, &crossings);
         let mut warnings = self.guesses(sites, near);
         if let Some(word) = self.units(tracks) {
             // Everything else follows that curve, and the others look wrong for it.
@@ -563,12 +563,9 @@ impl Goal<'_> {
         warnings
     }
 
-    /// Cage faces where the surface turns back onto itself and did not on the start.
-    fn folded(&self, look: &Look, positions: &[DVec3], crossings: &[Crossing]) -> (BTreeSet<usize>, Option<String>) {
-        let least = if self.settings.guided() { BACK } else { 0. };
-        let surface = &look.grid.surface;
-        let mut folded = self.folds(surface, positions, least);
-        folded.extend(self.reversals(surface, look.x));
+    /// Cage faces where the surface turns back onto itself and did not on the start, with a word about them.
+    fn folded(&self, look: &Look, crossings: &[Crossing]) -> (BTreeSet<usize>, Option<String>) {
+        let folded = self.turned_back(&look.grid.surface, look.x);
         // Where it passes through itself it turns back as well, and that has its own word.
         let through = crossings.iter().any(|c| !c.on_start);
         let word = (!folded.is_empty() && !through).then(|| {
@@ -1749,7 +1746,7 @@ enum Cause {
     /// These constraints leave the controls no way there.
     Held(Vec<&'static str>),
     Damped,
-    Watched,
+    Beside,
     Separated,
     Off,
     Past,
@@ -1763,7 +1760,7 @@ impl Cause {
         match leg {
             Leg::Pull => None,
             Leg::Damp => Some(Self::Damped),
-            Leg::DampGuard => Some(Self::Watched),
+            Leg::DampGuard => Some(Self::Beside),
             Leg::Separate => Some(Self::Separated),
         }
     }
@@ -1778,8 +1775,8 @@ impl Cause {
             Self::Damped => {
                 "stiffness between 0 and 1 lets the cage go only a part of the way there; lower it, or give respect_stiffness=False"
             }
-            Self::Watched => {
-                "with a stiffness between 0 and 1 anywhere no triangle of the cage may turn over, and one would there; make it 0 or 1, or give respect_stiffness=False"
+            Self::Beside => {
+                "a triangle would turn over beside points that a stiffness between 0 and 1 leaves behind; lower it there, or give respect_stiffness=False"
             }
             Self::Separated => "separate pushed the surface off there; lower its clearance_m",
             Self::Off => "the mirror image pulls that point the other way; put it on x = 0",
