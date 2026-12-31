@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from kata import Geometry
-from kata.algorithms import mesh, shape, surface
+from kata.algorithms import mesh, shape, surface, topology
 
 
 def _tent_grid(n: int = 7, step: float = 0.01) -> Geometry:
@@ -586,3 +586,13 @@ def test_subd_fit_off_target_curves_skips_uncovered_back_on_partial_curved_targe
         for result in (brep, bmeas):
             assert [e["curve"] for e in result["off_target_curves"]] == ["front"]
             assert any("off the target surface" in w and "front" in w for w in result.get("warnings", []))
+
+
+def test_a_point_pull_keeps_the_fourth_corner_on_its_side_of_the_diagonal() -> None:
+    cage = Geometry.polygons([[0, 0, 0], [0.01, 0, 0], [0.01, 0.01, 0], [0, 0.01, 0]], range(4), 4)
+    settings = {"points": {0: [0.0052, 0.0052, 0]}, "fixed": [1, 2, 3], "tolerance_m": 0.0001, "settle": True}
+    result, report = surface.subd_fit(cage, settings=settings)
+    assert result.point["position"][0, 0] > 0.004
+    np.testing.assert_array_equal(result.point["position"][1:], cage.point["position"][1:])
+    assert report["folded_face_ids"] == []
+    assert topology.cage_topology(result)["nonconvex_face_ids"] == []

@@ -1580,6 +1580,9 @@ def subd_fit(  # noqa: PLR0913
     the constraint; free it, or move the goal closer. `settle=True` reduces the remaining misses of curves and points,
     where that adds no fold to those of the pull.
 
+    During a target fit, a step that would bend a convex quad back at one corner slows down there too.
+    Check `topology.cage_topology` for any nonconvex quads left in the cage, independently of folded faces.
+
     **Stages**, seldom needed, go from coarse to fine. The `level` of the last one is that of the report. `bend` smooths
     the move and leaves affine changes free, `stretch` resists differences in how far neighbors move. `fair` and `hinge`
     smooth the shape itself and stop at creases and `fold` chains.

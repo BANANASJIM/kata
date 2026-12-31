@@ -46,6 +46,14 @@ pub(in crate::subd) fn preserves_faces(faces: &[Vec<usize>], x: &[DVec3], y: &[D
     !faces.iter().any(|face| Orientation::Step.reversed(face, x, y))
 }
 
+/// A turn can reverse across the other diagonal without reversing either triangle of the drawing.
+fn nonconvex(face: &[usize], points: &[DVec3]) -> bool {
+    let &[a, b, c, d] = face else { return false };
+    crate::topology::nonconvex_corners([a, b, c, d].map(|i| double(float(points[i]))))
+        .next()
+        .is_some()
+}
+
 /// Note a face that would turn over at each of the controls that move it.
 fn blame(tight: &mut Tight, face: usize, controls: impl IntoIterator<Item = usize>) {
     for i in controls {
@@ -312,6 +320,11 @@ impl<'a, 'c> Guard<'a, 'c> {
         let cage = self.goal.cage;
         let checked = |face: &usize| self.everywhere || self.goal.constrained[*face];
         let mut tight = folding_controls(cage, &self.grid.surface, (x, next), (pos, at), checked);
+        for (i, face) in cage.faces.iter().enumerate() {
+            if checked(&i) && nonconvex(face, next) && !nonconvex(face, x) {
+                blame(&mut tight, i, face.iter().copied());
+            }
+        }
         if let StepLimit::Settle(folded) = limit {
             let mut new = self.goal.turned_back(self.output, next);
             new.retain(|face| !folded.contains(face));
@@ -358,7 +371,9 @@ impl<'a, 'c> Guard<'a, 'c> {
         };
         let mut tight = Tight::new();
         for (i, face) in self.goal.cage.faces.iter().enumerate() {
-            if turned(face, |shape| &shape.controls) {
+            if turned(face, |shape| &shape.controls)
+                || (nonconvex(face, &now.controls) && ends.shapes.iter().all(|s| !nonconvex(face, &s.controls)))
+            {
                 blame(&mut tight, i, face.iter().copied());
             }
         }

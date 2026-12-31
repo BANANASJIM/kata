@@ -233,16 +233,9 @@ impl FaceStats {
         self.quad_aspects.push(aspect);
         self.quad_skew_max = self.quad_skew_max.max(skew);
 
-        // The cross of the diagonals is half the sum of the four corner normals.
-        let normal = (p[2] - p[0]).cross(p[3] - p[1]);
-        let mut point_ids = Vec::new();
-        for i in 0..4 {
-            let next = p[(i + 1) % 4] - p[i];
-            let prev = p[(i + 3) % 4] - p[i];
-            if next.cross(prev).dot(normal) <= 0.0 {
-                point_ids.push(plan.ids[corners[i] as usize]);
-            }
-        }
+        let point_ids: Vec<_> = crate::topology::nonconvex_corners(p)
+            .map(|i| plan.ids[corners[i] as usize])
+            .collect();
         if !point_ids.is_empty() {
             let face_id = plan.old.face_ids[face];
             let center = p.into_iter().sum::<DVec3>() * 0.25;
