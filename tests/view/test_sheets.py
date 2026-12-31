@@ -8,6 +8,7 @@ import pytest
 
 import kata
 from kata.core.store import make_cache
+from kata.kernels import native
 from kata.kernels.camera import CameraPlane
 from kata.sheets.pictures import SETTINGS
 
@@ -61,9 +62,20 @@ def test_a_later_process_does_not_draw_again(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setenv("KATA_CACHE", str(tmp_path))
     first = kata.sheet({"mine": _block()}, {"front": (0, 0)}, size=(64, 48))
     monkeypatch.setattr("kata.sheets.pictures._cache", cache(make_cache))  # what is in memory ends with a process
+
+    def redraw(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("a pick must not render the cell again")
+
+    monkeypatch.setattr(native, "render", redraw)
     again = kata.sheet({"mine": _block()}, {"front": (0, 0)}, size=(64, 48))
     assert (_counts(first), _counts(again)) == ((1, 0), (0, 1))
     np.testing.assert_array_equal(again.image.pixels, first.image.pixels)
+    cell = again.cells[0]
+    for x in (32, 34):
+        first_hit = first.pick(cell.x + x, cell.y + 24)
+        assert first_hit is not None
+        assert again.pick(cell.x + x, cell.y + 24) == first_hit
+    assert _counts(again) == (0, 1)
 
 
 @pytest.mark.gpu
@@ -80,6 +92,119 @@ def test_pick_leads_back_to_the_model_the_view_and_the_point() -> None:
     np.testing.assert_allclose(found["position"], point, atol=0.001)
     assert sheet.pick(cell.x, cell.y - 1) is None
     assert sheet.pick(cell.x, cell.y) is None
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("kind", ["morph", "region", "cage", "curve"])
+def test_sheet_picks_the_same_primitive_as_the_picture(kind: str) -> None:
+    panel = kata.Geometry.polygons(
+        [[x, y, 0] for y in (-0.25, 0.25) for x in (-0.5, 0.0, 0.5)],
+        [[0, 1, 4, 3], [1, 2, 5, 4]],
+        4,
+        point_ids=[2**63 + x for x in range(6)],
+        face_ids=[51, 77],
+    ).replace(
+        point={"morph/lift": [[0, 0, 0.15]] * 6},
+        face={"region/right": [False, True]},
+        edge={"point": [[2, 5]], "region/rim": [True]},
+    )
+    if kind == "curve":
+        panel = kata.Geometry(
+            point={"id": [12, 13, 14], "position": [[0, -0.4, 0], [0, 0, 0], [0.2, 0.4, 0]], "curve_width": [0.1] * 3},
+            edge={"point": [[0, 1], [1, 2]]},
+        )
+    looks: dict[str, dict[str, object]] = {
+        "morph": {"morphs": {"lift": 1.0}},
+        "region": {"only": "mesh:right"},
+        "cage": {"cage": "mesh"},
+    }
+    scene = {"mesh": panel}
+    view = {"position": [0.2, 0.1, 1.1], "look_at": [0, 0, 0], "fov": 52}
+    look = {"shader": "clay", "msaa": True, **looks.get(kind, {})}
+    size = (122, 80)
+    picture = kata.render(scene, view, look=look, size=size)
+    sheet = kata.sheet({"mine": scene}, {"close": view}, look=look, size=size)
+    cell = sheet.cells[0]
+    y, x = np.nonzero(picture.images["mask"].pixels)
+    assert len(x) > 0
+    for i in np.linspace(0, len(x) - 1, 7, dtype=int):
+        expected = picture.pick(int(x[i]), int(y[i]))
+        assert expected is not None
+        assert sheet.pick(cell.x + int(x[i]), cell.y + int(y[i])) == {"model": "mine", "view": "close", **expected}
+
+
+@pytest.mark.gpu
+def test_picks_keep_the_part_order_on_a_cache_hit() -> None:
+    left = _block()
+    right = left.replace(point={"position": left.point["position"] + [0.5, 0, 0]})
+    views = {"front": (0, 0)}
+    first = kata.sheet({"both": {"left": left, "right": right}}, views, size=(201, 101))
+    second = kata.sheet({"both": {"right": right, "left": left}}, views, size=first.size)
+    assert _counts(second) == (0, 1)
+    for sheet in (first, second):
+        cell = sheet.cells[0]
+        for x, slot in ((50, "left"), (150, "right")):
+            hit = sheet.pick(cell.x + x, cell.y + 50)
+            assert hit is not None
+            assert hit["slot"] == slot
+
+
+@pytest.mark.gpu
+def test_one_empty_cell_does_not_stop_the_shared_frame() -> None:
+    g = _block()
+    models = {"equipped": {"skin": g, "band": g}, "bare": {"skin": g}}
+    views = {"all": (0, 0), "band": {"camera": (0, 0), "look": {"hide": "skin"}}}
+    panel = kata.sheet(models, views, size=(120, 120))
+    for cell in panel.cells:
+        hit = panel.pick(cell.x + 60, cell.y + 60)
+        assert (hit is None) == (cell.model == "bare" and cell.view == "band")
+    with pytest.raises(ValueError, match="visible geometry"):
+        kata.sheet(models, {"blank": (0, 0)}, look={"hide": "*"})
+    with pytest.raises(ValueError, match="unknown"):
+        kata.sheet(models, {"all": (0, 0), "bad": {"camera": (0, 0), "look": {"only": "skin:unknown"}}})
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("cached", [False, True])
+def test_first_pick_uses_the_slots_and_selection_as_drawn(*, cached: bool) -> None:
+    panel = kata.Geometry.polygons(
+        [[x, y, 0] for y in (-0.5, 0.5) for x in (-1, 0, 1)],
+        [[0, 1, 4, 3], [1, 2, 5, 4]],
+        4,
+        face_ids=[401, 402],
+    ).replace(face={"region/left": [True, False], "region/right": [False, True]})
+    parts = {"panel": panel}
+    only = ["panel:right"]
+    scene = {"mine": parts}
+    views = {"front": (0, 0)}
+    sheet = kata.sheet(scene, views, look={"only": only}, size=(100, 100))
+    if cached:
+        sheet = kata.sheet(scene, views, look={"only": only}, size=(100, 100))
+        assert _counts(sheet) == (0, 1)
+    only[0] = "panel:left"
+    if cached:
+        parts.clear()
+    else:
+        parts["panel"] = panel.replace(face={"id": [41, 73]})
+    cell = sheet.cells[0]
+    hit = sheet.pick(cell.x + 50, cell.y + 50)
+    assert hit is not None
+    assert hit["face"] == 402
+    assert hit["regions"] == ["right"]
+
+
+@pytest.mark.gpu
+def test_auto_frame_ignores_parts_left_out_of_all_angle_views() -> None:
+    hand = _block()
+    far = hand.replace(point={"position": hand.point["position"] + [5, 0, 0]})
+    models = {"mine": {"hand": hand, "other": far}}
+    views = {
+        "front": {"camera": (0, 0), "look": {"only": "hand"}},
+        "side": {"camera": (40, 0), "look": {"hide": "other"}},
+    }
+    panel = kata.sheet(models, views, size=(128, 96))
+    solo = kata.sheet({"mine": hand}, {"front": (0, 0), "side": (40, 0)}, size=panel.size)
+    assert [v["camera"] for v in panel.views.values()] == [v["camera"] for v in solo.views.values()]
 
 
 @pytest.mark.gpu

@@ -36,7 +36,7 @@ class Model(NamedTuple):
 
 def read_model(given: Given) -> Model:
     target = {"geometry": given} if isinstance(given, Geometry) else given
-    values = resolve_values(target)
+    values = dict(resolve_values(target))
     # What a picture tells also depends on which part was made from which.
     return Model(target, values, f"{digests(values)}{sorted(covered_parts(target).items())}")
 
@@ -70,11 +70,25 @@ class Drawing:
             images = {
                 "color": Image(shown.pixels[..., :3]),
                 "depth": picture.images["depth"],
-                "part": Image(picture.images["id"].pixels[..., 0].astype(np.int16), "linear"),
+                "id": picture.images["id"],
             }
             told = {kind: list(picture.report.value.get(kind, ())) for kind in self.told}
-            entry = _cache()[key] = store.Entry(images, {**told, "parts": list(picture.shown)})
+            # A caller may reuse a mutable look before the first pick. Keep the actual primitive numbering inputs.
+            selection = {
+                key: val for key, val in picture.look.value.items() if key in ("only", "hide", "morphs", "cage")
+            }
+            entry = _cache()[key] = store.Entry(
+                images,
+                {**told, "parts": list(picture.shown), "camera": picture.camera.to_plain(), "selection": selection},
+            )
         for kind, all_told in self.told.items():
             all_told.extend(text for text in entry.report[kind] if text not in all_told)
         images = {name: cast("Image", image) for name, image in entry.outputs.items()}
-        return Shot(images["color"].pixels, images["depth"].pixels, images["part"].pixels, entry.report["parts"])
+        return Shot(
+            images["color"].pixels,
+            images["depth"].pixels,
+            images["id"].pixels,
+            entry.report["parts"],
+            entry.report["camera"],
+            entry.report["selection"],
+        )
