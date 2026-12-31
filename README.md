@@ -1,127 +1,150 @@
 # Kata
 
-**A modeling library for 3D anime characters, made for AI agents instead of people.**
-Python on the outside, Rust inside, no window to click in.
+**Let an AI agent sculpt anime characters by writing Python.**
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](pyproject.toml)
-[![Status: experimental](https://img.shields.io/badge/status-experimental-orange)](#where-it-stands)
+[![Status: early](https://img.shields.io/badge/status-early-orange)](#where-it-stands)
 
-![One head seen three ways: each part in its own color, the finished toon look, and plain clay](docs/images/hero.webp)
+![A grey head with orange lines, an arrow, and six differently shaped heads in six colors with the same lines](docs/images/hero.webp)
 
-*Built in code with Kata and drawn by its own renderer: the shape, eyes, lashes, painted textures and hair. The face is a study of Munin from Silver Palace and the hair follows a separate concept sheet. It is a work in progress, not a finished character.*
+One starting head, pulled into six different faces. Nobody touched a mouse: code moved the lines, and the surface followed. Eyes and hair come after.
 
-## Why
+Tell a coding agent what you want. It writes a few lines of Python, looks at the picture that comes back, and fixes what looks off. Kata is the library that makes this work. It shapes, it draws, and it tells the agent what each change did.
 
-Language models can reason about space and write code, but modeling software is built for a person who looks at a viewport and moves a mouse. An agent that scripts it cannot read all of the model and does not see what each step did.
-
-Kata is the opposite: modeling software whose only user writes code.
-
-- **A character is a list of steps, not a mesh.** Change a step from an hour ago, and only the steps that depend on it run again. Edits made by hand are steps too, so they survive.
-- **Every change answers.** You get a receipt of what changed, what ran and what looks wrong, and a picture if you ask for one. `kata.spec()` tells an agent what exists and how to call it.
-- **The picture decides.** Measurements help find the cause of a problem. Whether a character looks good is judged by eye, beside finished work, under the same camera.
-- **It is a library, not a pipeline.** There is no fixed way to make a character. The agent picks the tools and combines them in Python.
-- **Tools do not know the character.** Nothing in the library is written for one face. What belongs to a character stays in its recipe.
-
-[docs/overview.md](docs/overview.md) explains the reasons and what we leave out on purpose.
-
-## What it looks like in use
-
-### Pull one curve, and only that place moves
-
-The shape of this head is held by named curves. Each column moves one of them. The rest stays where it was.
-
-![A head, then the same head with the upper eyelid, the jaw or the nose moved, and the distance each point moved below](docs/images/edit.webp)
-
-### Compare with a reference from the same camera
-
-The top row is the original model of Nelly from Neverness to Everness, without the parts hidden behind the eyes and lips. The bottom row was made with Kata: a shared start head, pulled into this shape by 132 curves. The curves were measured on the game model, but no part of its mesh is in the result.
-
-![Four views of the game model above the same four views of the Kata head](docs/images/compare.webp)
-
-### See what a person would click on
-
-An agent cannot select a point with a mouse, so pictures carry names. The last panel shows the ID of every control point, ready to use in the next call. `picture.pick(x, y)` goes the other way, from a pixel to the part, the points and the step that made them.
-
-![Toon, parts in color, UV checker, wireframe, matcap, and a close view with point IDs](docs/images/looks.webp)
-
-### Give it expressions
-
-Blinks, brows, gaze and mouth shapes are part of the same recipe and leave with the model as VRM or glTF.
-
-![Six expressions of the same face: neutral, blink, happy, surprised, angry and an open mouth](docs/images/expressions.webp)
+Kata is young. It makes good parts today, not finished characters yet.
 
 ## Try it
 
-You need Linux on x86-64, Git and [Pixi](https://pixi.sh), which brings the Python, Rust and C++ tools. A GPU helps, but the environment includes a software renderer.
+You need Linux on a 64-bit PC, Git and [Pixi](https://pixi.sh). Pixi brings everything else. You do not need a graphics card.
 
 ```sh
 git clone --recursive https://github.com/BANANASJIM/kata.git
 cd kata
-pixi run develop          # compiles Rust and C++, so the first time takes a while
-pixi run python braid.py  # the file below
+pixi run develop   # builds Kata, which takes a while the first time
 ```
 
-Save this as `braid.py`. It needs no other files.
+Put this in `braid.py`, then run `pixi run python braid.py`:
 
 ```python
 import kata
 from kata.algorithms import curve, hair
 
-line = [[0, 0.5, 0], [0.01, 0.35, 0.02], [-0.01, 0.18, 0.02], [0, 0, 0]]
-c = kata.Character(kata.Library("library"))
-c = c.apply(hair.hair_guides, "guide", id="guide", guides={"tail": {"points": line, "width": 0.055}})
-c = c.apply(curve.curve_braid, "strands", id="weave", curves=kata.Live("guide"))
-c = c.apply(hair.hair_cards, "hair/tail", id="mesh", guides=kata.Live("strands"), section="m_ridge")
-kata.render(c, [20, 0], look={"shader": "clay", "only": ["hair/*"]}).save("braid.png")
-
-fishtail = c.revise("weave", pattern="fishtail")
-print(fishtail.receipt.recomputed)  # ('weave', 'mesh'): the guide was reused
-
-line = [[0, 0.5, 0], [0.09, 0.38, 0.04], [-0.07, 0.16, 0.06], [0.1, 0.02, 0.02]]
-swung = fishtail.revise("guide", guides={"tail": {"points": line, "width": 0.055}})
-kata.render(swung, [20, 0], look={"shader": "clay", "only": ["hair/*"]}).save("swung.png")
-kata.save(swung, "braid.kata")  # the steps and their data, to open and change later
+points = [[0, 0.5, 0], [0.04, 0.3, 0], [0, 0, 0]]  # top, middle, bottom
+line = hair.hair_guides(guides={"tail": {"points": points, "width": 0.06}})
+strands, _ = curve.curve_braid(line)  # weave strands along the line
+braid, _ = hair.hair_cards(strands, section="m_ridge")  # give them a ridged surface
+kata.render({"braid": braid}, look={"shader": "clay"}).save("braid.png")
 ```
 
-A step reads some named slots and writes others. `Live("guide")` means "whatever is in that slot now", which is how the braid follows its guide. This is what the slots hold after each line of the example:
+![A braid of hair, slightly bent, in plain grey](docs/images/braid.webp)
 
-![Guide, strands and mesh in three rows: the first braid, the fishtail with the same guide, and the fishtail on a new guide](docs/images/recipe.webp)
+Three points became a braid. Move one and run it again.
 
-### Give it to an agent
+**Or let your agent do it.** Open the folder in your coding agent and say:
 
-Point your agent at [.agents/skills/kata/SKILL.md](.agents/skills/kata/SKILL.md). It holds the signatures and common workflows, and is generated from the code. From Python, `kata.spec(search="insert an edge loop")` finds a tool by what it does, and `kata.spec("curve_braid")` explains one.
+> Read .agents/skills/kata/SKILL.md, then make me a fishtail braid that swings to the left. Look at your renders and keep going until it looks good.
 
-`pixi run watch` opens a read-only page at `http://localhost:8730` where you can follow what an agent is making.
+## What it can do
+
+### Change one thing, and the rest stays put
+
+Lower an eyelid or widen the jaw by moving one line. Yellow shows what moved. Purple did not.
+
+![A head, the same head with a lower eyelid and with a wider jaw, and below them the parts that moved](docs/images/edit.webp)
+
+### Match a reference
+
+Put a model next to your own, seen from the same place, and the differences jump out. Above is Nelly from the game Neverness to Everness, without her hair and eyes. Below is a head shaped in Kata to match her.
+
+![Front, three-quarter and side view of the game model, above the same views of the Kata head](docs/images/compare.webp)
+
+### Show an agent what a person would click on
+
+An agent cannot point at a corner of an eye. So Kata can write a number on every point, and the agent uses that number in its next line of code.
+
+![A plain head, the same head as a wire mesh, and a close view of an eye with numbered points](docs/images/looks.webp)
+
+### Add eyes, lashes and color
+
+Even the painting inside the eye is written in code.
+
+![A close view of a painted anime face with blue eyes](docs/images/eyes.webp)
+
+There is more: hair, clothes cut from patterns, soft bodies and skeletons. When you are done, save the model as glTF, VRM or OpenUSD and take it to another program.
+
+## Change your mind later
+
+In most modeling software, going back to an early decision means redoing what came after it. Kata can remember how something was made, as a list of steps. Add this to the script above:
+
+```python
+c = kata.Character(kata.Library("library"))
+c = c.apply(hair.hair_guides, "line", id="draw", guides={"tail": {"points": points, "width": 0.06}})
+c = c.apply(curve.curve_braid, "strands", id="weave", curves=kata.Live("line"))
+c = c.apply(hair.hair_cards, "hair", id="mesh", guides=kata.Live("strands"), section="m_ridge")
+```
+
+Each step has a name (`"weave"`) and a place to put its result (`"strands"`). `Live("line")` means "whatever the line is now". So you can go back and change any step, and only what depends on it is made again:
+
+```python
+fishtail = c.revise("weave", pattern="fishtail")
+
+points = [[0, 0.5, 0], [0.09, 0.36, 0], [-0.03, 0.16, 0], [0.08, 0, 0]]
+bent = fishtail.revise("draw", guides={"tail": {"points": points, "width": 0.06}})
+print(bent.receipt)  # what changed, what was made again, and what looks wrong
+```
+
+![Three rows of line, strands and hair: the first braid, a fishtail that kept the line, and a bent fishtail](docs/images/recipe.webp)
+
+The older versions are still there. `c` is the first braid, `bent` is the last.
+
+## Why not just script Blender?
+
+You can, and agents do. But software made for a person at a screen does not tell a script much. It does not say what the last command changed, or that a surface now folds through itself.
+
+Kata has no window, so everything it knows goes to the agent: the data, a short report after each change, and a picture when asked. It does not decide what looks good. The agent looks, and you have the last word.
+
+Kata is not a replacement for Blender. Render the final picture there, or in a game engine.
 
 ## Where it stands
 
-Kata is young and changes quickly.
+- **Works today:** Shaping heads with curves, hair, eyes, clothes, soft bodies, skeletons, materials. Opens glTF, VRM, FBX, PMX and OpenUSD. Saves glTF, VRM 1.0, OpenUSD and MaterialX.
+- **Not there yet:** A finished character. We aim for the quality of a shipped game and have not reached it.
+- **Good to know:** The heads in these pictures do not come with Kata. For now you bring your own model or start from curves, as above.
+- **Will change:** Names and the save format, often and without warning. There is no package to install yet. If you build on Kata, stay on one commit.
+- **Not tested:** macOS and Windows. VRM files pass the format's checker, but we have not tried them in many apps.
+- **Not planned:** Animation, a window with buttons, realistic people.
 
-| | |
-| --- | --- |
-| **Works** | Shaping subdivision surfaces with curves, hair, layered eyes and lashes, expressions, garment patterns, soft-body simulation, skeletons and skin weights, toon and PBR materials. Reads glTF, VRM, FBX, PMX and OpenUSD. Writes glTF, VRM 1.0, OpenUSD and MaterialX. |
-| **Not there yet** | No character is finished to the standard we aim for, a shipped game. The heads on this page are studies. |
-| **Not included** | Ready-made heads or bodies. You start from your own mesh or from curves. |
-| **Will break** | Function names, parameters and the saved format change without a transition. A recipe saved today may not open next month. |
-| **Untested** | macOS and Windows. Exported VRM files pass the validator but have not been checked systematically in other viewers. |
-| **Out of scope** | Animation, game optimization such as LODs, a modeling interface for people, and anything but anime-style humanoids. |
+## Read more, or join in
 
-There is no release on PyPI. Build from source, and pin a commit if you depend on it.
+- [Overview](docs/overview.md): the ideas behind Kata
+- [Data model](docs/data-model.md): steps, values, and what is made again after a change
+- [Architecture](docs/architecture.md): how the code is divided
+- [Contributing](docs/CONTRIBUTING.md): how to check a change and send it in
 
-## Learn more
+Did something come out wrong? [Open an issue](https://github.com/BANANASJIM/kata/issues) with a small script and a picture. That helps the most right now.
 
-- [Overview](docs/overview.md): who it is for, why it works this way, what it leaves out
-- [Data model](docs/data-model.md): values, assets, algorithms and steps, and what runs again after a change
-- [Architecture](docs/architecture.md): how the code is divided and where new code goes
-- [Contributing](docs/CONTRIBUTING.md): what a good change is, how to check it and how it lands
+`kata.spec(search="...")` finds a tool by what it does, and `pixi run watch` opens a page where you can follow an agent at work.
 
-Bug reports with a small script and a picture are the most useful contribution right now. For anything larger than a fix, open an issue first.
+## Credits
 
-## Credits and license
+**The heads.** All of them started from [Anime Head Base Mesh](https://sketchfab.com/3d-models/anime-head-base-mesh-58e291934379438584012d09faefedf6) by MarFab (Coniser in the download), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). We changed its mesh and its shape.
 
-The heads on this page started from [Anime Head Base Mesh](https://sketchfab.com/3d-models/anime-head-base-mesh-58e291934379438584012d09faefedf6) by MarFab (credited as Coniser in the download), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with changed topology and proportions. Neverness to Everness and Silver Palace belong to their owners, who have no connection to this project. Their models appear here only as pictures for comparison and are not in this repository.
+**The faces.** They are studies of game characters, shaped to match by measuring the game models. They are bare heads that do not move, not finished characters. In the first picture:
 
-Soft bodies are solved by [Stark](https://github.com/InteractiveComputerGraphics/stark). Surface distances and fields come from [geometry-central](https://github.com/nmwsharp/geometry-central), skinning decomposition from [Dem Bones](https://github.com/electronicarts/dem-bones), and rendering runs on [wgpu](https://wgpu.rs).
+| | Character | Game | Borrowed where hair hides the original |
+| --- | --- | --- | --- |
+| Coral | Nelly | Neverness to Everness | |
+| Blue | Haniel | Neverness to Everness | |
+| Yellow | Ashley | Silver Palace | Skull from Lacrimosa, Neverness to Everness |
+| Green | Perlica | Arknights: Endfield | Top of the skull from Haniel |
+| Purple | Terara | Azur Promilia | Skull from Lacrimosa, ears from Lily, Azur Promilia |
+| Pink | Changli | Wuthering Waves | Skull from Lacrimosa |
 
-Kata is free software under the [GNU GPL, version 3 or later](LICENSE). The projects in `third_party/` keep their own licenses.
+The painted face is an older study of Munin from Silver Palace.
+
+Neverness to Everness is by Hotta Studio, Silver Palace by Elementa, Arknights: Endfield by Hypergryph, Azur Promilia by Manjuu and Wuthering Waves by Kuro Games. The characters are theirs, and none of these companies is connected to Kata. No game model or texture is in this repository. One game model appears in a picture, for comparison.
+
+**The code.** Kata stands on [Stark](https://github.com/InteractiveComputerGraphics/stark) for soft bodies, [geometry-central](https://github.com/nmwsharp/geometry-central) for work on surfaces, [Dem Bones](https://github.com/electronicarts/dem-bones) for skinning and [wgpu](https://wgpu.rs) for drawing. The projects in `third_party/` keep their own licenses.
+
+Kata is free software under the [GNU GPL, version 3 or later](LICENSE).
