@@ -225,7 +225,7 @@ def test_a_line_and_its_crease_cross_the_border_of_an_inset(sizes: dict[str, flo
     rows, closed = selection.region_edge_chain(out, "mid")
     assert (len(rows), closed) == (9, False)
     np.testing.assert_array_equal(out.edge["crease"] > 0, out.edge["region/mid"])
-    assert "warnings" not in report
+    assert report["warnings"] == []
 
 
 def test_a_line_that_only_touches_the_border_of_an_inset_from_inside_stays_one_line() -> None:
@@ -233,7 +233,8 @@ def test_a_line_that_only_touches_the_border_of_an_inset_from_inside_stays_one_l
     grid, _ = mesh.tag_region(_uneven_grid(), "corner", line=[22, 23, 24, 31, 38])
     out, report = topo.inset(grid, [face for face in range(36) if face != 15], thickness_m=0.1, boundary=False)
     rows, closed = selection.region_edge_chain(out, "corner")
-    assert (len(rows), closed, "warnings" in report) == (5, False, False)
+    assert (len(rows), closed) == (5, False)
+    assert report["warnings"] == []
 
 
 def test_a_creased_border_is_sharp_at_both_ends_of_its_wall() -> None:
@@ -256,7 +257,7 @@ def test_a_crease_runs_on_where_a_row_of_points_is_taken() -> None:
     ):
         np.testing.assert_array_equal(out.edge["crease"] > 0, out.edge["region/side"])
         np.testing.assert_array_equal(out.edge["seam"], out.edge["region/side"])
-        assert "warnings" not in report
+        assert report["warnings"] == []
 
 
 def test_an_edit_that_breaks_a_line_or_takes_it_says_so() -> None:
@@ -264,12 +265,12 @@ def test_an_edit_that_breaks_a_line_or_takes_it_says_so() -> None:
     _, report = topo.resample(tube, vertices="rim", count=4)
     assert any("no edge of these named lines: dash" in line for line in report["warnings"])
     _, report = topo.ring_remove(tube, vertices="ring")
-    assert "warnings" not in report
+    assert report["warnings"] == []
     # A line that ended on the points taken ends one point before them.
     upper, _ = mesh.tag_region(_tube(), "upper", line=[100 + k * N for k in range(2, ROWS)])
     out, report = topo.ring_remove(upper, vertices=_row(2), closed=True)
     assert len(selection.region_edge_chain(out, "upper")[0]) == ROWS - 3
-    assert "warnings" not in report
+    assert report["warnings"] == []
 
 
 def test_an_edit_that_opens_or_shortens_a_line_says_so() -> None:

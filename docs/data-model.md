@@ -28,7 +28,7 @@ flowchart LR
   A -->|"edits"| R
 ```
 
-A **receipt** comes with every change. It lists the slots that differ, the steps that ran or are pending, the reports and the warnings.
+A **receipt** comes with every change. It lists the slots that differ, the steps that ran or are pending, the reports and the warnings. Every step report has a `warnings` list, empty when there is nothing to flag. A step that returns no report still has none.
 
 The saved form of a character is its recipe and store. GLB and the other formats are exports: they cannot hold everything, and the report lists what was dropped.
 

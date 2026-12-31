@@ -969,7 +969,7 @@ def test_rings_around_a_bend_do_not_twist_the_tube(bend: int) -> None:
     ways = []
     for sign in (1, -1):
         done, report = topo.roll_in(_named_tube(), vertices="rim", rings=[("end", _bent_ring(bend, sign))])
-        assert "warnings" not in report
+        assert report["warnings"] == []
         assert not len(mesh.intersecting_faces(done)["crossing"])
         ways.append(done.point["position"])
     np.testing.assert_allclose(ways[0], ways[1], atol=1e-5)
@@ -1005,14 +1005,14 @@ def test_points_even_out_from_ring_to_ring() -> None:
 def test_a_hem_that_turns_back_into_its_sleeve_keeps_its_side() -> None:
     rings = [("under", _ring(-0.05, 0.95)), ("inside", _ring(0.05, 0.9)), ("lining", _ring(0.8, 0.85, reverse=True))]
     done, report = topo.roll_in(_named_tube(), vertices="rim", rings=rings)
-    assert "warnings" not in report
+    assert report["warnings"] == []
     assert not len(mesh.intersecting_faces(done)["crossing"])
 
 
 def test_a_ring_that_turns_too_far_and_a_floor_that_folds_are_told() -> None:
     tube = _named_tube()
     _, report = topo.roll_in(tube, vertices="rim", rings=[("down", _ring(-2.0, 0.8))], close=True)
-    assert "warnings" not in report
+    assert report["warnings"] == []
     assert report["folded_face_ids"] == []
     _, report = topo.roll_in(tube, vertices="rim", rings=[("back", _bent_ring(135))])
     assert "is a guess" in report["warnings"][0]
@@ -1032,7 +1032,7 @@ def test_a_bent_opening_is_closed_without_a_fold() -> None:
     faces = [[i, n + i, n + (i + 1) % n, (i + 1) % n] for i in range(n)]
     wall = kata.Geometry.polygons(points, faces, 4, point_ids=np.arange(2 * n) + 100)
     done, report = topo.roll_in(wall, vertices=range(100, 100 + n), close=True, region="floor")
-    assert "warnings" not in report
+    assert report["warnings"] == []
     corners = done.point["position"][done.corner["point"].reshape(-1, 4)[done.face["region/floor"]]][..., :2]
     ab, cd = corners[:, 2] - corners[:, 0], corners[:, 3] - corners[:, 1]
     area = ab[:, 0] * cd[:, 1] - ab[:, 1] * cd[:, 0]

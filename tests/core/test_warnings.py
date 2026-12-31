@@ -305,3 +305,25 @@ def test_printing_a_receipt_puts_warnings_first_and_stays_short(tmp_path: Path) 
     assert repr(plain).splitlines()[1:] == ["  removed: 1 slot: copy/0"]
     shifted = _part(tmp_path / "moved").apply(toy.shift, "M", id="nudge", delta=0.25)
     assert "  changed: 1 slot: M (point/position by up to 0.25)" in repr(shifted.receipt).splitlines()
+
+
+@kata.algorithm.register(id="toy.conditional_warning")
+def _conditional_warning(geometry: kata.Geometry, *, issue: str = "") -> tuple[kata.Geometry, dict[str, Any]]:
+    return geometry, {"warnings": [issue]} if issue else {}
+
+
+def test_empty_warnings_are_available_on_every_public_report(tmp_path: Path) -> None:
+    c = _part(tmp_path).apply(_conditional_warning, "M", id="check")
+    assert c.report("part") is None
+    _, direct = _conditional_warning(c["M"])
+    assert direct["warnings"] == []
+    assert c.receipt.reports["check"]["warnings"] == []
+    assert _conditional_warning(c["M"], issue="gap")[1]["warnings"] == ["gap"]
+    for cache in ("reachable", "none"):
+        kata.save(c, tmp_path / cache, cache=cache)
+        opened = kata.open(tmp_path / cache, c.library)
+        report = opened.report("check")
+        assert report == {"warnings": []}
+        report["warnings"].append("local")
+        assert opened.reports["check"]["warnings"] == []
+        assert opened.warnings == ()

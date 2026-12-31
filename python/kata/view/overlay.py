@@ -15,9 +15,9 @@ from kata.core.value import Image
 from kata.kernels import native
 from kata.kernels.camera import CameraPlane, resize_image, same_bundle_homography, warp_image
 from kata.kernels.color import linear_to_srgb
-from kata.view import wire
+from kata.view import lines as strokes
+from kata.view import named, wire
 from kata.view.colorize import is_faceless_curves
-from kata.view.named import names_at
 from kata.view.plane import PicturePlane, first_hits
 
 if TYPE_CHECKING:
@@ -66,6 +66,19 @@ _SHORT_ID = 10**6
 _CAGE_COLORS = ("#b0002a", "#0a4fb0", "#1a7a1a", "#7a1fa0")
 _STYLE += "".join(
     f"text.cage{i} {{ fill: {color} }} path.cage{i} {{ stroke: {color} }}\n" for i, color in enumerate(_CAGE_COLORS)
+)
+_TRACE_COLORS = (*_CAGE_COLORS, "#bc5400", "#006e7e", "#a01d74", "#4743ba", "#618000", "#86441e")
+_TRACE_PX = 2.5
+_DOT_PX = 4
+_ARROW_PX = 9
+_STYLE += f"""
+path.trace {{ fill: none; stroke-width: {_TRACE_PX}; stroke-linecap: round; stroke-linejoin: round }}
+circle.start {{ stroke: white; stroke-width: 1.5 }}
+polygon.arrow {{ stroke: white; stroke-width: 1; paint-order: stroke }}
+"""
+_STYLE += "".join(
+    f"text.ink{i}, circle.ink{i}, polygon.ink{i} {{ fill: {color} }} path.ink{i} {{ stroke: {color} }}\n"
+    for i, color in enumerate(_TRACE_COLORS)
 )
 _BAR_STEPS = 48
 _BAR_STEP_PX = 3
@@ -195,8 +208,8 @@ class Marks:
     drawn: Literal["front", "back"] | None
     wireframe: bool = False
     poles: bool = False
-    names: Mapping[str, Geometry] = field(default_factory=dict)
-    """Parts whose named pieces are told, as they were before some of these were left out."""
+    names: Mapping[str, named.Labels] = field(default_factory=dict)
+    """Original parts and the regions to label on each one."""
     backdrop: Backdrop | None = None
 
 
@@ -404,12 +417,16 @@ class _Layer:
         drawn = "".join(f"M{x:.1f} {y:.1f}L{u:.1f} {v:.1f}" for x, y, u, v in segments.reshape(-1, 4).tolist())
         self.marks.append(f'<path class="{style}" d="{drawn}"/>')
 
-    def text(self, style: str, x: float, y: float, text: str, *, needs_room: bool = False) -> bool:
-        """Write from this left end of its baseline. With `needs_room`, only where it covers and cuts nothing."""
+    def text(self, style: str, x: float, y: float, text: str, *, clearance: int | None = None) -> bool:
+        """Write from this left end of its baseline. Require free space around the text if given."""
         text = _printable(text)
         end = x + len(text) * _GLYPH_PX
-        box = (slice(max(int(y) - _TEXT_PX, 0), int(y) + 2), slice(max(int(x), 0), int(end) + 1))
-        if needs_room and (y < _TEXT_PX or end > self.width or self.taken[box].any()):
+        pad = clearance or 0
+        box = (
+            slice(max(int(y) - _TEXT_PX - pad, 0), int(y) + 2 + pad),
+            slice(max(int(x) - pad, 0), int(end) + 1 + pad),
+        )
+        if clearance is not None and (y < _TEXT_PX or end > self.width or self.taken[box].any()):
             return False
         self.taken[box] = True
         self.marks.append(f'<text class="{style}" x="{x:.1f}" y="{y:.1f}">{escape(text)}</text>')
@@ -439,23 +456,6 @@ def _over(pixels: NDArray[np.uint8], marks: NDArray[np.uint8]) -> NDArray[np.uin
     return out
 
 
-def _project_segments(plane: CameraPlane, segments: NDArray[np.float64]) -> NDArray[np.float64]:
-    clip = segments @ plane.matrix[:, :3].T + plane.matrix[:, 3]
-    x, y, z, w = np.moveaxis(clip, -1, 0)
-    # The depth range of the render projection is 0..W.
-    sides = np.stack((w + x, w - x, w + y, w - y, z, w - z), axis=-1)
-    start, end = sides[:, 0], sides[:, 1]
-    enters = (start < 0) & (end >= 0)
-    exits = (start >= 0) & (end < 0)
-    t = np.divide(start, start - end, out=np.zeros_like(start), where=enters | exits)
-    lo = np.where(enters, t, 0).max(axis=1)
-    hi = np.where(exits, t, 1).min(axis=1)
-    visible = (lo <= hi) & ~((start < 0) & (end < 0)).any(axis=1)
-    t_visible = np.column_stack((lo[visible], hi[visible]))[..., None]
-    clipped = clip[visible, :1] * (1 - t_visible) + clip[visible, 1:] * t_visible
-    return np.asarray((clipped[..., :2] / clipped[..., 3:] * [0.5, -0.5] + 0.5) * plane.size)
-
-
 def intersection_overlay(image: Image, camera: Mapping[str, Any], segments: Sequence[Mapping[str, Any]]) -> Image:
     """Draw frustum-clipped world-space segments above the finished display image."""
     if not segments:
@@ -467,7 +467,8 @@ def intersection_overlay(image: Image, camera: Mapping[str, Any], segments: Sequ
     for kind in _INTERSECTION_COLORS:
         endpoints = [(row["p0"], row["p1"]) for row in segments if row["kind"] == kind]
         if endpoints:
-            projected = _project_segments(plane, np.asarray(endpoints, dtype=np.float64))
+            _, visible = strokes.clipped(plane, np.asarray(endpoints, dtype=np.float64))
+            projected, _ = plane.pixels(visible)
             marks.lines(f"intersection-{kind}", projected)
     return Image(_over(pixels, marks.raster()), "srgb")
 
@@ -514,7 +515,7 @@ def _draw_cage(
     beside = pixels[rows] + [_NUMBER_OFFSET_PX, -_NUMBER_OFFSET_PX]
     names = [str(point) if point < _SHORT_ID else f"#{row}" for row, point in enumerate(cage.point["id"].tolist())]
     fit = [
-        marks.text(style, x, y, names[row], needs_room=True)
+        marks.text(style, x, y, names[row], clearance=0)
         for row, (x, y) in zip(rows.tolist(), beside.tolist(), strict=True)
     ]
     said = [f"{sum(fit)} of {used.sum()} points here numbered"]
@@ -551,9 +552,117 @@ def _place_name(marks: _Layer, style: str, name: str, at: NDArray[np.float64]) -
     width = len(_printable(name)) * _GLYPH_PX
     for x, y in _anchors(at):
         left = max(0, min(x - width / 2, marks.width - width))
-        if y + _TEXT_PX / 3 + 2 <= marks.height and marks.text(style, left, y + _TEXT_PX / 3, name, needs_room=True):
+        if y + _TEXT_PX / 3 + 2 <= marks.height and marks.text(style, left, y + _TEXT_PX / 3, name, clearance=0):
             return True
     return False
+
+
+def _direction(marks: _Layer, style: str, edges: NDArray[np.float64], *, start: bool) -> None:
+    if start:
+        x, y = edges[0, 0]
+        marks.marks.append(f'<circle class="start {style}" cx="{x:.1f}" cy="{y:.1f}" r="{_DOT_PX}"/>')
+    a, b = edges[len(edges) * 2 // 3]
+    direction = b - a
+    length = float(np.linalg.norm(direction))
+    if length > 0:
+        along = direction * (_ARROW_PX / length)
+        across = np.array([-along[1], along[0]]) / 2
+        points = [a + along / 2, a - along / 2 + across, a - along / 2 - across]
+        vertices = " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
+        marks.marks.append(f'<polygon class="arrow {style}" points="{vertices}"/>')
+
+
+def _label_line(marks: _Layer, style: str, name: str, at: NDArray[np.float64]) -> bool:
+    width = len(_printable(name)) * _GLYPH_PX
+    anchors = (at[0], at[-1], *_anchors(at))
+    for gap in (_LINE_PX, 2 * _LINE_PX, 3 * _LINE_PX):
+        for x, y in anchors:
+            for dx, dy in ((-gap, 0), (gap, 0), (0, -gap), (0, gap)):
+                left = x + dx - (width if dx < 0 else 0 if dx > 0 else width / 2)
+                base = y + dy + _TEXT_PX / 3
+                if left < _MARGIN_PX or base > marks.height - _MARGIN_PX:
+                    continue
+                xx, yy = x + dx, y + dy
+                leader = np.s_[int(min(y, yy)) : int(max(y, yy)) + 1, int(min(x, xx)) : int(max(x, xx)) + 1]
+                if marks.taken[leader].sum() > _DOT_PX:
+                    continue
+                if marks.text(style, left, base, name, clearance=_MARGIN_PX // 2):
+                    marks.lines(style, np.array([[[x, y], [xx, yy]]]))
+                    marks.taken[leader] = True
+                    return True
+    return False
+
+
+def _draw_lines(
+    marks: _Layer, requested: Marks, plane: PicturePlane, drawn: Mapping[str, Any]
+) -> tuple[list[tuple[str, str]], dict[str, dict[str, str]]]:
+    directions = []
+    omitted: dict[str, dict[str, str]] = {}
+    for slot, labels in requested.names.items():
+        paths = labels.lines
+        missed = labels.untraced.copy()
+        omitted[slot] = missed
+        if slot not in drawn["parts"] or not paths:
+            missed.update(dict.fromkeys(paths, "hidden"))
+            continue
+        owner = drawn["parts"].index(slot)
+        shown = drawn["shown"][owner]
+        line, edges, depth, starts = strokes.samples(plane, labels, shown)
+        centers = edges.mean(axis=1)
+        centers = np.clip(centers, 0, np.nextafter(plane.size, 0))
+        seen, part = _seen(plane, (centers, depth), drawn)
+        visible = seen & (part == owner)
+        column, row = centers[visible].astype(np.intp).T
+        reserved = marks.taken[row, column]
+        marks.taken[row, column] = True
+        traced = np.zeros(len(paths), dtype=bool)
+        lengths = np.linalg.norm(edges[:, 1] - edges[:, 0], axis=1)
+        sizes = np.bincount(line, weights=lengths * visible, minlength=len(paths))
+        in_frame = np.bincount(line, minlength=len(paths))
+        names = list(paths)
+        for index in np.argsort(-sizes, kind="stable"):
+            name = names[index]
+            if not in_frame[index]:
+                missed[name] = "out of frame" if shown.edge[f"region/{name}"].any() else "hidden"
+                continue
+            keep = visible & (line == index)
+            if sizes[index] < 2 * _DOT_PX:
+                missed[name] = "too short" if keep.any() else "occluded"
+                continue
+            style = f"ink{index % len(_TRACE_COLORS)}"
+            if not _label_line(marks, style, name, centers[keep]):
+                missed[name] = "no room"
+                continue
+            traced[index] = True
+            segments = edges[keep]
+            marks.lines(f"trace {style}", segments)
+            directions.append((style, segments, bool(starts[keep].any())))
+        # Leave room for face labels where lines did not fit.
+        marks.taken[row, column] = reserved
+        keep = traced[line[visible]]
+        marks.taken[row[keep], column[keep]] = True
+    for style, segments, start in directions:
+        _direction(marks, style, segments, start=start)
+    captions = [
+        ("caption", text)
+        for slot, labels in requested.names.items()
+        for text in _line_captions(slot, labels, omitted[slot])
+    ]
+    return captions, {slot: reasons for slot, reasons in omitted.items() if reasons}
+
+
+def _line_captions(slot: str, labels: named.Labels, missed: Mapping[str, str]) -> Iterator[str]:
+    if len(labels.untraced) == 1:
+        yield next(iter(labels.untraced.values()))
+    elif labels.untraced:
+        yield f"{slot}: cannot trace {len(labels.untraced)} edge regions. See report.unlabeled_lines."
+    if count := len(labels.lines):
+        written = len(labels.lines.keys() - missed.keys())
+        noun = "line" if count == 1 else "lines"
+        said = f"{slot}: {written} of {count} {noun} here. Dot at start, arrow follows trace_loop."
+        if without_room := sum(reason == "no room" for reason in missed.values()):
+            said += f" {without_room} without room, narrow names or zoom in."
+        yield said
 
 
 def _draw_names(
@@ -562,12 +671,14 @@ def _draw_names(
     """Prioritize visible area across all parts, independent of the slot order."""
     labels: list[tuple[str, str, NDArray[np.float64]]] = []
     counts: dict[str, tuple[str, int, int]] = {}
-    for index, (slot, whole) in enumerate(requested.names.items(), start=len(requested.cages)):
-        if slot not in drawn["parts"]:
+    for index, (slot, regions) in enumerate(requested.names.items(), start=len(requested.cages)):
+        if slot not in drawn["parts"] or not regions.pieces:
             continue
         style = f"cage{index % len(_CAGE_COLORS)}"
         row, column = np.nonzero(drawn["id"][..., 0] == drawn["parts"].index(slot))
-        names, on, every = names_at(shown[slot], drawn["id"][row, column, 1].astype(np.intp), whole)
+        names, on, every = named.names_at(shown[slot], drawn["id"][row, column, 1].astype(np.intp), regions)
+        if not every:
+            continue
         seen = np.bincount(on[on >= 0], minlength=len(names))
         eligible = np.flatnonzero(seen >= _MIN_NAME_PIXELS)
         counts[slot] = style, every, len(eligible)
@@ -636,7 +747,10 @@ def mark(drawn: dict[str, Any], shown: Mapping[str, Geometry], marks: Marks) -> 
         kinds = [f"numbers are point IDs of {slot}"] if known.any() else []
         kinds += [] if known.all() else [f'#n is the point {slot}.point["id"][n]']
         captions += [(style, "; ".join(kinds)), (style, said)]
-    names = _draw_names(picture, marks, shown, drawn)
+    names, omitted = _draw_lines(picture, marks, plane, scene)
+    if marks.names:
+        drawn["report"]["unlabeled_lines"] = omitted
+    names += _draw_names(picture, marks, shown, drawn)
     if picture.marks:
         over = picture.raster()
         for name in {"color", "present"} & drawn.keys():

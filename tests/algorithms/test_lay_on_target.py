@@ -191,7 +191,7 @@ def test_a_speck_of_another_wall_does_not_hold_the_surface_around_it() -> None:
     np.testing.assert_allclose(laid.point["position"][:, 2], -0.0025, atol=1e-4)
     # The report has it, but nobody has to look.
     assert report["wall_conflicts"]["count"] > 0
-    assert "warnings" not in report
+    assert report["warnings"] == []
 
 
 @pytest.mark.parametrize("rule", [{}, {"regions": {"unmarked": {"fair": 1.0}}}, {"stages": [{"fair": 0.1}]}])

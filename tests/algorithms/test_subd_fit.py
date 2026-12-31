@@ -488,7 +488,7 @@ def test_subd_fit_off_target_curves_skips_uncovered_back_on_partial_curved_targe
         meas = surface.subd_measure(fitted, partial_target, start=tube, settings=ok_settings)
         for result in (rep, meas):
             assert result["off_target_curves"] == []
-            assert "warnings" not in result
+            assert result["warnings"] == []
 
         bad_settings = {
             "backend": "cpu",

@@ -11,6 +11,7 @@ import numpy as np
 
 from kata.core import packing
 from kata.kernels.color import linear_to_srgb, srgb_to_linear
+from kata.kernels.mesh import topology
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -687,70 +688,6 @@ def apply_part_colors(
     return [], [f"polygroup by part: {len(visible)} visible part(s)"]
 
 
-def _connected_face_components(geometry: Geometry) -> tuple[NDArray[np.int64], int]:
-    n_points = len(geometry.point["position"])
-    sizes = np.asarray(geometry.face["size"], dtype=np.intp).tolist()
-    corners = np.asarray(geometry.corner["point"], dtype=np.intp).tolist()
-    parent = list(range(n_points))
-
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    face_first: list[int] = []
-    offset = 0
-    for size in sizes:
-        v0 = corners[offset]
-        face_first.append(v0)
-        r0 = find(v0)
-        for corner_idx in range(offset + 1, offset + size):
-            rv = find(corners[corner_idx])
-            if rv != r0:
-                parent[rv] = r0
-        offset += size
-
-    root_to_id: dict[int, int] = {}
-    out = np.empty(len(sizes), dtype=np.int64)
-    for face_idx, v0 in enumerate(face_first):
-        root = find(v0)
-        comp_id = root_to_id.get(root)
-        if comp_id is None:
-            comp_id = len(root_to_id)
-            root_to_id[root] = comp_id
-        out[face_idx] = comp_id
-    return out, len(root_to_id)
-
-
-def _connected_edge_components(geometry: Geometry) -> tuple[NDArray[np.int64], int]:
-    n_points = len(geometry.point["position"])
-    edges = np.asarray(geometry.edge["point"], dtype=np.intp).reshape(-1, 2).tolist()
-    parent = list(range(n_points))
-
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    for u, v in edges:
-        ru, rv = find(u), find(v)
-        if ru != rv:
-            parent[rv] = ru
-
-    root_to_id: dict[int, int] = {}
-    out = np.empty(len(edges), dtype=np.int64)
-    for edge_idx, (u, _) in enumerate(edges):
-        root = find(u)
-        comp_id = root_to_id.get(root)
-        if comp_id is None:
-            comp_id = len(root_to_id)
-            root_to_id[root] = comp_id
-        out[edge_idx] = comp_id
-    return out, len(root_to_id)
-
-
 def apply_component_colors(
     geometries: Mapping[str, Geometry],
     meshes: dict[str, dict[str, Any]],
@@ -760,12 +697,16 @@ def apply_component_colors(
     for slot in sorted(visible):
         geometry = geometries[slot]
         mesh = meshes[slot]
-        if is_faceless_curves(geometry):
-            local_ids, count = _connected_edge_components(geometry)
-            mesh["edge_colors"] = _discrete_rgba(local_ids + next_id, polygroup=True)
+        curves = is_faceless_curves(geometry)
+        cells = geometry.edge["point"].tolist() if curves else topology.polygon_faces(geometry.corner, geometry.face)
+        groups = topology.connected_rows(len(geometry.point["position"]), cells)
+        local_ids = np.empty(len(cells), dtype=np.int64)
+        for index, rows in enumerate(groups.values(), start=next_id):
+            local_ids[rows] = index
+        rgba = _discrete_rgba(local_ids, polygroup=True)
+        if curves:
+            mesh["edge_colors"] = rgba
         else:
-            local_ids, count = _connected_face_components(geometry)
-            rgba = _discrete_rgba(local_ids + next_id, polygroup=True)
             mesh["triangle_colors"] = rgba[packing.triangle_faces(geometry)]
-        next_id += count
+        next_id += len(groups)
     return [], [f"polygroup by component: {next_id} component(s) across {len(visible)} part(s)"]

@@ -756,6 +756,144 @@ def test_a_piece_that_is_not_there_is_named_with_those_that_are_like_it() -> Non
         kata.render({"hair": _locks()}, FRONT, look={"hide": ["hat:m"]}, size=(32, 32))
 
 
+def _lined_panel() -> kata.Geometry:
+    return _panel(0.04, 0.0).replace(
+        point={"id": [7, 2, 4, 9]},
+        face={"region/square": [True]},
+        edge={
+            "point": [[2, 3], [1, 2], [0, 1], [3, 0]],
+            "region/rim.top": [True, False, False, False],
+            "region/rim.base": [False, False, True, False],
+            "region/disjoint": [True, False, True, False],
+        },
+    )
+
+
+def test_names_show_faces_and_directed_lines_of_a_mesh(drawn: list[_Drawn]) -> None:
+    panel = _lined_panel()
+    assert topology.trace_loop(panel, "rim.base")["point_ids"] == [2, 7]
+    picture = kata.render({"part": panel}, FRONT, look={**CLAY, "names": "part"}, size=SIZE)
+    marks = drawn[0]
+    assert [text for text, _, _ in marks.texts("cage0") if ":" not in text] == ["square"]
+    assert [text for i in range(2) for text, _, _ in marks.texts(f"ink{i}")] == ["rim.base", "rim.top"]
+    assert any("2 of 2 lines" in line for line in picture.report.value["defaults"])
+    # Both run from right to left even though the base edge was stored the other way.
+    for i, y in enumerate((200, 40)):
+        trace = marks.lines(f"trace ink{i}")
+        np.testing.assert_allclose([trace[0, 0], trace[-1, 1]], [[200, y], [40, y]], atol=0.1)
+        dot = next(e for e in marks.svg if e.get("class") == f"start ink{i}")
+        assert (dot.get("cx"), dot.get("cy")) == ("200.0", f"{y}.0")
+        arrow = next(e for e in marks.svg if e.get("class") == f"arrow ink{i}")
+        tip, left, right = [float(v.split(",")[0]) for v in arrow.attrib["points"].split()]
+        assert tip < left == right
+
+
+def test_names_accept_region_patterns_without_hiding_geometry(drawn: list[_Drawn]) -> None:
+    parts = {"part": _lined_panel(), "wall": _panel(0.06, -0.02)}
+    picture = kata.render(parts, FRONT, look={**CLAY, "names": ["part:rim.b*"]}, size=SIZE)
+    assert [text for text, _, _ in drawn[0].texts("ink0")] == ["rim.base"]
+    assert not drawn[0].texts("cage0")
+    assert not drawn[0].texts("ink1")
+    assert picture.report.value["unlabeled_lines"] == {}
+    plain = kata.render(parts, FRONT, look=CLAY, size=SIZE)
+    for channel in ("position", "depth", "id"):
+        np.testing.assert_array_equal(picture.images[channel].pixels, plain.images[channel].pixels)
+    assert picture.pick(120, 199) == plain.pick(120, 199)
+    again = kata.render(parts, picture.camera, look=picture.look, size=SIZE)
+    np.testing.assert_array_equal(_color(again), _color(picture))
+    with pytest.raises(ValueError, match=r"did you mean 'rim.top'"):
+        kata.render(parts, FRONT, look={"names": "part:rim.tp"}, size=SIZE)
+
+
+@pytest.mark.parametrize(("name", "problem"), [("fork", "branched"), ("split", "disconnected")])
+def test_untraceable_lines_are_explained_in_picture_and_report(name: str, problem: str, drawn: list[_Drawn]) -> None:
+    panel = kata.Geometry.polygons(_lined_panel().point["position"], [[0, 1, 2], [0, 2, 3]], 3).replace(
+        edge={"point": [[0, 1], [2, 3], [1, 2], [0, 2]], "region/fork": [0, 1, 1, 1], "region/split": [1, 1, 0, 0]}
+    )
+    picture = kata.render({"part": panel}, FRONT, look={**CLAY, "names": f"part:{name}"}, size=SIZE)
+    reason = picture.report.value["unlabeled_lines"]["part"][name]
+    assert f"edge region '{name}' is {problem}" in reason
+    assert reason in picture.report.value["defaults"]
+    assert reason == " ".join(text for text, _, _ in drawn[0].texts("caption"))
+    assert not any(e.tag.endswith("circle") for e in drawn[0].svg)
+
+
+def test_line_report_distinguishes_a_tiny_projection_from_a_line_out_of_frame() -> None:
+    part = _lined_panel()
+    close = kata.orbit_camera([0, -0.04, 0], azimuth_deg=0, height_m=0.1)
+    look = {**CLAY, "names": "part:rim.*"}
+    picture = kata.render({"part": part}, close, look=look, size=SIZE)
+    assert picture.report.value["unlabeled_lines"] == {"part": {"rim.top": "out of frame"}}
+    far = kata.orbit_camera([0, 0, 0], azimuth_deg=0, height_m=4)
+    tiny = kata.render({"part": part}, far, look=look, size=SIZE)
+    assert tiny.report.value["unlabeled_lines"] == {"part": {"rim.top": "too short", "rim.base": "too short"}}
+
+
+def test_line_names_are_scoped_to_the_part_even_when_a_whole_part_is_hidden() -> None:
+    parts = {"shown": _lined_panel(), "hidden": _lined_panel()}
+    look = {**CLAY, "names": "*:rim.base", "hide": "hidden"}
+    picture = kata.render(parts, FRONT, look=look, size=SIZE)
+    assert picture.report.value["unlabeled_lines"] == {"hidden": {"rim.base": "hidden"}}
+
+
+def test_crowded_lines_make_room_for_each_other_or_say_how_many_did_not_fit(drawn: list[_Drawn]) -> None:
+    count = 16
+    panel = _lined_panel().replace(edge={f"region/line{i}": [0, 0, 1, 0] for i in range(count)})
+    picture = kata.render({"part": panel}, FRONT, look={**CLAY, "names": "part:line*"}, size=SIZE)
+    labels = [(text, x, y) for i in range(count) for text, x, y in drawn[0].texts(f"ink{i}")]
+    assert 0 < len(labels) < count
+    for i, (name, x, y) in enumerate(labels):
+        for other, u, v in labels[:i]:
+            if abs(y - v) < 12:
+                assert x + len(name) * 7.2 < u or u + len(other) * 7.2 < x
+    assert f"{count - len(labels)} without room" in picture.report.value["defaults"][-1]
+    missing = {f"line{i}" for i in range(count)} - {name for name, _, _ in labels}
+    assert picture.report.value["unlabeled_lines"] == {"part": dict.fromkeys(missing, "no room")}
+
+
+def test_closed_line_starts_and_closes_at_the_smallest_id(drawn: list[_Drawn]) -> None:
+    panel = _lined_panel().replace(edge={"region/loop": [True] * 4})
+    assert topology.trace_loop(panel, "loop")["point_ids"] == [2, 4, 9, 7]
+    kata.render({"part": panel}, FRONT, look={**CLAY, "names": "part:loop"}, size=SIZE)
+    trace = drawn[0].lines("trace ink0")
+    np.testing.assert_allclose([trace[0, 0], trace[-1, 1]], [[200, 200]] * 2, atol=0.1)
+    assert trace[0, 1, 1] < trace[0, 0, 1]
+
+
+def test_hidden_and_clipped_starts_are_not_moved_to_the_first_visible_pixel(drawn: list[_Drawn]) -> None:
+    panel = _lined_panel()
+    look = {**CLAY, "names": "part:rim.base"}
+    wall = _panel(0.02, 0.01)
+    wall = wall.replace(point={"position": wall.point["position"] + [0.04, -0.04, 0]})
+    kata.render({"part": panel, "wall": wall}, FRONT, look=look, size=SIZE)
+    assert drawn[0].lines("trace ink0")[..., 0].max() <= 160
+    close = kata.orbit_camera([-0.04, -0.04, 0], azimuth_deg=0, height_m=0.08)
+    kata.render({"part": panel}, close, look=look, size=SIZE)
+    assert drawn[1].lines("trace ink0")[0, 0, 0] == 240
+    for marks in drawn:
+        assert not any(e.get("class") == "start ink0" for e in marks.svg)
+        assert any(e.get("class") == "arrow ink0" for e in marks.svg)
+    picture = kata.render({"part": panel, "wall": _panel(0.05, 0.01)}, FRONT, look=look, size=SIZE)
+    assert not drawn[2].texts("ink0")
+    assert "0 of 1 line" in picture.report.value["defaults"][-1]
+    assert picture.report.value["unlabeled_lines"] == {"part": {"rim.base": "occluded"}}
+
+
+def test_hiding_faces_cuts_lines_without_changing_their_direction(drawn: list[_Drawn]) -> None:
+    points = [[x, y, 0] for y in (-0.03, 0.03) for x in (-0.05, 0, 0.05)]
+    panel = kata.Geometry.polygons(points, [[0, 1, 4, 3], [1, 2, 5, 4]], 4).replace(
+        point={"id": [0, 8, 1, 2, 3, 4]},
+        face={"region/first": [True, False]},
+        edge={"point": [[0, 1], [1, 2]], "region/base": [True, True], "region/start": [True, False]},
+    )
+    look = {**CLAY, "names": ["part:base", "part:start"], "hide": "part:first"}
+    picture = kata.render({"part": panel}, FRONT, look=look, size=SIZE)
+    assert picture.report.value["unlabeled_lines"] == {"part": {"start": "hidden"}}
+    trace = drawn[0].lines("trace ink0")
+    np.testing.assert_allclose([trace[0, 0], trace[-1, 1]], [[120, 180], [220, 180]], atol=0.1)
+    assert not any(e.get("class") == "start ink0" for e in drawn[0].svg)
+
+
 def test_the_names_of_curves_show_too(drawn: list[_Drawn]) -> None:
     points = [[-0.03, -0.04, 0], [-0.03, 0.04, 0], [0.03, -0.04, 0], [0.03, 0.04, 0]]
     curves = kata.Geometry(
@@ -763,7 +901,8 @@ def test_the_names_of_curves_show_too(drawn: list[_Drawn]) -> None:
         edge={"point": [[0, 1], [2, 3]], "region/left": [True, False], "region/right": [False, True]},
     )
     kata.render({"lines": curves}, FRONT, look={**CLAY, "names": "lines"}, size=(240, 240))
-    places = {text: x for text, x, _ in drawn[0].texts("cage0") if ":" not in text}
+    places = {text: x for i in range(2) for text, x, _ in drawn[0].texts(f"ink{i}")}
+    assert sum(e.tag.endswith("circle") for e in drawn[0].svg) == 2
     assert places["left"] < 120 < places["right"]
 
 

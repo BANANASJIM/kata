@@ -193,7 +193,7 @@ def test_subd_evaluate_report_is_small_and_faces_follow_the_cage() -> None:
     cage = kata.Geometry.polygons(points, corners, sizes).replace(face={"region/tri": [False, True]})
     for level in (1, 2, 3):
         view, info = surface.subd_evaluate(cage, level=level)
-        assert info == {"level": level, "omitted_attributes": []}
+        assert info == {"warnings": [], "level": level, "omitted_attributes": []}
         born = np.repeat(cage.face["region/tri"], cage.face["size"] * 4 ** (level - 1))
         np.testing.assert_array_equal(view.face["region/tri"], born)
 
@@ -216,7 +216,7 @@ def test_fair_holds_each_vertex_at_the_limit_and_lets_the_others_go() -> None:
     step = np.linalg.norm(held.point["position"] - cage.point["position"], axis=1)
     assert 0 < report["clamped_points"] < len(inside)
     assert report["step_fraction"] == 1
-    assert "warnings" not in report
+    assert report["warnings"] == []
     assert step.max() == pytest.approx(0.02, rel=0.02)
     # Shortening the whole step to the limit would leave the small bumps with this little.
     shortened = whole * 0.02 / whole.max()
@@ -619,7 +619,7 @@ def test_clearance_untouched_ids_region_and_morph_transport() -> None:
 
     # Second pass moves nothing.
     noop, noop_report = surface.clearance(cleared, target, clearance_m=0.0625)
-    assert noop_report == {"moved": 0, "max_m": 0.0, "worst": None}
+    assert noop_report == {"warnings": [], "moved": 0, "max_m": 0.0, "worst": None}
     np.testing.assert_array_equal(noop.point["position"], cleared.point["position"])
 
     # Per-point clearance + ids subset moves only the requested point and transports normals.
@@ -662,7 +662,7 @@ def test_surface_settle_and_contact_review(tmp_path: Path) -> None:
     after_query = surface.surface_contact_review(settled, contacts=contacts, rest=cloth, body=body)
     assert report["after"] == after_query
     assert report["after"]["unresolved"] is False
-    assert "warnings" not in report
+    assert report["warnings"] == []
     assert report["max_move_m"] == pytest.approx(0.125, abs=1e-4)
     np.testing.assert_allclose(settled.point["position"][:, 2], 0.5625, atol=1e-4)
     assert "normal" in settled.corner
@@ -671,7 +671,7 @@ def test_surface_settle_and_contact_review(tmp_path: Path) -> None:
     stuck, stuck_report = surface.surface_settle(cloth, contacts=contacts, iterations=0, body=body)
     assert stuck_report["max_move_m"] == 0.0
     assert stuck_report["after"]["unresolved"] is True
-    assert "warnings" in stuck_report
+    assert stuck_report["warnings"] == ["inspect after for residual crossings, gaps or unknown samples"]
     assert "normal" not in stuck.corner
 
     # Mapping mobility pins selected stable point_ids while leaving unspecified points free (1.0).

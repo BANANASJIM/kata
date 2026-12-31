@@ -147,7 +147,7 @@ def flip_faces(
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
     >>> over, report = flip_faces(g)
     >>> over.corner["point"].tolist(), report
-    ([0, 3, 2, 1], {'faces': 1})
+    ([0, 3, 2, 1], {'faces': 1, 'warnings': []})
     """
     if "size" not in geometry.face or not len(geometry.face["size"]):
         message = "flip_faces needs a geometry with faces"
@@ -850,7 +850,7 @@ def mirror(
     ([-1.0, -2.0, -1.0], [0, 2, 1])
     >>> right, report = mirror(append_chains(chains=[[("hand.L", [1, 0, 0])]]))
     >>> right.names, right.joint["translation"].tolist(), report
-    (('hand.R',), [[-1.0, 0.0, 0.0]], {'renamed': 1})
+    (('hand.R',), [[-1.0, 0.0, 0.0]], {'renamed': 1, 'warnings': []})
     """
     names = _names(geometry) if swap_sides else []
     report: dict[str, Any] = {"renamed": sum(mesh_mirror.swap_side_name(name) != name for name in names)}
@@ -955,16 +955,81 @@ def _parse_seam_mask(
     return mesh_extract.extract_mask_by_seam(transfer.tables(geometry), seam_ids, keep_arr)
 
 
+def _piece_rows(geometry: Geometry, *, split_seams: bool) -> tuple[list[list[int]], list[list[int]]]:
+    faces = mesh_topology.polygon_faces(geometry.corner, geometry.face)
+    if not faces:
+        return [], []
+    points = geometry.point["position"]
+    joined = None if split_seams else native.position_remap(points)
+    groups = mesh_topology.connected_rows(len(points), faces, joined)
+    order = sorted(groups, key=lambda root: (-len(groups[root]), root))
+    return faces, [groups[root] for root in order]
+
+
+@query(id="pieces")
+def pieces(geometry: Geometry, *, split_seams: bool = False) -> list[dict[str, Any]]:
+    """List loose pieces of a polygon mesh (connected components), largest face count first.
+
+    Each entry gives its zero-based `piece` number, counts of `faces` and point rows (`points`), and the
+    bounding box `min_m` and `max_m` in metres. Equal counts are ordered by first point row. Faces meet at
+    a shared point or equal position. Use `split_seams=True` to count only shared point rows, keeping splits
+    such as those at UV seams. A seam flag alone does not cut a mesh. Loose points and edges are ignored.
+
+    Pass the numbers to `mesh.extract_faces(pieces=...)` on the same mesh with the same `split_seams` setting.
+    They can change when the mesh changes.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0],[2,0,0],[3,0,0],[2,1,0]], [[3,4,5],[0,1,2]])
+    >>> [(part["piece"], part["min_m"]) for part in pieces(g)]
+    [(0, [0.0, 0.0, 0.0]), (1, [2.0, 0.0, 0.0])]
+    """
+    faces, groups = _piece_rows(geometry, split_seams=split_seams)
+    result = []
+    for index, rows in enumerate(groups):
+        points = np.unique([point for row in rows for point in faces[row]])
+        positions = geometry.point["position"][points]
+        result.append(
+            {
+                "piece": index,
+                "faces": len(rows),
+                "points": len(points),
+                "min_m": positions.min(axis=0).tolist(),
+                "max_m": positions.max(axis=0).tolist(),
+            }
+        )
+    return result
+
+
+def _piece_mask(geometry: Geometry, wanted: int | Sequence[int], *, split_seams: bool) -> NDArray[np.bool_]:
+    faces, groups = _piece_rows(geometry, split_seams=split_seams)
+    numbers = [wanted] if isinstance(wanted, int) else wanted
+    if not numbers:
+        message = "pieces needs at least one number from mesh.pieces"
+        raise ValueError(message)
+    kept = np.zeros(len(faces), dtype=bool)
+    for number in numbers:
+        if number >= len(groups):
+            message = f"no piece {number}, mesh.pieces found {len(groups)} with split_seams={split_seams}"
+            raise ValueError(message)
+        kept[groups[number]] = True
+    return kept
+
+
 @register(id="extract_faces", point_sources=points_from("geometry"))
-def extract_faces(
+def extract_faces(  # noqa: PLR0913
     geometry: Geometry,
     *,
     faces: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None,
     region: str | None = None,
     seam: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None,
     keep_point: int | str | selection.Selector | None = None,
+    pieces: NonNegativeInt | Sequence[int] | None = None,
+    split_seams: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Extract a face subset by face IDs, a named face region, a `Selector`, or a seam loop and kept point.
+    """Keep loose pieces, face IDs, a named region, a `Selector`, or one side of a seam.
+
+    Give `pieces` one or more numbers from `mesh.pieces` with the same `split_seams`. Grouping leaves the original
+    point rows and their attributes separate. Use `mesh.weld` on the result to merge equal positions.
 
     `faces` accepts stable face IDs, face region names, or a face `Selector`. `seam` accepts ordered point IDs,
     named line(s), or an edge `Selector`, paired with `keep_point` (a point ID, landmark/line/face-region name,
@@ -986,9 +1051,12 @@ def extract_faces(
     if (seam is not None) != (keep_point is not None):
         message = "seam and keep_point must be given together"
         raise ValueError(message)
-    if int(faces is not None) + int(region is not None) + int(seam is not None) != 1:
-        message = "give exactly one of faces, region, or seam+keep_point"
+    if split_seams and pieces is None:
+        message = "split_seams applies only to pieces"
         raise ValueError(message)
+    choice = "give exactly one of faces, region, pieces, or seam+keep_point"
+    if sum(item is not None for item in (faces, region, seam, pieces)) > 1:
+        raise ValueError(choice)
     if faces is not None:
         wanted = packing.parse_uint64_ids(selection.face_ids(geometry, faces), name="faces", allow_empty=False)
         keep_face = mesh_extract.extract_mask_by_faces(np.asarray(geometry.face["id"], dtype=np.uint64), wanted)
@@ -997,11 +1065,12 @@ def extract_faces(
         if not keep_face.any():
             message = f"region {region!r} selects no faces"
             raise ValueError(message)
+    elif pieces is not None:
+        keep_face = _piece_mask(geometry, pieces, split_seams=split_seams)
     elif seam is not None and keep_point is not None:
         keep_face = _parse_seam_mask(geometry, seam, keep_point)
     else:
-        message = "give exactly one of faces, region, or seam+keep_point"
-        raise ValueError(message)
+        raise ValueError(choice)
     out_tables, report = mesh_extract.compact_extracted(transfer.tables(geometry), keep_face)
     return Geometry(**out_tables), report
 
@@ -1364,10 +1433,10 @@ def tag_region(  # noqa: PLR0913
     ... )
     >>> tagged, report = tag_region(g, "left", faces=[10])
     >>> tagged.face["region/left"].tolist(), report
-    ([True, False], {'region': 'left', 'faces': 1})
+    ([True, False], {'region': 'left', 'faces': 1, 'warnings': []})
     >>> named, report = tag_region(g, "fold", line=[1, 2])
     >>> report
-    {'region': 'fold', 'edges': 1}
+    {'region': 'fold', 'edges': 1, 'warnings': []}
     """
     region_name = selection.check_name(name, "region")
     given = [key for key, value in (("line", line), ("faces", faces), ("points", points)) if value is not None]

@@ -39,7 +39,7 @@ def test_soft_solve_returns_unique_points_for_seam_split_geometry() -> None:
     assert result.arrays["position"].shape == (6, 3)
     assert result.arrays["position"].dtype == np.float32
     placed, report = shape.place(soft, result)
-    assert report == {"moved": 6, "missing": []}
+    assert report == {"warnings": [], "moved": 6, "missing": []}
     assert np.array_equal(placed.corner["uv"], sheet.corner["uv"])
 
 

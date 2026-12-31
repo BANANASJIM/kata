@@ -1215,8 +1215,12 @@ def render(
       Give the surface as another part, plain or coloured by an `attribute`; with none drawn, the cage brings its own.
       Only what no part covers is drawn: over a reference that lies further out, a cage does not show. The picture
       says how many points are hidden, and by what, and how many numbers had no room: zoom in for those.
-    - `names` labels the `region/*` pieces of the given parts, largest visible area first, skipping pieces under
-      24 visible pixels. Use `{"names": "mesh"}` with `only` or `hide` to focus on pieces such as `"mesh:panel.*"`.
+    - `names` labels face regions and traces named lines on the given parts. A dot marks the start and an arrow
+      follows the order of `topology.trace_loop`. Pass `{"names": "head"}` for all, or
+      `{"names": ["head:lip*", "head:mouth_upper.L"]}` to label just those regions without hiding the rest of the part.
+      Only single chains and loops are traced. Hidden or cropped starts have no dot. For each requested line left
+      out, `picture.report.value["unlabeled_lines"][slot][name]` says why. If names do not fit, zoom in or narrow
+      the pattern. Face labels go on larger areas first, skipping regions under 24 visible pixels.
       A slot pattern matches the whole path or a prefix ending before `.` or `/`. Only `*` is a wildcard in
       slot patterns. A region pattern selects only parts with a matching region. One name needs no list.
     - `grid: True` draws a grid in millimetres, right and up from the world origin, and says which world axes these
@@ -1314,8 +1318,8 @@ def draw(
     backdrop = _resolve_backdrop(parsed.backdrop, values, parsed.extra_images)
     render_size, extra_defaults = _resolve_backdrop_size(backdrop, size)
     cage_slots = [slot for slot in named.slots_of("cage", parsed.cage, given) if slot in geometries]
-    named_slots = named.slots_of("names", parsed.names, given)
     cages, geometries = _split_cages(geometries, cage_slots, look_dict)
+    named_slots = named.labels(parsed.names, given | {slot: smooth for slot, (_, smooth) in cages.items()})
     meshes, skipped_empty = _pack_scene_meshes(geometries, parsed)
     warned_empty = [slot for slot in skipped_empty if not _is_slot_excluded(slot, look_dict)]
     extra_warnings = [
@@ -1350,7 +1354,7 @@ def draw(
                 poles=parsed.poles,
                 scale=scale,
                 drawn=_DRAWN_WITHOUT[parsed.look_dict.get("cull")],
-                names={slot: given[slot] for slot in named_slots},
+                names=named_slots,
                 backdrop=backdrop,
             ),
         )

@@ -252,7 +252,7 @@ def test_front_view_takes_the_skin_that_faces_it_and_follows_a_fold() -> None:
     edge = wall.point["position"][corners[window]][..., 0]
     x = strip.point["position"][:, 0]
     assert strip.point["position"][:, 2].min() > -1e-6
-    assert "warnings" not in report
+    assert report["warnings"] == []
     assert (x[x < 0.025].max(), x[x > 0.025].min()) == pytest.approx((edge.min(), edge.max()), abs=1e-6)
     assert (x.min(), x.max()) == pytest.approx((0.005, 0.045), abs=1e-5)
     across = {"line": {"points": [[0.005, 0.02], [0.045, 0.02]], "width": 0.001}}
@@ -285,7 +285,7 @@ def test_what_would_go_unseen_is_told() -> None:
     beside = {**under, "points": [[0.2, 0, -0.002, -0.003], [0.8, 0, -0.002, -0.003]]}
     still = driver.replace(point={name: None for name in driver.point if name.startswith("morph/")})
     _, report = layer_strip(still, strokes={"under": under, "over": over, "half": half, "beside": beside} | LASH)
-    assert "warnings" not in report
+    assert report["warnings"] == []
     assert report["stroke_crossings"] == {}
     assert report["clearance_m"]["under"] == pytest.approx(0.0033, abs=1e-6)
     assert report["clearance_m"]["over"] == 0
@@ -1194,7 +1194,7 @@ def test_wide_bent_child_tuft_avoids_self_folds_and_audit_reports_residual_folds
     for extra in ({}, {"depth": [0.0004, 0.0002, 0.0], "normals": "geometry"}):
         cards, report = layer_strip(driver, strokes={"lash": lash, "tuft": tuft_base | extra})
         assert report["self_folds"] == {}, extra
-        assert "warnings" not in report
+        assert report["warnings"] == []
         tris = packing.triangles(cards)
         for state in (None, "blink"):
             posed = in_state(cards, state)
@@ -1261,7 +1261,7 @@ def test_joint_multi_strip_closure_clears_upper_and_lower_lashes_through_blink()
     # Joint multi-strip authoring clears all upper/lower bands and child tufts across rest and blink weights.
     cards, report = layer_strip(driver, strokes=strokes)
     assert report["self_folds"] == {}
-    assert "warnings" not in report
+    assert report["warnings"] == []
     assert report["clearance_m"]["lash.lower"] > 0.0
     tris = packing.triangles(cards)
     for weight in (0.0, 0.25, 0.5, 0.75, 0.9, 1.0):
@@ -1308,7 +1308,7 @@ def test_3d_jcurl_and_ccurl_child_tuft_preserves_out_of_plane_curl() -> None:
         tuft: dict[str, Any] = {"on": "lash", "points": pts, "width": [0.003, 0.002, 0.001, 0.0]}
         cards, report = layer_strip(driver, strokes={"lash": lash, name: tuft})
         assert report["self_folds"] == {}, name
-        assert "warnings" not in report, name
+        assert report["warnings"] == [], name
         # Tip rises along the requested 3D J/C-curl rather than being pushed downward.
         expected_tip_y = lash_top_y + pts[-1][2]
         assert float(cards.point["position"][:, 1].max()) == pytest.approx(expected_tip_y, abs=5e-4), name
@@ -1369,7 +1369,7 @@ def test_laid_eyeliner_with_lash_avoids_spikes_and_crossings() -> None:
     cards, report = layer_strip(rigged, strokes=strokes)
     assert report["clearance_m"]["eyeliner"] == 0.0
     assert report["self_folds"] == {}
-    assert "warnings" not in report
+    assert report["warnings"] == []
     tris = packing.triangles(cards)
     el_faces = np.flatnonzero(cards.face["region/eyeliner"])
     sizes = cards.face["size"]
@@ -1505,7 +1505,7 @@ def test_hanging_blade_clearance_smooths_steep_skin_steps_and_clears_rolled_rim_
     }
     cards, report = layer_strip(stepped, strokes=strokes, lift_m=0.00015)
     assert report["self_folds"] == {}
-    assert "warnings" not in report
+    assert report["warnings"] == []
     assert not mesh.intersecting_pairs({"cards": cards, "skin": stepped}, self_check=True)["pairs"]
 
     # 2. Narrow rolled crest passing strictly between coarse blade ray samples so blade chords cut the ridge:
@@ -1557,7 +1557,7 @@ def test_hanging_blade_compressed_tail_pose_avoids_spline_loopback() -> None:
     }
     cards, report = layer_strip(driver, strokes=lash)
     assert report["self_folds"] == {}
-    assert "warnings" not in report
+    assert report["warnings"] == []
     tris = packing.triangles(cards)
     for state in (None, "blink"):
         posed = in_state(cards, state)
@@ -1680,7 +1680,7 @@ def test_laid_strip_on_curved_temple_stays_single_welded_piece_without_self_cros
     }
     strip, report = layer_strip(driver, strokes=brow_spec, lift_m=0.0002, spacing_m=0.0015)
     assert report["self_folds"] == {}
-    assert "warnings" not in report
+    assert report["warnings"] == []
     assert _connected_piece_count(strip) == 1
     assert len(native.intersecting_faces(strip.point["position"], packing.triangles(strip), touch=0.0)["crossing"]) == 0
     assert report["landed"]["brow"] > 0.95
@@ -1878,7 +1878,7 @@ def test_closed_depth_strip_auto_caps_and_pinches_zero_ends_without_crossings() 
     }
     finite, finite_report = layer_strip(driver, strokes=finite_strokes, mirror=True, spacing_m=0.0007)
     assert finite_report["self_folds"] == {}
-    assert "warnings" not in finite_report
+    assert finite_report["warnings"] == []
     assert mesh.boundary_loops(finite) == []
     assert all(count == 2 for count in _undirected_edge_counts(finite).values())
     assert np.all(np.isfinite(finite.corner["normal"]))
@@ -1903,7 +1903,7 @@ def test_closed_depth_strip_auto_caps_and_pinches_zero_ends_without_crossings() 
     }
     pinched, pinched_report = layer_strip(driver, strokes=zero_strokes, mirror=True, spacing_m=0.0007)
     assert pinched_report["self_folds"] == {}
-    assert "warnings" not in pinched_report
+    assert pinched_report["warnings"] == []
     assert mesh.boundary_loops(pinched) == []
     assert all(count == 2 for count in _undirected_edge_counts(pinched).values())
     pinched_tris = packing.triangles(pinched)
@@ -1949,7 +1949,7 @@ def test_laid_strip_bevel_crowns_curved_brow_without_inversions() -> None:
     crowned, report = layer_strip(driver, strokes={"brow": {**base_spec, "bevel": 0.8}}, lift_m=0.0002, spacing_m=0.002)
     assert report["self_folds"] == {}
     assert report["stroke_crossings"] == {}
-    assert "warnings" not in report
+    assert report["warnings"] == []
     assert _connected_components(crowned) == 1
     assert len(mesh.boundary_loops(crowned)) == 1
     # bevel=0 stays on the unsplit fast path with identical topology to depth=0.
@@ -2045,7 +2045,7 @@ def test_grown_child_tuft_with_depth_clears_parent_across_poses() -> None:
     }
     cards, report = layer_strip(driver, strokes=strokes, spacing_m=0.0007)
     assert report["self_folds"] == {}
-    assert "warnings" not in report
+    assert report["warnings"] == []
     assert mesh.boundary_loops(cards) == []
 
     # Scalar depth on a pointed tuft pinches cleanly to a single tip point (zero thickness at u=1).
@@ -2094,7 +2094,7 @@ def test_closed_depth_strip_consecutive_and_interior_zero_depth_rows_stay_manifo
             spacing_m=0.0012,
         )
         assert report["self_folds"] == {}, label
-        assert "warnings" not in report, label
+        assert report["warnings"] == [], label
         assert mesh.boundary_loops(card) == [], label
         tris = packing.triangles(card)
         sorted_keys = {tuple(sorted(int(v) for v in tri)) for tri in tris}
@@ -2238,7 +2238,7 @@ def test_default_coactive_clears_eye_gaze_partial_blink_vertical_mixes() -> None
     cleared_pair, pair_rep = layer_strip(rim_driver, strokes=pair_strokes, lift_m=0.0001, co_active=None)
     assert pair_rep["self_folds"] == {}
     assert pair_rep["stroke_crossings"] == {}
-    assert "warnings" not in pair_rep
+    assert pair_rep["warnings"] == []
     ptris = packing.triangles(cleared_pair)
     for w in (0.25, 0.5, 0.75):
         mix = {
@@ -2267,7 +2267,7 @@ def test_laid_bevel_crown_splits_eliminate_ridge_straddling_and_keep_dihedrals_s
     crowned, report = layer_strip(driver, strokes={"brow": brow_spec}, lift_m=0.00014, spacing_m=0.00075)
     assert report["self_folds"] == {}
     assert report["stroke_crossings"] == {}
-    assert "warnings" not in report
+    assert report["warnings"] == []
     assert _connected_components(crowned) == 1
     assert len(mesh.boundary_loops(crowned)) == 1
     edge_counts = _undirected_edge_counts(crowned)
@@ -2432,7 +2432,7 @@ def test_layer_strip_reports_residual_inter_stroke_crossings_and_clean_builds_st
     _, clean_report = layer_strip(still, strokes=clean_strokes, mirror=True)
     assert clean_report["self_folds"] == {}
     assert clean_report["stroke_crossings"] == {}
-    assert "warnings" not in clean_report
+    assert clean_report["warnings"] == []
 
 
 def _cylinder_grid(nx: int, ny: int, radius: float = 0.055) -> Geometry:
@@ -2462,7 +2462,7 @@ def test_laid_bevel_curved_row_apex_and_rapid_width_oscillation_stay_manifold() 
         part, report = layer_strip(driver, strokes={"s": s_stroke}, lift_m=0.0002, spacing_m=0.005)
         assert report["self_folds"] == {}, (nx, ny)
         assert report["stroke_crossings"] == {}, (nx, ny)
-        assert "warnings" not in report, (nx, ny)
+        assert report["warnings"] == [], (nx, ny)
         assert len(mesh.boundary_loops(part)) == 1, (nx, ny)
         assert all(count <= 2 for count in _undirected_edge_counts(part).values()), (nx, ny)
         tris = packing.triangles(part)
@@ -2830,7 +2830,7 @@ def test_joint_clearance_gaze_blink_mix_distributes_lift_without_single_receiver
         cards, report = layer_strip(driver, strokes=strokes, lift_m=0.0001, co_active=None)
         assert report["self_folds"] == {}, label
         assert report["stroke_crossings"] == {}, label
-        assert "warnings" not in report, label
+        assert report["warnings"] == [], label
 
         over_verts = _region_verts(cards, "over")
         look_shift = float(cards.point["morph/eye.look_up.L"][over_verts, 2].max()) - 1e-5
@@ -2954,7 +2954,7 @@ def test_joint_clearance_reconverges_arc_and_later_mixes_after_mix_lift() -> Non
         cards, report = layer_strip(driver, strokes=strokes, lift_m=0.0001, co_active=None)
         assert report["self_folds"] == {}, label
         assert report["stroke_crossings"] == {}, label
-        assert "warnings" not in report, label
+        assert report["warnings"] == [], label
         ptris = packing.triangles(cards)
         for weights in (
             {"eye.blink.L": 0.75, "eye.blink_arc.L": 0.75},
@@ -3023,7 +3023,7 @@ def test_joint_clearance_stalled_flatten_stays_local_with_unrelated_bump() -> No
     cards1, rep1 = layer_strip(driver, strokes=single_bump, lift_m=0.0001, co_active=None)
     assert rep1["self_folds"] == {}
     assert rep1["stroke_crossings"] == {}
-    assert "warnings" not in rep1
+    assert rep1["warnings"] == []
     ov1, t1 = _over_verts(cards1)
     assert float(cards1.point["morph/eye.look_up.L"][ov1, 2].max()) > 0.0012
     assert float(cards1.point["morph/eye.look_up.L"][ov1[t1 >= 0.5], 2].max()) < 0.00015
@@ -3058,7 +3058,7 @@ def test_joint_clearance_stalled_flatten_stays_local_with_unrelated_bump() -> No
     cards2, rep2 = layer_strip(driver, strokes=disjoint_bumps, lift_m=0.0001, co_active=None)
     assert rep2["self_folds"] == {}
     assert rep2["stroke_crossings"] == {}
-    assert "warnings" not in rep2
+    assert rep2["warnings"] == []
     ov2, t2 = _over_verts(cards2)
     bump1_peak = float(cards2.point["morph/eye.blink.L"][ov2, 2].max())
     bump2_peak = float(cards2.point["morph/eye.look_up.L"][ov2, 2].max()) - 1e-5
@@ -3163,7 +3163,7 @@ def test_self_folds_audits_intermediate_blink_arc_caps_warnings_and_clears_bevel
     beveled, beveled_rep = layer_strip(eye_driver, strokes=beveled_strokes, mirror=True, spacing_m=0.0008)
     assert beveled_rep["self_folds"] == {}
     assert beveled_rep["stroke_crossings"] == {}
-    assert "warnings" not in beveled_rep
+    assert beveled_rep["warnings"] == []
     assert mesh.boundary_loops(beveled) == []
 
 
@@ -3197,7 +3197,7 @@ def test_vrm_blink_blend_clears_skin_and_strokes_across_unsided_and_sided_brows(
     raw, _ = layer_strip(skin_driver, strokes=skin_stroke, lift_m=0.0001, co_active=[])
     assert report["self_folds"] == {}
     assert report["stroke_crossings"] == {}
-    assert "warnings" not in report
+    assert report["warnings"] == []
 
     c_tris, r_tris, s_tris = packing.triangles(cleared), packing.triangles(raw), packing.triangles(skin_driver)
     for brow in (*brow_names, *(f"{b}.L" for b in brow_names)):
@@ -3254,7 +3254,7 @@ def test_vrm_blink_blend_clears_skin_and_strokes_across_unsided_and_sided_brows(
     p_raw, _ = layer_strip(stroke_driver, strokes=pair_strokes, lift_m=0.0001, co_active=[])
     assert p_rep["self_folds"] == {}
     assert p_rep["stroke_crossings"] == {}
-    assert "warnings" not in p_rep
+    assert p_rep["warnings"] == []
 
     pc_tris, pr_tris = packing.triangles(p_cleared), packing.triangles(p_raw)
     for brow in ("brow.angry", "brow.sad.L"):
@@ -3320,7 +3320,7 @@ def test_bilateral_surprised_clears_unsided_brow_even_when_sided_brows_exist() -
     raw, _ = layer_strip(full_driver, strokes=stroke, mirror=True, lift_m=0.0001, co_active=[])
     assert rep["self_folds"] == {}
     assert rep["stroke_crossings"] == {}
-    assert "warnings" not in rep
+    assert rep["warnings"] == []
 
     c_tris, r_tris, s_tris = packing.triangles(cleared), packing.triangles(raw), packing.triangles(full_driver)
     for weights in (
@@ -3360,7 +3360,7 @@ def test_bilateral_surprised_clears_unsided_brow_even_when_sided_brows_exist() -
     p_raw, _ = layer_strip(pair_driver, strokes=stroke, mirror=True, lift_m=0.0001, co_active=[])
     assert p_rep["self_folds"] == {}
     assert p_rep["stroke_crossings"] == {}
-    assert "warnings" not in p_rep
+    assert p_rep["warnings"] == []
 
     pc_tris, pr_tris = packing.triangles(p_cleared), packing.triangles(p_raw)
     for weights in ({"eye.wide.L": 1.0, "brow.up": 1.0}, {"eye.wide.R": 1.0, "brow.up": 1.0}):
@@ -3482,7 +3482,7 @@ def test_mirror_determinism_under_shuffled_driver_morph_order() -> None:
     )
     assert ref_rep["self_folds"] == {}
     assert ref_rep["stroke_crossings"] == {}
-    assert "warnings" not in ref_rep
+    assert ref_rep["warnings"] == []
     _assert_mirror_symmetric(ref_geo, ("base", "over"))
 
     rng = np.random.default_rng(2026)
@@ -3634,7 +3634,7 @@ def test_joint_guard_mixes_reconverges_newly_induced_mix_crossings() -> None:
     cards, report = layer_strip(driver, strokes=strokes, lift_m=0.0001, spacing_m=0.0012)
     assert report["self_folds"] == {}
     assert report["stroke_crossings"] == {}
-    assert "warnings" not in report
+    assert report["warnings"] == []
     tris = packing.triangles(cards)
     for weights in ({"eye.look_up.L": 1.0, "eye.wide.L": 1.0}, {"eye.look_up.L": 1.0, "eye.sad.L": 1.0}):
         assert len(native.intersecting_faces(mixed(cards, weights).point["position"], tris, touch=0.0)["crossing"]) == 0
@@ -3670,7 +3670,7 @@ def test_slide_guard_mixes_stays_local_and_rechecks_overhanging_skin_flap() -> N
     }
     local_cards, local_rep = layer_strip(local_driver, strokes=local_stroke, lift_m=0.0001, spacing_m=0.0012)
     assert local_rep["self_folds"] == {}
-    assert "warnings" not in local_rep
+    assert local_rep["warnings"] == []
     pts = local_cards.point["position"]
     far_end = pts[:, 0] < 0.009
     arm_b = (pts[:, 0] > 0.020) & (pts[:, 0] < 0.030) & (pts[:, 1] > 0.020)
@@ -3723,7 +3723,7 @@ def test_slide_guard_mixes_stays_local_and_rechecks_overhanging_skin_flap() -> N
     }
     flap_cards, flap_rep = layer_strip(flap_driver, strokes=flap_stroke, lift_m=0.0001, spacing_m=0.0012)
     assert flap_rep["self_folds"] == {}
-    assert "warnings" not in flap_rep
+    assert flap_rep["warnings"] == []
     mix_ab = {"brow.angry": 1.0, "eye.blink.L": 1.0}
     assert (
         len(
@@ -3763,7 +3763,7 @@ def test_guard_arc_clears_linear_induced_intermediate_arc_crossings_when_arc_shi
     }
     s_cards, s_rep = layer_strip(skin_driver, strokes={"curl": curl_spec}, lift_m=0.0001, spacing_m=0.0012)
     assert s_rep["self_folds"] == {}
-    assert "warnings" not in s_rep
+    assert s_rep["warnings"] == []
     s_tris, d_tris = packing.triangles(s_cards), packing.triangles(skin_driver)
     for w in ARC_WEIGHTS:
         weights = {"eye.blink.L": w, "eye.blink_arc.L": 4.0 * w * (1.0 - w)}
@@ -3792,7 +3792,7 @@ def test_guard_arc_clears_linear_induced_intermediate_arc_crossings_when_arc_shi
     j_cards, j_rep = layer_strip(joint_driver, strokes=joint_strokes, lift_m=0.0001, spacing_m=0.0012)
     assert j_rep["self_folds"] == {}
     assert j_rep["stroke_crossings"] == {}
-    assert "warnings" not in j_rep
+    assert j_rep["warnings"] == []
     j_tris = packing.triangles(j_cards)
     for w in ARC_WEIGHTS:
         weights = {"eye.blink.L": w, "eye.blink_arc.L": 4.0 * w * (1.0 - w)}
@@ -3845,7 +3845,7 @@ def test_medial_contralateral_spillover_preserves_exact_mirror_symmetry() -> Non
     geo, report = layer_strip(driver, strokes=strokes, mirror=True, lift_m=0.0001)
     assert report["self_folds"] == {}
     assert report["stroke_crossings"] == {}
-    assert "warnings" not in report
+    assert report["warnings"] == []
     # Confirm contralateral morphs genuinely spilled into `_Skin.states` and lifted the medial tip.
     desk = _Desk(driver, strokes, 0.0001, 0.0008, None)
     drawn, _ = _draw(desk, ("L", "R"))
@@ -3924,7 +3924,7 @@ def test_guard_all_reconverges_arc_induced_mix_self_crossings() -> None:
     )
     s_cards, s_rep = layer_strip(slide_driver, strokes={"ribbon": ribbon_spec}, lift_m=0.0001, spacing_m=0.0014)
     assert s_rep["self_folds"] == {}
-    assert "warnings" not in s_rep
+    assert s_rep["warnings"] == []
     s_tris = packing.triangles(s_cards)
     for weights in check_poses:
         assert (
@@ -3956,7 +3956,7 @@ def test_guard_all_reconverges_arc_induced_mix_self_crossings() -> None:
     j_cards, j_rep = layer_strip(joint_driver, strokes=joint_strokes, lift_m=0.0001, spacing_m=0.0014)
     assert j_rep["self_folds"] == {}
     assert j_rep["stroke_crossings"] == {}
-    assert "warnings" not in j_rep
+    assert j_rep["warnings"] == []
     j_tris = packing.triangles(j_cards)
     for weights in check_poses:
         assert (

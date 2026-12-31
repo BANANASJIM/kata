@@ -89,7 +89,7 @@ def test_subd_fair_local_fold_damping_does_not_starve_distant_vertices() -> None
     assert 0 < report["damped_points"] < 30
     assert report["step_fraction"] > 0.8
     assert e1 < e0 * 0.75
-    assert "warnings" in report
+    assert f"locally damped {report['damped_points']} controls" in report["warnings"][0]
 
     _assert_unfolded(cage, result)
 

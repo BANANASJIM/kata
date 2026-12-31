@@ -579,7 +579,7 @@ class Character:
             self.values,
             recomputed=tuple(ran),
             pending=tuple(now.pending),
-            reports={step: thaw(report) for step, report in ran.items() if report is not None},
+            reports={step: value.public_report(thaw(report)) for step, report in ran.items() if report is not None},
             warnings=(was.warnings(told), now.warnings(told)),
             moved=moved,
             cached=cached,
@@ -1325,11 +1325,12 @@ class Character:
     def report(self, step_id: str) -> dict[str, Any] | None:
         """The report dictionary produced by `step_id`, or None when that step returns no report.
 
+        `report["warnings"]` is an empty list when the step has no warnings.
         Also see `Character.reports` for all non-None step reports indexed by step id.
         """
         self._step(step_id)
         found = self._evaluation.entry(step_id).report
-        return None if found is None else dict(thaw(found))
+        return None if found is None else value.public_report(thaw(found))
 
     @property
     def reports(self) -> dict[str, dict[str, Any]]:
@@ -1337,7 +1338,7 @@ class Character:
         _ = self.values
         evaluation = self._evaluation
         found = {id: evaluation.result(node).report for (id, _), node in evaluation.reachable.items()}
-        return {id: thaw(report) for id, report in found.items() if report is not None}
+        return {id: value.public_report(thaw(report)) for id, report in found.items() if report is not None}
 
     @cached_property
     def _step_warnings(self) -> tuple[tuple[str, ...], dict[str, dict[str, list[str]]]]:

@@ -276,7 +276,7 @@ def test_evaluation_entries_frees_intermediates_and_preserves_cache_purity(tmp_p
         assert created_refs[4]() is c_small["blob"]
 
         # On-demand intermediate query still works transparently without leaking into Evaluation._entries.
-        assert c_small.report("s2") == {"step": 2}
+        assert c_small.report("s2") == {"warnings": [], "step": 2}
         assert len(ev_small._entries) == 1  # noqa: SLF001
 
         # Decision 0033 purity: unbounded cache and DiskCache(max_ram_bytes=1) give bit-identical results & reports.
@@ -287,7 +287,7 @@ def test_evaluation_entries_frees_intermediates_and_preserves_cache_purity(tmp_p
         assert value.digest(c_small["blob"]) == expected_digest
         assert value.digest(c_disk["blob"]) == expected_digest
         assert len(c_disk._evaluation._entries) == 1  # noqa: SLF001
-        assert c_disk.report("s2") == {"step": 2}
+        assert c_disk.report("s2") == {"warnings": [], "step": 2}
         assert len(c_disk._evaluation._entries) == 1  # noqa: SLF001
         assert c_small.reports == c_unbounded.reports == c_disk.reports
     finally:

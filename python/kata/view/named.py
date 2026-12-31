@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import difflib
 import fnmatch
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.value import Geometry
 from kata.kernels import strands
 from kata.kernels.mesh import extract, topology
@@ -19,10 +19,9 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-_PREFIX = "region/"
-# Between the pattern of a part and that of a piece of it, in `only` and `hide`.
+_PREFIX = selection.REGION_PREFIX
+# Between the pattern of a part and that of a piece of it, in `only`, `hide` and `names`.
 _OF = ":"
-_CLOSE = 3
 
 
 def matches_slot(pattern: str, text: str) -> bool:
@@ -49,6 +48,58 @@ def _pieces(geometry: Geometry) -> dict[str, NDArray[np.bool_]]:
         for name, mask in table.items()
         if name.startswith(_PREFIX)
     }
+
+
+@dataclass(frozen=True)
+class Labels:
+    """The original part, its regions to label by area, and its directed lines."""
+
+    whole: Geometry
+    pieces: set[str]
+    lines: dict[str, list[int]]
+    untraced: dict[str, str]
+
+
+def _labels(slot: str, geometry: Geometry, selected: set[str]) -> Labels:
+    paths: dict[str, list[int]] = {}
+    untraced = {}
+    for name in selection.region_names(geometry.edge):
+        if name not in selected:
+            continue
+        try:
+            points, closed = selection.region_edge_chain(geometry, name, label=f"{slot} line skipped")
+        except ValueError as error:
+            untraced[name] = str(error)
+            continue
+        paths[name] = [*points, points[0]] if closed else points
+    return Labels(geometry, selected.difference(paths), paths, untraced)
+
+
+def _regions(geometry: Geometry) -> set[str]:
+    return set(selection.region_names(geometry.face)) | set(selection.region_names(geometry.edge))
+
+
+def labels(patterns: Sequence[str], geometries: Mapping[str, Geometry]) -> dict[str, Labels]:
+    """Select labels independently of which polygons the picture shows."""
+    available: dict[str, set[str]] = {}
+    selected: dict[str, set[str]] = {}
+    for pattern in patterns:
+        part, sep, piece = pattern.partition(_OF)
+        slots = slots_of("names", [part], geometries)
+        found = False
+        for slot in slots:
+            if slot not in available:
+                available[slot] = _regions(geometries[slot])
+            names = available[slot]
+            if sep:
+                names = set(fnmatch.filter(names, piece))
+                if not names:
+                    continue
+            selected.setdefault(slot, set()).update(names)
+            found = True
+        if not found:
+            raise ValueError(_unknown("names", pattern, piece, {k: geometries[k] for k in slots}, geometries))
+    return {slot: _labels(slot, g, selected[slot]) for slot, g in geometries.items() if slot in selected}
 
 
 def _keep(geometry: Geometry, kept: NDArray[np.bool_]) -> Geometry:
@@ -116,22 +167,23 @@ def picked(geometries: Mapping[str, Geometry], look: Mapping[str, Any]) -> tuple
 def _unknown(key: str, pattern: str, piece: str, slots: Mapping[str, Geometry], every: Iterable[str]) -> str:
     if not slots:
         return f"look[{key!r}] {pattern!r}: no such part; parts: {', '.join(sorted(every))}"
-    names = sorted({name for geometry in slots.values() for name in _pieces(geometry)})
-    close = difflib.get_close_matches(piece, names, n=_CLOSE)
-    meant = f"did you mean {' or '.join(map(repr, close))}?" if close else f"it has {', '.join(names) or 'none'}"
-    return f"look[{key!r}] {pattern!r}: {', '.join(slots)} has no region {piece!r}; {meant}"
+    names = sorted({name for g in slots.values() for name in (_regions(g) if key == "names" else _pieces(g))})
+    hint = selection.did_you_mean(piece, names) or f"; it has {', '.join(names) or 'none'}"
+    return f"look[{key!r}] {pattern!r}: {', '.join(slots)} has no region {piece!r}{hint}"
 
 
 def names_at(
-    geometry: Geometry, primitives: NDArray[np.intp], whole: Geometry
+    geometry: Geometry, primitives: NDArray[np.intp], requested: Labels
 ) -> tuple[list[str], NDArray[np.intp], int]:
     """The names of the pieces, which one each triangle or edge of a curve is on, -1 for none, and how many there are.
 
     Of pieces that hold one another it is the smallest in `whole`, the part before some were left out. The two walls of
     a card are not named.
     """
-    pieces = {name: mask for name, mask in _pieces(geometry).items() if name not in strands.SIDES}
-    sizes = {name: int(mask.sum()) for name, mask in _pieces(whole).items()}
+    pieces = {
+        name: mask for name, mask in _pieces(geometry).items() if name in requested.pieces and name not in strands.SIDES
+    }
+    sizes = {name: int(mask.sum()) for name, mask in _pieces(requested.whole).items()}
     rows = primitives if is_faceless_curves(geometry) else packing.triangle_faces(geometry)[primitives]
     names = sorted(pieces, key=lambda name: -sizes[name])
     own = np.full(len(next(iter(pieces.values()), ())), -1, dtype=np.intp)

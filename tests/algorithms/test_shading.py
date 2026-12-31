@@ -216,33 +216,33 @@ def test_assign_material_whole_region_face_ids_zero_hits_and_errors() -> None:
     assert untouched is mesh
     assert "materials" not in untouched.whole
     assert "material" not in untouched.face
-    assert rep_miss == {"assigned": 0, "missing": [999, -5]}
+    assert rep_miss == {"warnings": [], "assigned": 0, "missing": [999, -5]}
 
     untouched_r, rep_empty = shading.assign_material(mesh, material="material/ghost", region="empty")
     assert untouched_r is mesh
-    assert rep_empty == {"assigned": 0, "missing": []}
+    assert rep_empty == {"warnings": [], "assigned": 0, "missing": []}
 
     # Whole-part assignment, region override, scalar face ID, and repeated assignment without duplicates.
     whole, rep = shading.assign_material(mesh, material="material/body")
     assert whole.whole["materials"] == ("material/body",)
     assert whole.face["material"].dtype == np.uint16
     assert whole.face["material"].tolist() == [0, 0]
-    assert rep == {"assigned": 2, "missing": []}
+    assert rep == {"warnings": [], "assigned": 2, "missing": []}
 
     by_region, rep_r = shading.assign_material(whole, material="material/trim", region="trim")
     assert by_region.whole["materials"] == ("material/body", "material/trim")
     assert by_region.face["material"].tolist() == [0, 1]
-    assert rep_r == {"assigned": 1, "missing": []}
+    assert rep_r == {"warnings": [], "assigned": 1, "missing": []}
 
     by_scalar, rep_s = shading.assign_material(by_region, material="material/trim", faces=10)
     assert by_scalar.whole["materials"] == ("material/body", "material/trim")
     assert by_scalar.face["material"].tolist() == [1, 1]
-    assert rep_s == {"assigned": 1, "missing": []}
+    assert rep_s == {"warnings": [], "assigned": 1, "missing": []}
 
     by_ids, rep_id = shading.assign_material(by_region, material="material/accent", faces=[10, 999, -1])
     assert by_ids.whole["materials"] == ("material/body", "material/trim", "material/accent")
     assert by_ids.face["material"].tolist() == [2, 1]
-    assert rep_id == {"assigned": 1, "missing": [999, -1]}
+    assert rep_id == {"warnings": [], "assigned": 1, "missing": [999, -1]}
 
     with pytest.raises(ValueError, match="material/<name>"):
         shading.assign_material(mesh, material="cloth")
@@ -379,11 +379,11 @@ def test_assign_material_uint64_face_ids_straddling_int64_max() -> None:
         material="material/trim",
         faces=[8251123092407151018, 17224402621524736312, -1, 1 << 64],
     )
-    assert rep == {"assigned": 1, "missing": [17224402621524736312, -1, 1 << 64]}
+    assert rep == {"warnings": [], "assigned": 1, "missing": [17224402621524736312, -1, 1 << 64]}
     assert out.face["material"].tolist() == [1, 0, 0]
 
     out_scalar, rep_scalar = shading.assign_material(out, material="material/accent", faces=17224402621524736311)
-    assert rep_scalar == {"assigned": 1, "missing": []}
+    assert rep_scalar == {"warnings": [], "assigned": 1, "missing": []}
     assert out_scalar.face["material"].tolist() == [1, 2, 0]
 
     # Object ndarray and 0D uint64 ndarray preserve exact 64-bit values.
@@ -392,7 +392,7 @@ def test_assign_material_uint64_face_ids_straddling_int64_max() -> None:
         material="material/trim",
         faces=np.array([4344012266905410560, 17224402621524736312], dtype=object),
     )
-    assert rep_obj == {"assigned": 1, "missing": [17224402621524736312]}
+    assert rep_obj == {"warnings": [], "assigned": 1, "missing": [17224402621524736312]}
     assert out_obj.face["material"].tolist() == [1, 2, 1]
 
     out_0d, rep_0d = shading.assign_material(
@@ -400,7 +400,7 @@ def test_assign_material_uint64_face_ids_straddling_int64_max() -> None:
         material="material/accent",
         faces=np.array(4344012266905410560, dtype=np.uint64),
     )
-    assert rep_0d == {"assigned": 1, "missing": []}
+    assert rep_0d == {"warnings": [], "assigned": 1, "missing": []}
     assert out_0d.face["material"].tolist() == [1, 2, 2]
 
     bad_types = (
@@ -884,6 +884,7 @@ def test_transfer_proxy_normals_masks_zero_weight_bit_exact_and_outline() -> Non
 
     out_zero, rep_zero = shading.transfer_proxy_normals(grid, proxy, blend=0.0)
     assert rep_zero == {
+        "warnings": [],
         "updated_corners": 0,
         "mean_angle_deg": 0.0,
         "max_angle_deg": 0.0,
@@ -904,6 +905,7 @@ def test_transfer_proxy_normals_validation_empty_and_cold_replay(tmp_path: Path)
     assert out_empty.corner["shading_normal"].shape == (0, 3)
     assert out_empty.point["outline_normal"].shape == (0, 3)
     assert rep_empty == {
+        "warnings": [],
         "updated_corners": 0,
         "mean_angle_deg": 0.0,
         "max_angle_deg": 0.0,
