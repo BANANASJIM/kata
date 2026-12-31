@@ -46,6 +46,7 @@ from kata.io import native
 from kata.io.image import read_image, write_image
 from kata.kernels import native as native_kernels
 from kata.record import note
+from kata.sheets import Sheet, sheet
 from kata.view import Picture, render
 
 if TYPE_CHECKING:
@@ -88,6 +89,7 @@ __all__ = [
     "Picture",
     "Receipt",
     "Refused",
+    "Sheet",
     "Skeleton",
     "StepWarning",
     "algorithm",
@@ -113,6 +115,7 @@ __all__ = [
     "render",
     "render_orbit",
     "save",
+    "sheet",
     "spec",
     "study_layers",
     "write_image",
@@ -241,6 +244,7 @@ def _top_level_api() -> tuple[tuple[str, Any], ...]:
         ("kata.gc", gc),
         ("kata.compare", compare),
         ("kata.render", render),
+        ("kata.sheet", sheet),
         ("kata.orbit_camera", orbit_camera),
         ("kata.frame_camera", frame_camera),
         ("kata.image_camera", image_camera),
@@ -284,6 +288,9 @@ def _core_type_api() -> tuple[tuple[str, Any, bool], ...]:
         ("kata.Picture", Picture, False),
         ("Picture.save", Picture.save, True),
         ("Picture.pick", Picture.pick, True),
+        ("kata.Sheet", Sheet, False),
+        ("Sheet.save", Sheet.save, True),
+        ("Sheet.pick", Sheet.pick, True),
         ("kata.At", At, False),
         ("kata.Live", Live, False),
         ("kata.core.recipe.Recipe", Recipe, False),

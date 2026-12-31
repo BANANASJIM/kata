@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import mesh, shading, source, surface
+from kata.algorithms import hair, mesh, shading, source, surface
 from kata.kernels.color import linear_to_srgb, srgb_to_linear
 from kata.view.plane import PicturePlane
 from tests.core import toy
@@ -684,6 +684,43 @@ def test_render_accepts_character_directly(tmp_path: Path) -> None:
 
     with pytest.raises(TypeError, match="value mapping or Character"):
         kata.render("not-a-character", size=(16, 16))  # type: ignore[arg-type]
+
+
+@pytest.mark.gpu
+@pytest.mark.filterwarnings("ignore::kata.StepWarning")
+def test_a_character_is_drawn_whole(tmp_path: Path) -> None:
+    """Short hair is made from the head and fills its box, and yet the head below it is there to see."""
+    lib = kata.Library(tmp_path / "lib")
+    ball = lib.add("cage", _uv_sphere(), kind="geometry", **toy.ABOUT)
+    around = np.linspace(0, 2 * np.pi, 8, endpoint=False)
+    down = np.linspace(0.15, 0.8, 5) * np.pi
+    locks = {
+        f"lock{row}": {
+            "points": [
+                [0.52 * np.sin(a) * np.cos(turn), 0.52 * np.cos(a), 0.52 * np.sin(a) * np.sin(turn)] for a in down
+            ],
+            "width": 0.1,
+        }
+        for row, turn in enumerate(around)
+    }
+    c = (
+        kata.Character(lib)
+        .apply(source.load, "head/cage", id="load", value=ball)
+        .apply(surface.subd_evaluate, "head/skin", id="skin", cage=kata.Live("head/cage"), level=1)
+        .apply(hair.hair_guides, "hair/guides", id="guides", guides=locks)
+        .apply(hair.hair_cards, "hair/cards", id="cards", guides=kata.Live("hair/guides"), body=kata.Live("head/skin"))
+    )
+    picture = kata.render(c, [0, 0], look={"shader": "clay"}, size=(120, 120))
+    assert set(picture.shown) == {slot for slot, held in c.values.items() if isinstance(held, kata.Geometry)}
+    head = [row for row, slot in enumerate(picture.shown) if slot.startswith("head/")]
+    assert np.isin(picture.images["id"].pixels[..., 0], head).sum() > 1000
+    np.testing.assert_array_equal(
+        picture.images["id"].pixels, kata.render(c.values, picture.camera, size=(120, 120)).images["id"].pixels
+    )
+    (told,) = (text for text in picture.report.value["defaults"] if "drawn over" in text)
+    assert "head/cage with head/skin" in told
+    alone = kata.render(c, [0, 0], look={"only": "head/skin"}, size=(32, 32))
+    assert not any("drawn over" in text for text in alone.report.value["defaults"])
 
 
 def _uv_sphere(rings: int = 12, sectors: int = 24, radius: float = 0.5) -> kata.Geometry:

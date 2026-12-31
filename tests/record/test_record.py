@@ -73,6 +73,16 @@ kata.note("finished", done=True)
     assert list(tmp_path.glob(f"record/v1/*/images/{ask['images'][0]}"))
 
 
+@pytest.mark.gpu
+def test_a_sheet_is_one_call_on_all_its_models(tmp_path: Path) -> None:
+    events = session(tmp_path, "kata.sheet({'whole': c, 'part': g}, {'front': (0, 0), 'side': (30, 0)}, size=(64, 64))")
+    assert [item["op"] for item in events["op.started"]] == ["apply", "sheet"]
+    started, ended = events["op.started"][1], events["op.ended"][1]
+    assert len(started["inputs"]) == 2
+    assert started["args"] == {"views": ["front", "side"], "size": [64, 64], "drawn": 4, "cached": 0}
+    assert ended["image"]
+
+
 def test_final_frame(tmp_path: Path) -> None:
     events = session(
         tmp_path,

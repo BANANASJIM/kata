@@ -28,6 +28,7 @@ from kata.view.colorize import (
     apply_component_colors,
     apply_glob_mask_colors,
     apply_part_colors,
+    attribute_span,
     is_faceless_curves,
 )
 from kata.view.places import Sight, crossing
@@ -85,6 +86,8 @@ _DRAWN_WITHOUT: dict[str | None, Literal["front", "back"] | None] = {None: None,
 _DISPLAY_CHANNELS = frozenset({"color", "present"})
 _GROUP_BY_MODES = frozenset({"part", "regions", "component"})
 _PAIR = 2
+# Two parts fill one box when its corners agree within this share of its diagonal.
+_SAME_BOX = 0.1
 _REGION_GLOB = "region/*"
 _BACKDROP_KEYS = frozenset({"image", "camera", "mode", "opacity"})
 _BACKDROP_ARRAY_NAME = "__backdrop"
@@ -440,7 +443,7 @@ def _image_entry(image: Any) -> tuple[Any, str]:
     return (pixels, "linear" if pixels.dtype.kind == "f" else "srgb")
 
 
-def _resolve_values(values: Mapping[str, Any] | _HasValues) -> Mapping[str, Any]:
+def resolve_values(values: Mapping[str, Any] | _HasValues) -> Mapping[str, Any]:
     if isinstance(values, Mapping):
         return only_values(values)
     resolved = getattr(values, "values", None)
@@ -448,6 +451,33 @@ def _resolve_values(values: Mapping[str, Any] | _HasValues) -> Mapping[str, Any]
         return resolved
     message = f"render expects a value mapping or Character, got {type(values).__name__}"
     raise TypeError(message)
+
+
+def covered_parts(target: Mapping[str, Any] | _HasValues) -> dict[str, str]:
+    """The meshes of a character that share their box with one made from them, as a cage does with its smooth skin."""
+    values = resolve_values(target)
+    boxes = {
+        slot: np.stack([part.point["position"].min(axis=0), part.point["position"].max(axis=0)])
+        for slot, part in values.items()
+        if isinstance(part, Geometry) and _is_renderable_mesh(part)
+    }
+    return {
+        slot: later
+        for slot, made in getattr(target, "made_into", {}).items()
+        for later in made
+        if slot in boxes
+        and later in boxes
+        and np.abs(boxes[slot] - boxes[later]).max() <= _SAME_BOX * np.linalg.norm(np.ptp(boxes[slot], axis=0))
+    }
+
+
+def _tell_covered(covered: Mapping[str, str], drawn: Iterable[str]) -> list[str]:
+    here = {slot: later for slot, later in covered.items() if {slot, later} <= {*drawn}}
+    last = sorted({*here.values()} - here.keys())
+    if not last:
+        return []
+    pairs = ", ".join(f"{slot} with {later}" for slot, later in here.items())
+    return [f"parts are drawn over what was made from them: {pairs}; look={{'only': {last}}} shows the last ones alone"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -475,7 +505,6 @@ class _ParsedLook:
     grid: bool
     morphs: dict[str, float]
     backdrop: _BackdropSpec | None
-    backdrop_array: NDArray[Any] | None
 
 
 def _require_attribute_name(attribute: Any, message: str) -> str:
@@ -653,7 +682,6 @@ def _parse_backdrop(raw: Any) -> _BackdropSpec | None:
 
 def _resolve_backdrop(
     spec: _BackdropSpec | None,
-    stored: NDArray[Any] | None,
     values: Mapping[str, Any],
     extra_images: Mapping[str, tuple[Any, str]],
 ) -> overlay.Backdrop | None:
@@ -661,8 +689,6 @@ def _resolve_backdrop(
         return None
     if isinstance(spec.source, Image):
         pixels, colorspace = spec.source.pixels, spec.source.colorspace
-    elif spec.source == _BACKDROP_ARRAY_NAME and stored is not None:
-        pixels, colorspace = stored, "srgb"
     elif spec.source in extra_images:
         pixels, colorspace = extra_images[spec.source]
     elif spec.source in values:
@@ -737,17 +763,22 @@ def _toggle(look: dict[str, Any], key: str) -> bool:
     return flag
 
 
-def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
-    if look is None:
-        look_dict: dict[str, Any] = {}
-        look_arrays: dict[str, Any] = {}
-    elif isinstance(look, Data):
-        look_dict = dict(look.value or {})
-        look_arrays = dict(look.arrays)
-    else:
-        look_dict = dict(look)
-        look_arrays = {}
+def look_fields(look: Data | Mapping[str, Any] | None) -> dict[str, Any]:
+    """The fields of a look, with the images that an earlier `picture.look` holds beside its data in their places."""
+    if not isinstance(look, Data):
+        return dict(look or {})
+    fields: dict[str, Any] = look.to_plain() or {}
+    images = {}
+    for key, pixels in look.arrays.items():
+        colorspace, name = key.split(":", 1)
+        images[name] = Image(pixels, colorspace)
+    if (backdrop := images.pop(_BACKDROP_ARRAY_NAME, None)) is not None:
+        fields["backdrop"] = {**fields["backdrop"], "image": backdrop}
+    return {**fields, "images": images | fields.get("images", {})} if images else fields
 
+
+def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
+    look_dict = look_fields(look)
     for key in look_dict:
         if key not in _LOOK_KEYS:
             close = difflib.get_close_matches(str(key), _LOOK_KEYS, n=1)
@@ -765,7 +796,6 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
     assign: dict[str, str] = dict(look_dict.pop("assign", None) or {})
     cage, names = (_parts_to_mark(look_dict, key) for key in ("cage", "names"))
     _validate_checker(look_dict)
-    backdrop_array = look_arrays.pop(_BACKDROP_ARRAY_KEY, None)
     backdrop = _parse_backdrop(look_dict.pop("backdrop", None))
     morphs = _validate_morphs(look_dict.pop("morphs", None))
     raw_attribute = look_dict.pop("attribute", None)
@@ -779,12 +809,7 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
     look_materials = {
         name: (item.value if isinstance(item, Data) else item) for name, item in explicit_materials.items()
     }
-    extra_images: dict[str, tuple[Any, str]] = {}
-    for key, pixels in look_arrays.items():
-        colorspace, name = key.split(":", 1)
-        extra_images[name] = (pixels, colorspace)
-    for name, image in explicit_images.items():
-        extra_images[name] = _image_entry(image)
+    extra_images = {name: _image_entry(image) for name, image in explicit_images.items()}
     return _ParsedLook(
         look_dict,
         look_materials,
@@ -801,7 +826,6 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
         _toggle(look_dict, "grid"),
         morphs,
         backdrop,
-        backdrop_array,
     )
 
 
@@ -1111,6 +1135,20 @@ def _materials_and_images(
     return materials, {slot: image for slot, image in images.items() if slot in textures}
 
 
+def attribute_range(values: Mapping[str, Any], look: Data | Mapping[str, Any] | None) -> tuple[float, float] | None:
+    """The numbers that the colours of a continuous `attribute` would span in a picture of this alone."""
+    parsed = _parse_look(look)
+    if parsed.attribute is None:
+        return None
+    _, geometries, look_dict = _scene_geometry(values, parsed)
+    drawn = {
+        slot: part
+        for slot, part in geometries.items()
+        if not _is_slot_excluded(slot, look_dict) and _is_renderable(part)
+    }
+    return attribute_span(parsed.attribute, drawn, colormap=parsed.colormap)
+
+
 def _split_cages(
     geometries: Mapping[str, Geometry], cage_slots: Sequence[str], look_dict: Mapping[str, Any]
 ) -> tuple[dict[str, tuple[Geometry, Geometry]], dict[str, Geometry]]:
@@ -1160,6 +1198,10 @@ def render(
 
     `morphs` draws a shape other than the rest shape: `{"mouth.aa": 1.0, "eye.blink": 0.5}` moves every part that has a
     morph of that name, by that weight, and leaves the others. A name that no part has is in the report's `warnings`.
+
+    Every part of a `Character` is drawn, also those it was made from: one with a start head holds the cage, what it was
+    pulled from and the shapes of its morphs, all in one place. Give the finished part, `{"skin": c["head/skin"]}`, or
+    `look={"only": "head/skin"}`. `report.defaults` names parts drawn over what was made from them.
 
     To see where something is and name it in the next call:
 
@@ -1237,7 +1279,28 @@ def render(
     collected automatically and can be overridden in `look`. Only images referenced by materials are loaded
     as textures. A backdrop can use grayscale with alpha even though material textures require 1, 3 or 4 channels.
     """
-    values = _resolve_values(values)
+    picture = draw(values, camera, look=look, size=size)
+    if events.has_listeners():
+        payload = {
+            "camera": picture.camera.to_plain(),
+            "size": picture.images["mask"].pixels.shape[::-1],
+            "png": picture.png,
+            "values": resolve_values(values),
+        }
+        events.emit("view.rendered", payload)
+    return picture
+
+
+def draw(
+    values: Mapping[str, Any] | _HasValues,
+    camera: Any = None,
+    *,
+    look: Data | Mapping[str, Any] | None = None,
+    size: tuple[int, int] | None = None,
+) -> Picture:
+    """The picture of `render`, without an event: for a caller that shows many pictures as one."""
+    covered = covered_parts(values)
+    values = resolve_values(values)
     camera_data = camera.value if isinstance(camera, Data) else camera
     parsed = _parse_look(look)
     given, geometries, look_dict = _scene_geometry(values, parsed)
@@ -1248,7 +1311,7 @@ def render(
         raise ValueError(message)
 
     materials, images = _materials_and_images(values, parsed)
-    backdrop = _resolve_backdrop(parsed.backdrop, parsed.backdrop_array, values, parsed.extra_images)
+    backdrop = _resolve_backdrop(parsed.backdrop, values, parsed.extra_images)
     render_size, extra_defaults = _resolve_backdrop_size(backdrop, size)
     cage_slots = [slot for slot in named.slots_of("cage", parsed.cage, given) if slot in geometries]
     named_slots = named.slots_of("names", parsed.names, given)
@@ -1291,12 +1354,8 @@ def render(
                 backdrop=backdrop,
             ),
         )
-    picture = _build_picture(drawn, geometries, parsed, backdrop, (extra_warnings, extra_defaults))
-    if events.has_listeners():
-        events.emit(
-            "view.rendered", {"camera": drawn["camera"], "size": render_size, "png": picture.png, "values": values}
-        )
-    return picture
+    extra_defaults += _tell_covered(covered, drawn["parts"])
+    return _build_picture(drawn, geometries, parsed, backdrop, (extra_warnings, extra_defaults))
 
 
 __all__ = ["Picture", "render"]
