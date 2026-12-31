@@ -1172,7 +1172,7 @@ def _resolve_curve_constraint(  # noqa: PLR0913
     label = f"curves[{name!r}]"
     sources = ("curve", "points", "target_region")
     if unknown := sorted(spec.keys() - SubdCurveSpec.__annotations__.keys()):
-        allowed = (*sources, *CurveOptions.__annotations__)
+        allowed = dict.fromkeys((*sources, *SubdCurveSpec.__annotations__))
         message = f"{label} has no setting {unknown[0]!r}; it takes {', '.join(allowed)}"
         raise ValueError(message)
     given = [key for key in sources if key in spec]
@@ -1349,8 +1349,6 @@ class CurveOptions(TypedDict, total=False):
     at: Mapping[str, int | str | selection.Selector]
     fold: bool
     normals: Mapping[str, Vec3]
-    tolerance_m: Positive
-    normal_tolerance_deg: Positive
 
 
 class GuideCurve(CurveOptions, total=False):
@@ -1358,6 +1356,8 @@ class GuideCurve(CurveOptions, total=False):
 
     points: Sequence[Sequence[float] | str]
     curve: curve_schema.GuidePath
+    tolerance_m: Positive
+    normal_tolerance_deg: Positive
 
 
 class SubdCurveSpec(CurveOptions, total=False):
@@ -1366,6 +1366,8 @@ class SubdCurveSpec(CurveOptions, total=False):
     curve: CurveSpec
     points: Sequence[Vec3]
     target_region: str
+    tolerance_m: Positive | None
+    normal_tolerance_deg: Positive | None
 
 
 @register(id="curve_set")
@@ -1399,8 +1401,8 @@ class SubdSlideSpec(TypedDict, total=False):
     """Directional or planar slide constraint on stable cage point IDs, names, or selectors."""
 
     vertices: Required[str | Sequence[int | str] | selection.Selector]
-    direction: Vec3
-    normal: Vec3
+    direction: Vec3 | None
+    normal: Vec3 | None
 
 
 class SubdMeetSpec(TypedDict, total=False):
@@ -2309,17 +2311,17 @@ class BandSpec(TypedDict):
 
 
 class PanelSpec(TypedDict, total=False):
-    rows: Sequence[Sequence[Vec3]]
-    band: BandSpec
-    columns: Annotated[int, Range(ge=2, le=np.iinfo(np.uint16).max)]
-    uvs: Sequence[_Vec2]
-    normals: Sequence[Vec3]
+    rows: Sequence[Sequence[Vec3]] | None
+    band: BandSpec | None
+    columns: Annotated[int, Range(ge=2, le=np.iinfo(np.uint16).max)] | None
+    uvs: Sequence[_Vec2] | None
+    normals: Sequence[Vec3] | None
 
 
 class PanelBoundary(TypedDict, total=False):
     panel: Required[str]
     edge: Required[Literal["left", "right", "top", "bottom"]]
-    range: tuple[NonNegativeInt, NonNegativeInt]
+    range: tuple[NonNegativeInt, NonNegativeInt] | None
 
 
 @register(id="surface_panels")
@@ -2418,13 +2420,14 @@ def clearance(
     geometry: Geometry,
     surface: Geometry,
     *,
-    clearance_m: NonNegative | Sequence[NonNegative],
+    clearance_m: Finite | Sequence[Finite],
     region: str | None = None,
     ids: int | str | Sequence[int | str] | selection.Selector | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`.
 
-    Already-clear points stay bit-for-bit untouched. `clearance_m` may be a scalar or per-point array.
+    `clearance_m` is a signed distance, given once or per point. Negative values allow that much penetration.
+    Points already meeting the requested clearance stay bit-for-bit untouched.
     `region` accepts bare or `'region/'`-prefixed names. Optional `ids` restricts the push to some points, by stable
     ID, line/landmark/face-region name, or a `Selector` expression. Transports normals and morphs.
     See also: `deform.resolve_clearance`, `deform.surface_conform`, `surface.surface_settle`.

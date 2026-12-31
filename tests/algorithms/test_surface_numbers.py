@@ -113,3 +113,34 @@ def test_counts_must_be_integers_before_conversion(grid: kata.Geometry) -> None:
     _rejects("seed", surface.scatter_points, grid, count=1, seed=0.5)
     with pytest.raises(ValueError, match=r"seed.*18446744073709551615"):
         surface.scatter_points(grid, count=1, seed=2**64)
+
+
+@pytest.mark.parametrize(
+    ("clearance", "expected"),
+    [(-1, [-1, -0.5, 1, -1]), ([-1, 0, 2, -4], [-1, 0, 2, -3])],
+)
+def test_signed_clearance_reopens_without_cache(
+    tmp_path: Path, clearance: int | list[int], expected: list[float]
+) -> None:
+    lib = kata.Library(tmp_path / "lib")
+    floor = [[[x, y, 0] for x in range(2)] for y in range(2)]
+    patch = [[[0.1, 0.1, -0.003], [0.2, 0.1, -0.0005]], [[0.1, 0.2, 0.001], [0.2, 0.2, -0.003]]]
+    c = kata.Character(lib).apply(surface.subd_cage, "floor", rows=floor)
+    c = c.apply(surface.subd_cage, "patch", rows=patch)
+    c = c.apply(surface.clearance, "patch", geometry="patch", surface="floor", clearance_m=np.asarray(clearance) / 1000)
+    kata.save(c, tmp_path / "signed.kata", cache="none")
+    reopened = kata.open(tmp_path / "signed.kata", lib, cache=False)
+    result = reopened["patch"]
+    assert isinstance(result, kata.Geometry)
+    np.testing.assert_allclose(result.point["position"][:, 2] * 1000, expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("key", ["tolerance_m", "normal_tolerance_deg"])
+def test_only_inline_curves_accept_null_tolerances(grid: kata.Geometry, key: str) -> None:
+    ridge = {"points": [[1, 2, 0], [3, 2, 0]], "start": [11, 12, 13]}
+    curves = {"ridge": {**ridge, key: None}}
+    default, _ = surface.subd_fit(grid, settings={"curves": {"ridge": ridge}})
+    explicit, _ = surface.subd_fit(grid, settings={"curves": curves})
+    np.testing.assert_array_equal(explicit.point["position"], default.point["position"])
+    with pytest.raises(TypeError, match=key):
+        surface.curve_set(curves)
