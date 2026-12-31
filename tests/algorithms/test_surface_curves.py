@@ -266,13 +266,13 @@ def _table() -> Geometry:
     return Geometry.polygons(points, faces, 4)
 
 
-def _over_an_edge(step_m: float, **more: Any) -> NDArray[np.float64]:  # noqa: ANN401
-    """The points of a 24 cm guide that leaves a table 10 cm from its root and hangs down from the edge."""
+def _over_an_edge(step_m: float, length_m: float = 0.24, **more: Any) -> NDArray[np.float64]:  # noqa: ANN401
+    """The points of a guide that leaves a table 10 cm from its root and hangs down from the edge."""
     guide, _ = surface.surface_trace_guides(
         _table(),
         roots=[[0.3, 0.4, 0.2]],
         field_constraints=[([0.2, 0.4, 0.2], [1, 0, 0])],
-        length_m=0.24,
+        length_m=length_m,
         step_m=step_m,
         **more,
     )
@@ -324,6 +324,51 @@ def _combed(step_m: float, **more: Any) -> NDArray[np.float64]:  # noqa: ANN401
 
 
 SHOULDER = (0.47, 0.27, 0.19)
+
+
+def test_sampling_between_walks_leaves_the_landing_unchanged() -> None:
+    shoulder = _sphere_geometry(SHOULDER, 0.06, 32, 48)
+    tips = [
+        _over_an_edge(step, length_m=0.253, obstacles=[shoulder], lift_profile=[0.0, 0.01])[-1]
+        for step in (0.02, 0.01, 0.005, 0.00025)
+    ]
+    for tip in tips[1:]:
+        np.testing.assert_array_equal(tip, tips[0])
+
+
+def test_extending_a_guide_keeps_the_earlier_landing() -> None:
+    shoulder = _sphere_geometry(SHOULDER, 0.06, 32, 48)
+    length = 0.253
+    before = _over_an_edge(0.005, length_m=length, obstacles=[shoulder])
+    for longer in (math.nextafter(length, math.inf), length + 0.0001):
+        after = _over_an_edge(0.005, length_m=longer, obstacles=[shoulder])
+        # Each station is at most the extra length further along the same path.
+        assert np.linalg.norm(after - before, axis=1).max() <= longer - length + 1e-6
+
+
+def test_adjacent_guides_landing_on_one_slope_do_not_split_at_the_crest() -> None:
+    table = Geometry.polygons([[-0.09, 0, -0.08], [-0.09, 0, 0.08], [0, 0, 0.08], [0, 0, -0.08]], [[0, 1, 2, 3]], 4)
+    vertices = [
+        [x, -0.12 - 0.5 * (x - 0.055) + min(0.55 * z, -0.08 * z), z] for z in (-0.22, 0, 0.22) for x in (-0.1, 0.305)
+    ]
+    ridge = Geometry.polygons(vertices, [[0, 2, 3, 1], [2, 4, 5, 3]], 4)
+    guides, report = surface.surface_trace_guides(
+        table,
+        roots=[[-0.06, 0, z] for z in (0.001, 0.004, 0.007)],
+        field=[[1, 0, 0]] * 4,
+        length_m=0.38,
+        step_m=0.005,
+        width_m=0.02,
+        obstacles=[ridge],
+        clearance_m=0.004,
+    )
+    assert not report["warnings"]
+    points = guides.point["position"].reshape(3, -1, 3)
+    assert points[..., 2].min() > 0
+    np.testing.assert_allclose(np.diff(points[..., 2], axis=0), 0.003, atol=0.0001)
+    slope = np.array([0.5, 1.0, 0.08])
+    normals = guides.point["curve_normal"].reshape(3, -1, 3)
+    assert (normals[:, -1] @ slope).min() > 0.99 * np.linalg.norm(slope)
 
 
 @pytest.mark.parametrize(
@@ -478,6 +523,45 @@ def test_guides_go_around_a_post_whichever_way_it_leans(lean: float) -> None:
 def test_guides_go_under_what_leaves_them_room() -> None:
     alone = _combed(0.01)
     np.testing.assert_allclose(_combed(0.01, obstacles=[_band(0.004, 0.0065)]), alone, atol=1e-6)
+
+
+@pytest.mark.parametrize(("height", "slope"), [(0.006, 0.0), (0.006, 0.08), (0.015, 0.0)])
+@pytest.mark.parametrize("detach_u", [None, 0.45])
+def test_guides_only_lower_their_lift_as_needed_under_a_roof(
+    height: float, slope: float, detach_u: float | None
+) -> None:
+    table = _table()
+    roof = _slab((0.2, 0.4 + height, 0.12), (0.32, 0.43, 0.28))
+    vertices = roof.point["position"].copy()
+    vertices[:, 1] += slope * (vertices[:, 2] - 0.2)
+    roots = np.array([[0.22, 0.4, z] for z in (0.19, 0.2, 0.21)])
+
+    def trace(obstacles: list[Geometry]) -> Geometry:
+        guides, report = surface.surface_trace_guides(
+            table,
+            roots=roots,
+            field=np.tile([1, 0, 0], (len(table.point["position"]), 1)),
+            length_m=0.16,
+            step_m=0.005,
+            lift_profile=[0.0, 0.008, 0.008],
+            detach_u=detach_u,
+            obstacles=obstacles,
+            clearance_m=0.002,
+        )
+        assert not report["warnings"]
+        assert isinstance(guides, Geometry)
+        return guides
+
+    guides = trace([roof.replace(point={"position": vertices})])
+    x, y, z = guides.point["position"].reshape(len(roots), -1, 3).T
+    assert np.diff(x, axis=0).min() > 0.004
+    assert np.abs(z - roots[:, 2]).max() < 0.001
+    under = x < 0.32
+    assert (0.4 + height + slope * (z - 0.2) - y)[under].min() > 0.0019
+    if height > 0.01:
+        np.testing.assert_array_equal(guides.point["position"], trace([]).point["position"])
+    assert y.min() >= 0.4
+    np.testing.assert_allclose(y[-1], 0.408, atol=1e-6)
 
 
 def test_the_report_tells_of_guides_that_do_not_get_past_an_obstacle() -> None:
