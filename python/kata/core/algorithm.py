@@ -39,21 +39,39 @@ _LOADED: dict[tuple[str, str, int], Algorithm] = {}
 VALUES = tuple(value.KINDS.values())
 
 
+def _expand_alias(hint: Any) -> Any:
+    """Bind a generic alias before inspecting the annotations inside it."""
+    while isinstance(origin := typing.get_origin(hint), typing.TypeAliasType):
+        body = origin.__value__
+        args = dict(zip(origin.__type_params__, typing.get_args(hint), strict=True))
+        if isinstance(body, typing.TypeVar):
+            hint = args[body]
+        elif params := getattr(body, "__parameters__", ()):
+            hint = body[tuple(args[t] for t in params)]
+        else:
+            hint = body
+    return hint
+
+
 def _plain(hint: Any) -> Any:
     if typing.get_origin(hint) is not typing.Annotated:
         return hint
     base, *extra = typing.get_args(hint)
-    for item in extra:
-        if isinstance(item, Length):
-            if typing.get_origin(base) is not Sequence or item.count < 1:
-                message = "Length needs a Sequence and a positive count"
-                raise TypeError(message)
-            return types.GenericAlias(tuple, typing.get_args(base) * item.count)
-    return base
+    lengths = [item.count for item in extra if isinstance(item, Length)]
+    if not lengths:
+        return _plain(_expand_alias(base))
+    count = lengths[0]
+    if typing.get_origin(base) is not Sequence or not typing.get_args(base):
+        message = "Length needs a Sequence with an item type"
+        raise TypeError(message)
+    if len(lengths) != 1 or type(count) is not int or count < 1:
+        message = "Length needs a single positive integer count"
+        raise TypeError(message)
+    return types.GenericAlias(tuple, typing.get_args(base) * count)
 
 
 def _flatten_hint(hint: Any) -> tuple[Any, ...]:
-    hint = _plain(hint)
+    hint = _plain(_expand_alias(hint))
     if isinstance(hint, typing.TypeAliasType):
         return _flatten_hint(hint.__value__)
     if isinstance(hint, types.UnionType) or typing.get_origin(hint) is typing.Union:
@@ -102,9 +120,10 @@ def _direct_value_types(hint: Any) -> tuple[type, ...]:
     return tuple(dict.fromkeys(kind for kind in _flatten_hint(hint) if kind in VALUES))
 
 
-def _ranges(hint: Any) -> Iterable[Range]:
+def _limits(hint: Any) -> Iterable[Range | Length]:
+    hint = _expand_alias(hint)
     if isinstance(hint, typing.TypeAliasType):
-        yield from _ranges(hint.__value__)
+        yield from _limits(hint.__value__)
         return
     args = typing.get_args(hint)
     if typing.get_origin(hint) is typing.Annotated:
@@ -113,11 +132,14 @@ def _ranges(hint: Any) -> Iterable[Range]:
             if item is Range:
                 message = "Range needs an instance, such as Range(gt=0)"
                 raise TypeError(message)
-            if isinstance(item, Range):
+            if item is Length:
+                message = "Length needs an instance, such as Length(3)"
+                raise TypeError(message)
+            if isinstance(item, Range | Length):
                 yield item
         args = (base,)
     for arg in args:
-        yield from _ranges(arg)
+        yield from _limits(arg)
 
 
 def _sequence_size(branch: Any) -> int | None:
@@ -147,12 +169,12 @@ def _bounded(branches: list[Any], bounds: Range) -> Constraint:
                 raise TypeError(message)
             size = _sequence_size(branch)
             items.extend(_flatten_hint(args[0]))
-        elif origin in (Mapping, dict) and args and not list(_ranges(args[0])):
+        elif origin in (Mapping, dict) and args and not list(_limits(args[0])):
             values.extend(_flatten_hint(args[1]))
         elif origin is typing.Literal and all(isinstance(x, str) for x in args):
             literals.append(branch)
         else:
-            message = f"Range cannot check {format_annotation(branch)}"
+            message = f"Range or Length cannot check {format_annotation(branch)}"
             raise TypeError(message)
     if not (numbers or items or values):
         message = "Range needs a numeric type"
@@ -175,16 +197,17 @@ def _constraint(hint: Any, param: inspect.Parameter | None = None) -> Constraint
     branches = _flatten_hint(hint)
     required = [branch for branch in branches if branch is not types.NoneType]
     optional = types.NoneType in branches
-    ranges = tuple(dict.fromkeys(_ranges(hint)))
+    limits = tuple(_limits(hint))
     variadic = param is not None and param.kind in (param.VAR_KEYWORD, param.VAR_POSITIONAL)
-    if ranges:
+    if limits:
+        ranges = {limit for limit in limits if isinstance(limit, Range)}
         if variadic:
-            message = "Range requires a named parameter"
+            message = "Range or Length requires a named parameter"
             raise TypeError(message)
-        if len(ranges) != 1:
+        if len(ranges) > 1:
             message = "declare just one Range for all numbers of a parameter"
             raise TypeError(message)
-        return replace(_bounded(required, ranges[0]), optional=optional)
+        return replace(_bounded(required, ranges.pop() if ranges else Range()), optional=optional)
     if variadic:
         return None
     optional = optional or (param is not None and param.default is None)
@@ -273,44 +296,89 @@ def _field_type(hint: Any) -> Any:
     return hint
 
 
-def _record_fields(hint: type, globalns: dict[str, Any], parents: tuple[type, ...]) -> dict[str, Constraint]:
-    fields = {}
+type _Records = dict[type, dict[str, Constraint]]
+
+
+def _record_rule(hint: type, globalns: dict[str, Any], parents: _Records) -> Constraint | None:
+    if hint in parents:
+        # Refer to the same field table even when the recursive field comes first.
+        return Constraint(fields=parents[hint]) if _has_limits(hint, globalns, set()) else None
+    fields: dict[str, Constraint] = {}
+    parents = parents | {hint: fields}
     for name, raw in _typeddict_hints(hint, globalns).items():
         field_type = _field_type(raw)
         try:
-            rule = _constraint(field_type) if list(_ranges(field_type)) else _field_rules(field_type, globalns, parents)
+            rule = _constraint(field_type) if list(_limits(field_type)) else _field_rules(field_type, globalns, parents)
         except (TypeError, ValueError) as error:
             message = f"{hint.__name__}.{name}: {error}"
             raise type(error)(message) from error
         if rule:
             fields[name] = rule
-    return fields
+    return Constraint(fields=fields) if fields else None
 
 
-def _field_rules(hint: Any, globalns: dict[str, Any], parents: tuple[type, ...] = ()) -> Constraint | None:
-    rules = []
+def _has_limits(hint: Any, globalns: dict[str, Any], seen: set[type]) -> bool:
+    """A cycle of plain records, such as a Selector, needs no argument checker."""
+    for branch in _flatten_hint(hint):
+        children: Iterable[Any]
+        if typing.is_typeddict(branch):
+            if branch in seen:
+                continue
+            seen.add(branch)
+            children = _typeddict_hints(branch, globalns).values()
+        else:
+            children = typing.get_args(branch)
+        if any(any(_limits(child)) or _has_limits(child, globalns, seen) for child in children):
+            return True
+    return False
+
+
+def _record_branch(branch: Any, globalns: dict[str, Any], parents: _Records) -> Constraint | None:
+    if typing.is_typeddict(branch):
+        return _record_rule(branch, globalns, parents)
+    origin = typing.get_origin(branch)
+    for index, arg in enumerate(typing.get_args(branch)):
+        nested = _field_rules(arg, globalns, parents)
+        if nested is None:
+            continue
+        if origin in (Sequence, list):
+            return Constraint(items=nested)
+        if origin in (Mapping, dict) and index == 1:
+            return Constraint(values=nested)
+        message = f"Range in a TypedDict inside {format_annotation(branch)} is unsupported"
+        raise TypeError(message)
+    return None
+
+
+def _field_rules(hint: Any, globalns: dict[str, Any], parents: _Records | None = None) -> Constraint | None:
+    rule = None
+    literals = []
+    others = []
     branches = _flatten_hint(hint)
     for branch in branches:
-        if typing.is_typeddict(branch) and branch not in parents:
-            if fields := _record_fields(branch, globalns, (*parents, branch)):
-                rules.append(Constraint(fields=fields))
-        elif args := typing.get_args(branch):
-            origin = typing.get_origin(branch)
-            for index, arg in enumerate(args):
-                nested = _field_rules(arg, globalns, parents)
-                if nested is None:
-                    continue
-                if origin in (Sequence, list):
-                    rules.append(Constraint(items=nested))
-                elif origin in (Mapping, dict) and index == 1:
-                    rules.append(Constraint(values=nested))
-                else:
-                    message = f"Range in a TypedDict inside {format_annotation(branch)} is unsupported"
-                    raise TypeError(message)
-    if len(rules) > 1:
-        message = "Range in multiple TypedDict alternatives is ambiguous"
-        raise TypeError(message)
-    return replace(rules[0], optional=types.NoneType in branches) if rules else None
+        if branch is types.NoneType:
+            continue
+        if typing.get_origin(branch) is typing.Literal:
+            literals.append(branch)
+        elif checked := _record_branch(branch, globalns, parents or {}):
+            if rule is not None:
+                message = "Range in multiple TypedDict alternatives is ambiguous"
+                raise TypeError(message)
+            rule = checked
+        else:
+            kind = typing.get_origin(branch) or branch
+            if typing.is_typeddict(kind):
+                kind = Mapping
+            if isinstance(kind, type):
+                others.append(object if kind is Any else kind)
+    if rule is None:
+        return None
+    return replace(
+        rule,
+        options=Constraint.literal(*literals).options,
+        optional=types.NoneType in branches,
+        alternatives=tuple(others),
+    )
 
 
 def _describe_rule(entry: dict[str, Any], hint: Any, rule: Constraint) -> None:
@@ -332,6 +400,7 @@ def _collect_typeddict_schemas(
 ) -> None:
     if hint is None:
         return
+    hint = _expand_alias(hint)
     if isinstance(hint, typing.TypeAliasType):
         _collect_typeddict_schemas(hint.__value__, schemas, seen, globalns=globalns)
         return
@@ -386,7 +455,7 @@ def _parameter_specs(
 
 
 def _collect_value_types(hint: Any) -> tuple[type, ...]:
-    hint = _plain(hint)
+    hint = _plain(_expand_alias(hint))
     if isinstance(hint, typing.TypeAliasType):
         return _collect_value_types(hint.__value__)
     if hint in VALUES:

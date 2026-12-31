@@ -120,6 +120,7 @@ class Constraint:
     items: Constraint | None = None
     values: Constraint | None = None
     preserve_number: bool = False
+    alternatives: tuple[type, ...] = ()
 
     @classmethod
     def literal(cls, *hints: Any, optional: bool = False) -> Constraint:
@@ -140,13 +141,19 @@ class Constraint:
         if self.fields:
             labels.append("a mapping")
         if self.items:
-            labels.append(
-                "a sequence of such numbers" if labels else f"a sequence with each item matching {self.items.expected}"
-            )
+            if self.size is not None:
+                labels.append(f"a sequence of {self.size} components, each {self.items.expected}")
+            else:
+                labels.append(
+                    "a sequence of such numbers"
+                    if labels
+                    else f"a sequence with each item matching {self.items.expected}"
+                )
         if self.values:
             labels.append(
                 "a mapping of such numbers" if labels else f"a mapping with each value matching {self.values.expected}"
             )
+        labels.extend(kind.__name__ for kind in self.alternatives)
         if self.options:
             choices = [*self.options, None] if self.optional else list(self.options)
             labels.append(f"one of {choices}")
@@ -179,6 +186,8 @@ class Constraint:
                 raise ValueError(message)
             items = [self.items.check(f"{name}[{i}]", item, owner=owner) for i, item in enumerate(given)]
             return tuple(items) if isinstance(given, tuple) else items
+        if self.alternatives and isinstance(given, self.alternatives):
+            return given
         label = f"parameter {name!r} of {owner!r}" if owner else name
         return self._single(label, given)
 

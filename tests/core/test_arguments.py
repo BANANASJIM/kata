@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import curve, garment, hair, texture
-from kata.core.arguments import NonNegativeInt, Positive, Range
+from kata.algorithms import curve, garment, hair, rig, texture
+from kata.core.arguments import Length, NonNegativeInt, Positive, Range
 from tests.core import toy
 
 if TYPE_CHECKING:
@@ -242,6 +242,10 @@ def test_noise_seed_limits(seed: int) -> None:
 @pytest.mark.parametrize(
     ("alg", "name", "limit", "bad"),
     [
+        (rig.spring_bones, "stiffness_force", ">= 0", -1),
+        (rig.spring_bones, "gravity_power", ">= 0", (0.5, -0.1)),
+        (rig.spring_bones, "hit_radius", ">= 0", {"tail": -0.1}),
+        (rig.spring_bones, "drag_force", "[0, 1]", {"tail": [0.5, 1.1]}),
         (hair.hair_canopy, "grooves", "[0, 4]", 5),
         (hair.hair_cards, "grooves", "[0, 4]", 5),
         (garment.garment_shell, "thickness_m", ">= 0", -0.1),
@@ -304,6 +308,101 @@ def test_checked_fields_work_in_nested_and_optional_records() -> None:
         alg({"stops": [{"at": 7}]})
     with pytest.raises(TypeError, match=r"stop.width.*> 0.*True"):
         alg({"stops": []}, {"at": 0.5, "width": True})
+
+
+class _Point(TypedDict):
+    at: Annotated[Sequence[int], Length(2)]
+
+
+type _Pair[T] = Annotated[Sequence[T], Length(2)]
+
+
+class _Node(TypedDict):
+    child: NotRequired[_Node]
+    at: _Pair[float]
+
+
+def test_length_survives_generic_aliases_and_recursive_records() -> None:
+    def sample(pair: Annotated[_Pair[float], "coordinates"], node: _Node) -> kata.Data:
+        return kata.Data([pair, node])
+
+    alg = kata.algorithm.Algorithm("sample", 1, sample, "0" * 64)
+    assert alg.spec["parameters"]["pair"]["type"] == "tuple[float, float]"
+    assert alg.spec["schemas"]["_Node"]["at"]["type"] == "tuple[float, float]"
+    leaf = {"at": [1, 2]}
+    assert alg([1, 2], leaf | {"child": leaf}).value[1]["child"]["at"] == (1, 2)
+    with pytest.raises(ValueError, match=r"pair.*2 components.*got 1"):
+        alg([7], leaf)
+    with pytest.raises(ValueError, match=r"node.child.child.at.*2 components.*got 1"):
+        alg([1, 2], leaf | {"child": leaf | {"child": {"at": [7]}}})
+
+
+def test_literal_is_still_an_alternative_to_a_record_with_limits() -> None:
+    def choose(point: _Point | Literal["auto"] = "auto") -> kata.Data:
+        return kata.Data(point)
+
+    alg = kata.algorithm.Algorithm("choose", 1, choose, "0" * 64, origin="library")
+    assert alg().value == "auto"
+    assert alg.spec["parameters"]["point"]["options"] == ["auto"]
+    assert alg({"at": [1, 2]}).value["at"] == (1, 2)
+    with pytest.raises(ValueError, match=r"point.at.*2 components"):
+        alg({"at": [7]})
+    with pytest.raises(ValueError, match=r"point.*auto.*manual"):
+        alg("manual")
+
+
+def test_length_alone_checks_sequences_and_record_fields() -> None:
+    def sample(offset: Annotated[Sequence[float], Length(3)], point: _Point) -> kata.Data:
+        return kata.Data([*offset, *point["at"]])
+
+    alg = kata.algorithm.Algorithm("sample", 1, sample, "0" * 64)
+    assert alg.spec["parameters"]["offset"]["type"] == "tuple[float, float, float]"
+    assert alg.spec["schemas"]["_Point"]["at"]["type"] == "tuple[int, int]"
+    assert alg((1, 2, 3), {"at": [4, 5]}).value == (1, 2, 3, 4, 5)
+    with pytest.raises(ValueError, match=r"offset.*3 components.*got 1"):
+        alg([7], {"at": [4, 5]})
+    with pytest.raises(ValueError, match=r"point.at.*2 components.*got 1"):
+        alg([1, 2, 3], {"at": [4]})
+
+
+def test_unchecked_branches_of_a_record_union_pass_through() -> None:
+    def choose(point: _Point | str | int = "origin") -> kata.Data:
+        return kata.Data(point)
+
+    alg = kata.algorithm.Algorithm("choose", 1, choose, "0" * 64)
+    assert alg().value == "origin"
+    assert alg(3).value == 3
+    with pytest.raises(ValueError, match=r"point.at.*2 components"):
+        alg({"at": [7]})
+
+
+@pytest.mark.parametrize(
+    "hint",
+    [
+        Annotated[Sequence[float], Length(0)],
+        Annotated[Sequence[float], Length(count=True)],
+        Annotated[Sequence[float], Length(2), Length(3)],
+        Annotated[Sequence[float], Length],
+        Annotated[Sequence[str], Length(2)],
+        Annotated[int, Length(2)],
+    ],
+)
+def test_invalid_length_is_refused_at_registration(hint: object) -> None:
+    def sample(r: object) -> kata.Data:
+        return kata.Data([r])
+
+    sample.__annotations__["r"] = hint
+    with pytest.raises(TypeError, match=r"parameter 'r'.*Length"):
+        kata.algorithm.Algorithm("sample", 1, sample, "0" * 64)
+
+
+@pytest.mark.parametrize("bad", [None, 3, np.array(0.5)])
+def test_scalar_instead_of_a_vector_says_how_many_components(tmp_path: Path, bad: object) -> None:
+    with pytest.raises(TypeError, match=r"wave_axis.*3 components.*got") as direct:
+        curve.curve_field_deform(toy.points(0), wave_axis=bad)
+    with pytest.raises(kata.Refused) as edited:
+        kata.Character(toy.library(tmp_path)).apply(curve.curve_field_deform, "out", wave_axis=bad)
+    assert str(edited.value) == str(direct.value)
 
 
 def test_vector_length_names_the_callers_argument(tmp_path: Path) -> None:
