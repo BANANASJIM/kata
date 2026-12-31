@@ -39,7 +39,7 @@ pub(super) enum Leg {
     Pull,
     /// Stiffness between 0 and 1 takes back a part of the move,
     Damp,
-    /// and the guard then watches the whole cage.
+    /// and more of it beside such points, where a triangle would turn over.
     DampGuard,
     Separate,
 }
@@ -99,7 +99,7 @@ impl Goal<'_> {
     fn holders(&self) -> [(&'static str, Vec<usize>); 3] {
         let such = |is: &dyn Fn(usize) -> bool| (0..self.free.len()).filter(|&i| is(i)).collect::<Vec<_>>();
         let locked: BTreeSet<_> = self.locks.controls().flatten().copied().collect();
-        let stiff = such(&|i| self.compliance[i] < 1.);
+        let stiff = such(&|i| self.compliance[i] == 0.);
         let fixed = such(&|i| self.free[i] != DMat3::IDENTITY && self.compliance[i] > 0. && !locked.contains(&i));
         [
             ("boundary_locks", locked.into_iter().collect()),

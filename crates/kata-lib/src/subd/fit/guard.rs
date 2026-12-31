@@ -91,11 +91,31 @@ pub(super) fn rounded(points: &mut [DVec3]) {
     }
 }
 
-/// Evaluation first reads rounded controls, then writes the limit samples as f32.
-fn saved_samples(surface: &Surface, controls: &[DVec3]) -> Vec<DVec3> {
-    let mut samples = surface.positions(controls);
-    rounded(&mut samples);
-    samples
+/// The start and the end of a move, with the cage faces that are folded at the end.
+pub(super) struct Ends {
+    shapes: [Saved; 2],
+    folded: BTreeSet<usize>,
+}
+
+/// A cage and samples of its surface as they are saved.
+struct Saved {
+    controls: Vec<DVec3>,
+    samples: Vec<DVec3>,
+}
+
+impl Saved {
+    /// Evaluation first reads rounded controls, then writes the limit samples as f32.
+    fn new(surface: &Surface, mut controls: Vec<DVec3>) -> Self {
+        rounded(&mut controls);
+        let mut samples = surface.positions(&controls);
+        rounded(&mut samples);
+        Self { controls, samples }
+    }
+}
+
+/// A concave corner can hide a reversal from the drawing diagonal until the next refinement.
+const fn opposite(face: &[usize]) -> [usize; 4] {
+    [face[1], face[2], face[3], face[0]]
 }
 
 impl Goal<'_> {
@@ -132,23 +152,29 @@ impl Goal<'_> {
         }
     }
 
-    pub(super) fn reversals(&self, surface: &Surface, x: &[DVec3]) -> BTreeSet<usize> {
-        let mut rest = self.rest.clone();
-        rounded(&mut rest);
-        let start = saved_samples(surface, &rest);
-        let positions = saved_samples(surface, x);
+    /// Cage faces where the surface turns back onto itself and did not on the start.
+    pub(super) fn turned_back(&self, surface: &Surface, x: &[DVec3]) -> BTreeSet<usize> {
+        let least = if self.settings.guided() { report::BACK } else { 0. };
+        let mut folded = self.folds(surface, &surface.positions(x), least);
+        folded.extend(self.reversals(surface, x));
+        folded
+    }
+
+    fn reversals(&self, surface: &Surface, x: &[DVec3]) -> BTreeSet<usize> {
+        let start = Saved::new(surface, self.rest.clone());
+        let now = Saved::new(surface, x.to_vec());
         let cage = self
             .cage
             .faces
             .iter()
             .enumerate()
-            .filter(|&(i, f)| self.orientation(i).reversed(f, &rest, x))
+            .filter(|&(i, f)| self.orientation(i).reversed(f, &start.controls, x))
             .map(|(i, _)| i);
         let evaluated = surface
             .faces
             .iter()
             .zip(&surface.parents)
-            .filter(|&(f, &parent)| self.orientation(parent).reversed(f, &start, &positions))
+            .filter(|&(f, &parent)| self.orientation(parent).reversed(f, &start.samples, &now.samples))
             .map(|(_, &parent)| parent);
         cage.chain(evaluated).collect()
     }
@@ -167,8 +193,7 @@ pub(super) struct Guard<'a, 'c> {
     everywhere: bool,
     pub(super) grid: &'a Grid,
     output: &'a Surface,
-    controls: Vec<DVec3>,
-    samples: Vec<DVec3>,
+    start: Saved,
     meets: Vec<Meet>,
 }
 
@@ -190,18 +215,14 @@ pub(super) struct Step {
 
 impl<'a, 'c> Guard<'a, 'c> {
     pub(super) fn new(goal: &'a Goal<'c>, grid: &'a Grid, output: &'a Grid, everywhere: bool) -> Self {
-        let mut controls = goal.rest.clone();
-        rounded(&mut controls);
         let meets = goal.build_meets(output);
         let output = &output.surface;
-        let samples = saved_samples(output, &controls);
         Self {
             goal,
             everywhere,
             grid,
             output,
-            controls,
-            samples,
+            start: Saved::new(output, goal.rest.clone()),
             meets,
         }
     }
@@ -210,23 +231,18 @@ impl<'a, 'c> Guard<'a, 'c> {
         let cage = self.goal.cage;
         let checked = |face: &usize| self.everywhere || self.goal.constrained[*face];
         let mut tight = folding_controls(cage, &self.grid.surface, (x, next), (pos, at), checked);
-        let mut saved = next.to_vec();
-        rounded(&mut saved);
+        // The following stage may have no residual and never take a step of its own.
+        let Saved { controls, samples } = Saved::new(self.output, next.to_vec());
         for (i, face) in cage.faces.iter().enumerate().filter(|(i, _)| checked(i)) {
-            if self.goal.orientation(i).reversed(face, &self.controls, &saved) {
+            if self.goal.orientation(i).reversed(face, &self.start.controls, &controls) {
                 blame(&mut tight, i, face.iter().copied());
             }
         }
-        // The following stage may have no residual and never take a step of its own.
-        let samples = saved_samples(self.output, &saved);
         let faces = self.output.faces.iter().zip(&self.output.parents);
         for (face, &parent) in faces.filter(|(_, parent)| checked(parent)) {
             let orientation = self.goal.orientation(parent);
-            // A concave corner can hide a reversal from the drawing diagonal until the next refinement.
-            let opposite = [face[1], face[2], face[3], face[0]];
-            if orientation.reversed(face, &self.samples, &samples)
-                || (!self.goal.point_goals.is_empty() && orientation.reversed(&opposite, &self.samples, &samples))
-            {
+            let reversed = |face: &[usize]| orientation.reversed(face, &self.start.samples, &samples);
+            if reversed(face) || (!self.goal.point_goals.is_empty() && reversed(&opposite(face))) {
                 blame(&mut tight, parent, contributors(self.output, face));
             }
         }
@@ -238,27 +254,59 @@ impl<'a, 'c> Guard<'a, 'c> {
                 }
             }
         }
-        for meet in &self.meets {
-            for pair in &meet.pairs {
-                let before_signed = apply(&pair.row_diff, x).dot(pair.normal);
-                let pa = apply(&pair.row_a, &saved);
-                let pb = apply(&pair.row_b, &saved);
-                let after_signed = (pa - pb).dot(pair.normal);
-                let rounding = f64::from(f32::EPSILON) * pa.length().max(pb.length()).max(1.0) * 4.0;
-                if after_signed < -rounding && (before_signed >= -rounding || after_signed < before_signed) {
-                    let of_pair = |i: &usize| pair.row_diff.iter().any(|c| c.0 == *i);
-                    for (i, face) in cage
-                        .faces
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, face)| face.iter().any(of_pair))
-                    {
-                        blame(&mut tight, i, face.iter().copied().filter(|i| of_pair(i)));
-                    }
+        self.cross(x, &controls, &mut tight);
+        tight
+    }
+
+    /// The ends of a move that goes from the first controls to the second.
+    pub(super) fn ends(&self, x: [&[DVec3]; 2]) -> Ends {
+        let shapes = x.map(|x| Saved::new(self.output, x.to_vec()));
+        let folded = self.goal.turned_back(self.output, &shapes[1].controls);
+        Ends { shapes, folded }
+    }
+
+    /// Controls of the faces that turned over between the two ends of a move: they face away from both, or the report
+    /// would name them as folded there but not at the end.
+    pub(super) fn between(&self, ends: &Ends, next: &[DVec3]) -> Tight {
+        let now = Saved::new(self.output, next.to_vec());
+        let turned = |face: &[usize], of: fn(&Saved) -> &[DVec3]| {
+            let turned_from = |end: &Saved| Orientation::Start.reversed(face, of(end), of(&now));
+            ends.shapes.iter().all(turned_from)
+        };
+        let mut tight = Tight::new();
+        for (i, face) in self.goal.cage.faces.iter().enumerate() {
+            if turned(face, |shape| &shape.controls) {
+                blame(&mut tight, i, face.iter().copied());
+            }
+        }
+        let mut folded = self.goal.turned_back(self.output, &now.controls);
+        folded.retain(|face| !ends.folded.contains(face));
+        for (face, parent) in self.output.faces.iter().zip(&self.output.parents) {
+            let turned = |face: &[usize]| turned(face, |shape| &shape.samples);
+            if folded.contains(parent) || turned(face) || turned(&opposite(face)) {
+                blame(&mut tight, *parent, contributors(self.output, face));
+            }
+        }
+        self.cross(&ends.shapes[0].controls, &now.controls, &mut tight);
+        tight
+    }
+
+    /// Note the controls of chains that meet where a move from `x` makes them cross.
+    fn cross(&self, x: &[DVec3], saved: &[DVec3], tight: &mut Tight) {
+        for pair in self.meets.iter().flat_map(|meet| &meet.pairs) {
+            let before_signed = apply(&pair.row_diff, x).dot(pair.normal);
+            let pa = apply(&pair.row_a, saved);
+            let pb = apply(&pair.row_b, saved);
+            let after_signed = (pa - pb).dot(pair.normal);
+            let rounding = f64::from(f32::EPSILON) * pa.length().max(pb.length()).max(1.0) * 4.0;
+            if after_signed < -rounding && (before_signed >= -rounding || after_signed < before_signed) {
+                let of_pair = |i: &usize| pair.row_diff.iter().any(|c| c.0 == *i);
+                let faces = self.goal.cage.faces.iter().enumerate();
+                for (i, face) in faces.filter(|(_, face)| face.iter().any(of_pair)) {
+                    blame(tight, i, face.iter().copied().filter(|i| of_pair(i)));
                 }
             }
         }
-        tight
     }
 
     /// Slow the controls around a face that would turn over, so a tight spot neither tears nor holds back the rest.

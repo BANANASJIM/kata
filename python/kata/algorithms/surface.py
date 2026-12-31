@@ -1601,7 +1601,8 @@ def subd_fit(  # noqa: PLR0913
     - `boundary_locks`: an argument, not a setting. It maps a named edge line, or the open edges of a face region, to
       `"fixed"` (stays), `"rigid"` (turns and moves as one) or `"planar"` (stays in its best-fit plane). Use disjoint
       groups, with matching locks across x = 0 under `mirror`. `max_residual_m` in the report is the largest miss.
-    - `point["stiffness"]` of the cage damps the move and holds controls at 1, unless `respect_stiffness=False`.
+    - `point["stiffness"]` of the cage, unless `respect_stiffness=False`: 1 holds a point like `fixed`. Less takes back
+      that part of its move after the pull, and the places near it stay behind only where a triangle would turn over.
 
     Beside a constraint, one of `points` too, the pull stops short where a triangle would turn over, and a warning names
     the constraint; free it, or move the goal closer. `settle=True` reduces the remaining misses of curves and points,
