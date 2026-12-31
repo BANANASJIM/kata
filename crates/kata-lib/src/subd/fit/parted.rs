@@ -92,15 +92,17 @@ impl Goal<'_> {
         Ok(now)
     }
 
+    pub(super) fn beside_seam(&self, at: DVec3) -> bool {
+        let reach = self.edge * self.whole.size;
+        self.seams
+            .iter()
+            .any(|&[a, b]| project_segment(at - a, b - a).distance(at - a) < reach)
+    }
+
     /// The target lets go of the faces that came through each other within an edge of where its own pieces do, and of
     /// those around them. False if there are no more of them.
-    pub(super) fn let_go(&mut self, seams: &[[DVec3; 2]], through: &BTreeMap<[usize; 2], DVec3>) -> bool {
-        let reach = self.edge * self.whole.size;
-        let beside = |at: &DVec3| {
-            let mut seams = seams.iter();
-            seams.any(|&[a, b]| project_segment(*at - a, b - a).distance(*at - a) < reach)
-        };
-        let here = through.iter().filter(|(_, at)| beside(at));
+    pub(super) fn let_go(&mut self, through: &BTreeMap<[usize; 2], DVec3>) -> bool {
+        let here = through.iter().filter(|(_, at)| self.beside_seam(**at));
         let mut near: BTreeSet<_> = here.flat_map(|(pair, _)| *pair).collect();
         for _ in 0..TIGHT {
             let on: BTreeSet<_> = near.iter().flat_map(|&f| &self.cage.faces[f]).collect();

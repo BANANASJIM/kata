@@ -945,7 +945,9 @@ def test_one_tight_spot_does_not_hold_back_the_rest() -> None:
     points = cage.point["position"]
     away = np.hypot(points[:, 0] + 0.035, points[:, 1] + 0.035) > 0.03
     np.testing.assert_allclose(laid.point["position"][away, 2], 0.012, atol=1e-4)
-    [warning] = _warned(report, "stopped short of the target where its faces would have turned over: unmarked near (-")
+    [warning] = _warned(
+        report, "stopped short of the target where its faces would have turned over or crossed: unmarked near (-"
+    )
     assert "or free that region" in warning
     assert np.hypot(report["off"][0]["at_m"][0] + 0.035, report["off"][0]["at_m"][1] + 0.035) < 0.015
 
