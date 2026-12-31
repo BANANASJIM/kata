@@ -5,6 +5,7 @@ import math
 import operator
 import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import replace
 from functools import partial
 from typing import Any, Literal, NamedTuple, Required, SupportsIndex, TypedDict, cast
 
@@ -41,6 +42,8 @@ _MIN_SECTIONS = 2
 _MIN_CLOSED_COLUMNS = 3
 _SUBD_LEVEL = 2
 _TILT_DEG = 8.0
+# Lean of a face from its corner normal that counts as none.
+_LEAST_LEAN_DEG = 0.2
 # Share of its width by which a strip may lie on its own mirror image.
 _MOSTLY = 0.5
 
@@ -98,6 +101,34 @@ def curve_fit(
     return native.curve_fit(points, controls, closed, tangents, tolerance_m)
 
 
+def _shares(
+    normals: NDArray[np.float32],
+    face_normals: NDArray[np.float64],
+    triangles: NDArray[np.float64],
+    groups: NDArray[np.intp],
+) -> NDArray[np.float64]:
+    """How much each corner of a triangle weighs in the normal it shares, given the normals of equal shares.
+
+    With equal shares a large flat face leans at a fold it has with a narrow strip, and dips over its whole width to
+    meet that slope. A face with a corner that does not lean is flat, and may lean at the others only as far as suits
+    the smallest face there. The flattest corner counts most, as in the harmonic mean that keeps monotone curves from
+    overshooting (Fritsch and Butland, "A Method for Constructing Local Monotone Piecewise Cubic Interpolants", 1984).
+    Faces that lean alike at all corners, as round a tube, and faces of one size keep equal shares.
+    """
+    cross = np.linalg.norm(np.cross(normals, face_normals), axis=1)
+    lean = np.arctan2(cross, (normals * face_normals).sum(1)).reshape(-1, 3) + math.radians(_LEAST_LEAN_DEG)
+    whole = 3 / (1 / lean).sum(1, keepdims=True)
+    a, b, c = triangles.transpose(1, 0, 2)
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=1)[:, None]
+    area[area == 0] = np.inf
+    smallest = np.full(groups.max(initial=0) + 1, np.inf)
+    np.minimum.at(smallest, groups, area)
+    # Squared, or the dip would still grow with the size of the flat face.
+    size = (smallest[groups] / area) ** 2
+    shares: NDArray[np.float64] = 1 / (whole + np.maximum(lean - whole, 0) * size)
+    return shares
+
+
 @query(id="round_facets")
 def round_facets(geometry: Geometry, *, angle_deg: float = 60.0) -> tuple[Geometry, dict[str, Any]]:
     """Turn a low-poly surface into the smooth shape its shading suggests, as many small triangles.
@@ -105,11 +136,13 @@ def round_facets(geometry: Geometry, *, angle_deg: float = 60.0) -> tuple[Geomet
     For looking at a reference and measuring it: a game model is flat faces that only look round, and a line measured
     on it as it is picks up the flats and corners. A query and no step, since a reference has no place in a recipe.
     Edges that turn by more than `angle_deg` stay sharp. The normals are worked out from the points, since those stored
-    in game models are often edited. A border point that nearly meets a point of another part, within a hundredth of the
-    edges there, becomes one with it; join parts further apart first, with `mesh.combine(weld_tolerance_m=...)`.
-    Face columns such as `region/*` carry over; points are new, without UVs or weights. The report has `moved_m`, the
-    largest distance from a point of the input to the result, `moved_point`, the stable ID of that point, `joined`, how
-    many points moved to one of another part, and `faces`.
+    in game models are often edited. A large flat face stays flat beside a fold where narrower rows take the turn. It
+    does not if it is one row wide with a fold on both sides, or if the fold has faces of one size: that is taken for a
+    round shape, which at 50 degrees dips by a twentieth of the width of the face. A border point that nearly meets a
+    point of another part, within a hundredth of the edges there, becomes one with it; join parts further apart first,
+    with `mesh.combine(weld_tolerance_m=...)`. Face columns such as `region/*` carry over; points are new, without UVs
+    or weights. The report has `moved_m`, the largest distance from a point of the input to the result, `moved_point`,
+    the stable ID of that point, `joined`, how many points moved to one of another part, and `faces`.
     See also: `curve_trace`, `surface_section`, `skin.closest_points`, which measure on the result.
 
     >>> import math
@@ -128,7 +161,11 @@ def round_facets(geometry: Geometry, *, angle_deg: float = 60.0) -> tuple[Geomet
     corners = triangles.ravel().astype(np.intp)
     data = normals_kernel.polygon_corner_data(positions.astype(np.float64), corners, np.full(len(triangles), 3))
     groups = normals_kernel.position_groups(positions)[corners]
-    normals = normals_kernel.crease_corner_normals(data, groups, math.cos(math.radians(angle_deg)))
+    least_dot = math.cos(math.radians(angle_deg))
+    normals = normals_kernel.crease_corner_normals(data, groups, least_dot)
+    shares = _shares(normals, data.face_normal, positions[triangles].astype(np.float64), groups.reshape(-1, 3))
+    weighted = data.weighted * shares.reshape(-1, 1)
+    normals = normals_kernel.crease_corner_normals(replace(data, weighted=weighted), groups, least_dot)
     points, small = native.round_facets(positions, triangles, normals)
     parents = np.repeat(packing.triangle_faces(geometry), len(small) // max(len(triangles), 1))
     result = Geometry.polygons(points, small.ravel(), 3)
