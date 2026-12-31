@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import curve, hair, mesh, rig, simulate, skin, source
+from kata.algorithms import curve, hair, mesh, rig, simulate, skin, source, texture
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import strands
 from kata.kernels.spring import clearances
@@ -744,6 +744,25 @@ def test_isolation_keeps_sibling_chains_off_each_others_strands(isolate_by: str)
         joints = list(table.value[chain]["joints"])
         assert weight_of(blended, joints)[points].max() > 0.1
         assert weight_of(isolated, joints)[points].max() == 0
+
+
+def test_what_belongs_to_no_structure_leaves_the_points_of_a_named_line_alone() -> None:
+    def of(geometry: Geometry) -> list[int]:
+        return list(strands.structures(geometry.point, geometry.corner, geometry.face, geometry.edge))
+
+    points = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0], [2, 1, 0]], dtype=np.float32)
+    quads = Geometry.polygons(points, [0, 1, 2, 3, 1, 4, 5, 2], [4, 4])
+    line = np.array([[0, 1], [1, 4]], dtype=np.uint32)
+    named = quads.replace(edge={"point": line, "curve_structure": np.zeros(2, dtype=np.int32)})
+    expected = [0, 0, -1, -1, 0, -1]
+    assert of(named) == expected
+    ids = named.point["id"]
+    seamed, _ = texture.uv_unwrap(named, seams=[[1, 2]])
+    tagged, _ = mesh.tag_region(named, "side", line=[int(ids[1]), int(ids[2])])
+    for more in (seamed, tagged):
+        assert -1 in more.edge["curve_structure"]
+        assert of(more) == expected
+    assert of(quads.replace(face={"curve_structure": np.array([0, -1], dtype=np.int32)})) == [0, 0, 0, 0, -1, -1]
 
 
 def test_truncation_keeps_mirror_pairs_and_warns_about_lost_weight() -> None:
