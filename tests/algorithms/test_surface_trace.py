@@ -66,6 +66,43 @@ def test_round_facets_keeps_edges_sharper_than_the_angle() -> None:
     assert report["moved_m"] == pytest.approx(at_fold[1], rel=0.2)
 
 
+@pytest.mark.parametrize("row_mm", [16, 8, 4, 2, 1])
+@pytest.mark.parametrize("rise", [1, -1])
+def test_round_facets_keeps_a_flat_side_flat_beside_a_narrow_fold(row_mm: int, rise: int) -> None:
+    """A strip 1 mm wide turns by 50 degrees between two flat sides made of wider or narrower rows."""
+    half, full, count = math.radians(25), math.radians(50), 16 // row_mm
+    out = [(-row_mm * i, 0.0) for i in range(count, -1, -1)]
+    up = [
+        (math.cos(half) + row_mm * i * math.cos(full), math.sin(half) + row_mm * i * math.sin(full))
+        for i in range(count + 1)
+    ]
+    rows = [[[x / 1000, 0.004 * k, rise * z / 1000] for x, z in out + up] for k in range(5)]
+    smooth, _ = surface.round_facets(surface.subd_cage(rows))
+    place = smooth.point["position"]
+    assert np.abs(place[place[:, 0] < 0][:, 2]).max() < 5e-5
+
+
+def test_round_facets_follows_a_wave_through_its_flat_places() -> None:
+    """On rows of one size a flat place is where the bend changes its side, and no fold."""
+
+    def height(x: float, _y: float) -> float:
+        return 0.004 * math.sin(100 * x)
+
+    smooth, _ = surface.round_facets(_sheet(height, half=6, step=0.0067))
+    place = smooth.point["position"][np.abs(smooth.point["position"][:, :2]).max(1) < 0.033]
+    assert np.abs(place[:, 2] - 0.004 * np.sin(100 * place[:, 0])).max() < 5e-5
+
+
+def test_round_facets_keeps_the_shares_of_uneven_rows_round_a_tube() -> None:
+    """Rows that turn alike bend alike, however wide they are."""
+    turns = np.cumsum([0.4, 0.2] * 10) * math.tau / 6
+    tube = surface.subd_cage(
+        [[[0.03 * math.cos(a), 0.03 * math.sin(a), 0.01 * k] for a in turns] for k in range(4)], closed=True
+    )
+    radii = np.hypot(*surface.round_facets(tube)[0].point["position"][:, :2].T)
+    assert np.abs(radii - 0.03).max() < 1.2 * 0.03 * (1 - math.cos(0.2 * math.tau / 6))
+
+
 def test_line_passes_its_picks_and_lies_on_the_smooth_surface() -> None:
     turns = [0.1, 0.9, 1.7, 2.6]
     picks = [[0.03 * math.cos(a), 0.03 * math.sin(a), 0.02 + 0.005 * a] for a in turns]
