@@ -306,6 +306,7 @@ def region_edge_chain(
 ) -> tuple[list[int], bool]:
     """Point rows along `edge['region/<name>']` in order, and whether they close. See `region_edge_polyline`."""
     selected = _region_edges(geometry, region, label=label)
+    region = region.removeprefix(REGION_PREFIX)
     _, point_ids = _point_positions_and_ids(geometry, label=label)
     adj = _edge_region_adjacency(selected, point_ids, region=region, label=label)
     return _walk_edge_chain(adj, point_ids, region=region, label=label)
@@ -336,12 +337,12 @@ def _region_edges(geometry: Geometry, region: str, *, label: str) -> NDArray[np.
     mask = np.asarray(geometry.edge[key], dtype=bool)
     edge_pts = np.asarray(geometry.edge["point"])
     if mask.ndim != 1 or edge_pts.ndim != _EDGE_COLS or edge_pts.shape != (len(mask), _EDGE_COLS):
-        message = f"{label}: edge region {region!r} shape {mask.shape} does not match edge['point'] {edge_pts.shape}"
+        message = f"{label}: edge region {name!r} shape {mask.shape} does not match edge['point'] {edge_pts.shape}"
         raise ValueError(message)
 
     selected = np.asarray(edge_pts[np.flatnonzero(mask)], dtype=np.intp)
     if len(selected) == 0:
-        message = f"{label}: edge region {region!r} has no selected edges"
+        message = f"{label}: edge region {name!r} has no selected edges"
         raise ValueError(message)
     return selected
 

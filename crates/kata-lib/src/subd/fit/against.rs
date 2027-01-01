@@ -379,7 +379,15 @@ impl Goal<'_> {
             while let Some(first) = (next..walls.len()).find(|&i| walls[i].is_some()) {
                 let run = walls[first..].iter().map_while(|wall| *wall);
                 let apart = run.clone().map(|wall| wall.0).fold(0., f64::max);
+                let clear = run.clone().any(|wall| wall.2);
                 let last = first + run.count() - 1;
+                // If both walls are in reach, require a stretch of the guide, not a single noisy dip.
+                let start = &of_line[first];
+                let span = (of_line[last].home - start.home).abs() * self.lines[start.line].length();
+                if !clear && span < self.edge_at(&start.row) {
+                    next = last + 1;
+                    continue;
+                }
                 // On its way from one wall to the other a curve belongs to neither.
                 let on_its_way = |site: &&Site, end: usize| {
                     let way = walls[end].expect("one of the run").1;
@@ -427,13 +435,14 @@ impl Goal<'_> {
 
     /// Where a curve lies on a wall that faces away from a face of the cage beside it, how far the other side of that
     /// wall is, and which way the wall under the curve faces.
-    fn other_wall(&self, site: &Site, facing: &[Vec<DVec3>; 2]) -> Option<(f64, DVec3)> {
+    fn other_wall(&self, site: &Site, facing: &[Vec<DVec3>; 2]) -> Option<(f64, DVec3, bool)> {
         let edge = self.edge_at(&site.row);
-        let limit = (STRANGE * edge).max(OFF_TARGET_TOL * self.tolerance(&self.lines[site.line], &site.row));
+        let limit = (STRANGE * edge).max(OFF_TARGET_TOL * site.tolerance);
         let beside = |&face: &usize| {
             let (here, way) = self.wall(site, -facing[0][face])?;
             let (own, _) = self.wall(site, -way)?;
-            (here < limit && limit < own && facing[1][face].dot(way) < 0.).then_some((own, way))
+            // The reach can include both walls of a thin tip. The nearer one must face away.
+            (here < limit && here < own && facing[1][face].dot(way) < 0.).then_some((own, way, limit < own))
         };
         let q = self.lines[site.line].station(site.home);
         let found = site.faces.iter().filter_map(beside).max_by(|a, b| a.0.total_cmp(&b.0));
@@ -469,7 +478,7 @@ impl Goal<'_> {
             .collect();
         let whole = (!behind.is_empty()).then(|| {
             format!(
-                "most of these curves lies on a wall of the target that faces away from their row of the cage: {}. Is that meant, as where a rim rolls over? If not, draw them on the other side of that thin part",
+                "at least half the length of each of these curves lies on a target wall that faces away from its cage row: {}. Is that intended, as where a rim rolls over? If not, draw the curve on the other side of that thin part",
                 list(behind)
             )
         });

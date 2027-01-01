@@ -212,6 +212,22 @@ def distances(
     return report
 
 
+def warnings(report: Mapping[str, Any]) -> list[str]:
+    notes = []
+    tolerance = report["tolerance_m"]
+    for direction, target in (("forward", "reference"), ("reverse", "result")):
+        missed = report["whole"][direction].get("uncovered")
+        if missed and (tolerance is None or missed["max_m"] > tolerance):
+            notes.append(
+                f"overlay: {direction} samples beyond the open rim of the {target} are uncovered "
+                f"(up to {missed['max_m'] * 1000:.3g} mm) and excluded from max_m"
+            )
+    for name, segment in report.get("segments", {}).items():
+        if segment["angle_deg"] is None:
+            notes.append(f"overlay: could not measure the angle of segment {name!r}. Check its excluded sections")
+    return notes
+
+
 def compare(  # noqa: PLR0913
     models: Mapping[str, Model],
     look: Mapping[str, Any],

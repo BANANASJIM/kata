@@ -582,6 +582,7 @@ def test_overlay_reuses_coverage_and_marks_each_side_without_a_third_render() ->
     assert (b & ~a).any()
     whole = board.report.value["overlay"]["whole"]
     for direction in ("forward", "reverse"):
+        assert any(direction in w and "uncovered" in w for w in board.report.value["warnings"])
         assert whole[direction]["uncovered"]["max_m"] == 0.25
         assert whole[direction]["max_m"] == 0
     x, y = board.report.value["overlay"]["cells"]["front"]
@@ -667,6 +668,7 @@ def test_overlay_measures_common_sections_and_rejects_an_open_or_wide_one() -> N
     assert all(length is None for length in first["result"]["lengths_m"])
     assert angles["outside"]["angle_deg"] is None
     assert angles["outside"]["used"] == 0
+    assert any("outside" in w and "angle" in w for w in board.report.value["warnings"])
 
 
 @pytest.mark.gpu

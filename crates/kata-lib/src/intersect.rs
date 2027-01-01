@@ -231,14 +231,12 @@ fn segment_hits(a: &Surface, b: &Surface, a_fan: &FanNeighbors, b_fan: &FanNeigh
         } else {
             let interior =
                 fan_interior(a, a_fan[i as usize], sides_s, t) && fan_interior(b, b_fan[j as usize], sides_t, s);
-            let ends_s = interval_ends(s, sides_s, t, dominant_axis(normal_t));
-            let ends_t = interval_ends(t, sides_t, s, dominant_axis(normal_s));
             let kind = if interior {
                 SegmentKind::Cross
             } else {
                 SegmentKind::Edge
             };
-            overlap_sections(ends_s, ends_t, kind)
+            section_contact(s, sides_s, t, sides_t, kind)
         };
         match contact {
             Some(Contact::Area) => hits.coplanar.push([i, j]),
@@ -368,7 +366,9 @@ fn interval_ends(triangle: [Point; 3], heights: [f64; 3], other: [Point; 3], axi
     [ends.next(), ends.next()]
 }
 
-fn overlap_sections(a: [Option<IntervalEnd>; 2], b: [Option<IntervalEnd>; 2], kind: SegmentKind) -> Option<Contact> {
+fn section_contact(s: [Point; 3], hs: [f64; 3], t: [Point; 3], ht: [f64; 3], kind: SegmentKind) -> Option<Contact> {
+    let a = interval_ends(s, hs, t, dominant_axis(triangle_normal(t)));
+    let b = interval_ends(t, ht, s, dominant_axis(triangle_normal(s)));
     match (a, b) {
         ([Some(lo), Some(hi)], _) | (_, [Some(lo), Some(hi)]) => {
             Some(Contact::Segment([lo.position(), hi.position()], kind))
@@ -605,6 +605,15 @@ fn edge_sides<T: Into<f64> + Copy>(from: Coord3D<T>, to: Coord3D<T>, [a, b, c]: 
 }
 
 impl Surface {
+    /// Endpoints for a pair already classified as a strict crossing.
+    pub(crate) fn crossing_segment(&self, [i, j]: [u32; 2]) -> Option<[DVec3; 2]> {
+        let [s, t] = [i, j].map(|face| corners(&self.0, face));
+        match section_contact(s, plane_sides(s, t), t, plane_sides(t, s), SegmentKind::Cross) {
+            Some(Contact::Segment(ends, _)) => Some(ends),
+            _ => None,
+        }
+    }
+
     fn penetrations<'a>(&'a self, other: Option<&'a Self>) -> impl Iterator<Item = ([u32; 2], f64)> + 'a {
         let (a, b) = (&self.0, &other.unwrap_or(self).0);
         // A strict piercing needs overlap along every axis. Boxes that only meet at a boundary

@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::DVec3;
 use kata_model::{Mesh, Sets};
 
-use super::{Goal, Site, crossings, double, guard::TIGHT};
+use super::{Goal, Site, crossings, guard::TIGHT};
+use crate::bvh::Aabb;
 use crate::intersect::{self_intersecting_faces, surface};
 use crate::mesh::position_remap;
 use crate::subd::curve::project_segment;
@@ -32,41 +33,24 @@ pub(super) fn seams(target: &Mesh) -> Vec<[DVec3; 2]> {
     let Some(whole) = surface(&target.positions, &target.indices) else {
         return Vec::new();
     };
-    let corners = |k: u32| target.indices[k as usize].map(|i| double(target.positions[i as usize]));
-    let passes = self_intersecting_faces(&whole, 0.).crossing.into_iter();
-    let apart = passes.filter(|[a, b]| pieces[*a as usize] != pieces[*b as usize]);
-    apart.filter_map(|[a, b]| shared(corners(a), corners(b))).collect()
-}
-
-/// The stretch that two triangles which pass through each other share.
-fn shared(a: [DVec3; 3], b: [DVec3; 3]) -> Option<[DVec3; 2]> {
-    let ends: Vec<_> = pierced(a, b).chain(pierced(b, a)).collect();
-    let from = *ends.first()?;
-    let far = ends
-        .iter()
-        .copied()
-        .max_by(|p, q| p.distance(from).total_cmp(&q.distance(from)))?;
-    Some([from, far])
-}
-
-/// Where the edges of one triangle go through another.
-fn pierced(edges: [DVec3; 3], [a, b, c]: [DVec3; 3]) -> impl Iterator<Item = DVec3> {
-    let up = (b - a).cross(c - a);
-    (0..3).filter_map(move |k| {
-        let (p, q) = (edges[k], edges[(k + 1) % 3]);
-        let [from, to] = [p, q].map(|p| (p - a).dot(up));
-        if from * to > 0. || from.total_cmp(&to).is_eq() {
-            return None;
-        }
-        let place = p.lerp(q, from / (from - to));
-        let within = [(a, b), (b, c), (c, a)]
-            .iter()
-            .all(|(s, e)| (*e - *s).cross(place - *s).dot(up) >= 0.);
-        within.then_some(place)
-    })
+    self_intersecting_faces(&whole, 0.)
+        .crossing
+        .into_iter()
+        .filter(|[a, b]| pieces[*a as usize] != pieces[*b as usize])
+        .filter_map(|pair| whole.crossing_segment(pair))
+        .collect()
 }
 
 impl Goal<'_> {
+    /// Limit samples lie inside the control bounds. Include a full edge for the reach of a seam.
+    pub(super) fn near_seam(&self, x: &[DVec3]) -> bool {
+        if self.seams.is_empty() {
+            return false;
+        }
+        let room = Aabb::from_points(x.iter().copied()).padded(self.edge * self.whole.size);
+        self.seams.iter().any(|&line| room.overlaps(Aabb::from_points(line)))
+    }
+
     /// Pairs of cage faces on the target that came through each other in the pull. Where curves hold both, as the lips,
     /// they say how the two meet. Looked for one step finer than the pull does, for a drawing shows it.
     pub(super) fn came_through(
@@ -81,6 +65,8 @@ impl Goal<'_> {
             .map(|&patch| self.patches[patch].weight > 0.)
             .collect();
         let drawn: BTreeSet<_> = sites.iter().flat_map(|site| &site.faces).collect();
+        #[cfg(test)]
+        super::tests::FINE_CHECKS.update(|n| n + 1);
         let surface = self.cage.surface(level + 1, Vec::new(), false)?;
         let triangles = crossings::Triangles::new(&surface.faces, |f| surface.parents[f], |_, owner| laid[owner])?;
         let passing = |x| triangles.pairs(&surface.positions(x));

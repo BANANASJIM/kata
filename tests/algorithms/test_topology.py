@@ -1904,5 +1904,10 @@ def test_cage_topology_maps_mixed_face_sizes_and_rejects_an_unrelated_view() -> 
             assert fine["cage_face_ids"][child] == (20 if ids.index(child) < 28 else 30)
     with pytest.raises(ValueError, match="surface"):
         topo.cage_topology(cage, _grid(4))
+    moved = cage.replace(point={"position": cage.point["position"] + [0, 0, 1]})
+    with pytest.raises(ValueError, match="surface"):
+        topo.cage_topology(moved, view)
+    with pytest.raises(ValueError, match="surface"):
+        topo.cage_topology(cage, view.replace(face={"id": view.face["id"][::-1]}))
     with pytest.raises(ValueError, match="level"):
         topo.cage_topology(cage, view, level=2)

@@ -373,7 +373,8 @@ def sheet(  # noqa: PLR0913
     the same perpendicular planes, the number `used`, and both distances at their ray hits. `excluded` lists open,
     clipped, unusually wide or off-branch sections with radial `lengths_m` and `face_ids` (None for misses).
     A reference ring votes for a branch by its nearest result faces. Too few shared sections give None for the
-    angle. `over_angle` names every segment exceeding `angle_limit_deg`.
+    angle. `over_angle` names every segment exceeding `angle_limit_deg`. The sheet's `warnings` name segments
+    without a measured angle and uncovered samples exceeding the tolerance (any uncovered if none is given).
 
     To align models, give settings by model name, e.g. `rows={"mine": {"origin": [0, 0.2, 0], "scale": 2}}`.
     A row shows `(point - origin) * scale` in the common frame. The origin defaults to zero metres, the positive
@@ -442,6 +443,7 @@ def sheet(  # noqa: PLR0913
     paper, pictures = _compose(models_by_name, cameras, drawing, _columns(len(cameras), row_count, shape), comparison)
     if comparison:
         told["overlay"] = comparison
+        drawing.told["warnings"].extend(deviations.warnings(comparison))
     states: dict[str, dict[str, str]] = {}
     for cell, picture in pictures.items():
         states.setdefault(cell.model, {})[cell.view] = "cached" if picture.cached else "drawn"

@@ -95,7 +95,9 @@ def _labels(slot: str, geometry: Geometry, selected: set[str]) -> Labels:
         if name not in selected:
             continue
         try:
-            points, closed = selection.region_edge_chain(geometry, name, label=f"{slot} line skipped")
+            points, closed = selection.region_edge_chain(
+                geometry, selection.REGION_PREFIX + name, label=f"{slot} line skipped"
+            )
         except ValueError as error:
             untraced[name] = str(error)
             continue

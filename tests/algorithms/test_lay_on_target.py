@@ -316,8 +316,9 @@ def test_a_curve_that_slips_to_the_other_side_of_a_thin_plate_lets_go_there() ->
     # Where most of it lies there it is followed, and the report asks whether that is meant.
     curves["front"]["points"] = edge(lambda y: 1 if y < -8 else -1)
     _, report = surface.subd_fit(cage, plate, settings={"backend": "cpu", "curves": curves, "tolerance_m": 1e-4})
-    (word,) = [word for word in report["warnings"] if "faces away from their row" in word]
-    assert "lies on a wall of the target that faces away from their row of the cage: front. Is that meant" in word
+    (word,) = [word for word in report["warnings"] if "half the length" in word]
+    assert "front" in word
+    assert "faces away" in word
 
 
 @pytest.mark.parametrize(
@@ -342,7 +343,7 @@ def test_how_much_of_a_curve_slips_is_told_by_its_length(rows: NDArray[Any], tur
     settings = {"backend": "cpu", "curves": curves, "tolerance_m": 1e-4}
     _, report = surface.subd_fit(cage, _slab((30, 40, 2), 31, 21), settings=settings)
     assert any("slip to the wall" in word for word in report["warnings"]) == left_out
-    assert any("most of these curves" in word for word in report["warnings"]) != left_out
+    assert any("half the length" in word for word in report["warnings"]) != left_out
 
 
 def _flap(degrees: float) -> tuple[NDArray[Any], NDArray[Any]]:
@@ -416,3 +417,36 @@ def test_pieces_that_pass_through_each_other_elsewhere_change_nothing() -> None:
     laid, report = surface.subd_fit(layer(-1.5, 60, 9), target, settings=inner)
     np.testing.assert_allclose(laid.point["position"][:, 2], 0, atol=1e-5)
     assert report["regions"]["unmarked"].get("beside", 0) == 0
+
+
+@pytest.mark.parametrize("tolerance", [None, 1e-4])
+@pytest.mark.parametrize(("thickness", "depth"), [(0.4, 0), (0.6, 0), (1, 0.35), (2.4, 0.25), (0.4, 0.65)])
+def test_a_curve_can_slip_between_walls_closer_than_a_cage_row(
+    thickness: float, depth: float, tolerance: float | None
+) -> None:
+    cage = _slab((30, 40, max(1.2, thickness * 1.3)), 9, 13)
+    plate = _slab((30, 40, thickness), 31, 21)
+    y = np.linspace(-20, 20, 41)
+    z = np.interp(y, [5, 8], [thickness / 2, thickness * (depth - 0.5)])
+    front = np.c_[np.full_like(y, 15), y, z] / 1e3
+    ids = cage.point["id"].reshape(13, -1)
+    curves = {"front": {"points": front.tolist(), "start": ids[:, 8]}}
+    settings: dict[str, Any] = {"backend": "cpu", "curves": curves}
+    if tolerance is not None:
+        settings["tolerance_m"] = tolerance
+    laid, report = surface.subd_fit(cage, plate, settings=settings)
+    assert any("slip to the wall" in word for word in report["warnings"]) == (depth < 0.5)
+    skin = surface.subd_evaluate(laid, level=2)[0].point["position"][: ids.size].reshape(13, -1, 3)
+    assert skin[:, 8, 2].min() > 0
+
+
+def test_an_isolated_dip_inside_both_wall_tolerances_keeps_the_guide() -> None:
+    cage = _slab((30, 40, 1.2), 9, 13)
+    plate = _slab((30, 40, 0.25), 31, 21)
+    y = np.linspace(-20, 20, 41)
+    z = np.full_like(y, 0.125)
+    z[12] = -0.1
+    front = np.c_[np.full_like(y, 15), y, z] / 1e3
+    curves = {"front": {"points": front.tolist(), "start": cage.point["id"].reshape(13, -1)[:, 8]}}
+    _, report = surface.subd_fit(cage, plate, settings={"backend": "cpu", "curves": curves})
+    assert not any("slip to the wall" in word for word in report["warnings"])

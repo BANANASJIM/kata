@@ -1061,7 +1061,9 @@ def _subd_evaluate(cage: Geometry, *, level: int, derivatives: bool) -> tuple[Ge
     mesh, report = native.subd_evaluate(packed, level, derivatives=derivatives)
     whole = dict(cage.whole)
     if parts := whole.get("part_ids"):
-        whole["part_ids"] = {name: {**record, "level": level} for name, record in parts.items()}
+        whole["part_ids"] = {
+            name: {**record, "levels": [*record.get("levels", ()), level]} for name, record in parts.items()
+        }
     if marks:
         # Every output polygon is a quad with two fan triangles.
         whole["landmarks"] = {
@@ -1590,6 +1592,8 @@ def subd_fit(  # noqa: PLR0913
     where that adds no fold to those of the pull.
 
     A target fit or a curve pull with `settle=True` slows down where a corner of a convex quad would turn back.
+    This can leave the ends of a single guide apart when closing lips. Keep the supporting curves returned by
+    `subd_curves` with `start`, or leave `settle` off for a deliberate fold and inspect the result.
     Check `topology.cage_topology` for any nonconvex quads left in the cage, independently of folded faces.
 
     **Stages**, seldom needed, go from coarse to fine. The `level` of the last one is that of the report. `bend` smooths
@@ -1973,6 +1977,9 @@ def subd_curves(
     `subd_fit(head, settings={"curves": {name: changed}, "reach_m": 0.02})`.
 
     Without `start` it reads all requested lines, for instance to draw a morph of a finished cage.
+    That checks the lines alone. Pulling them from a different pose can change the direction of a short finger
+    or toe even when every line fits. For replay, give the starting cage and the settings of the intended pull,
+    keep the added lines and check the resulting skin with `kata.sheet` using `overlay` and `segments`.
     See also: `subd_fit`, `curve_fit`, `topology.trace_loop`.
 
     >>> from kata.algorithms.surface import subd_cage, subd_fit
