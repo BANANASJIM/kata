@@ -20,9 +20,11 @@ if TYPE_CHECKING:
 
     from kata.kernels.mesh.seam import SeamMesh
 
+_MAT3_DIM = 3
 _MAT4_DIM = 4
 _TANGENT4_DIM = 4
 _UV_DIM = 2
+_IDENTITY_ROT_TOL = 1e-14
 _TIE_REL_TOL = 1e-3
 _TIE_ABS_TOL = 1e-6
 _MIN_ROT_TRACE = -1.0
@@ -51,6 +53,9 @@ def _fit_umeyama(
     sign = 1.0 if float(np.linalg.det(u @ vt)) >= 0.0 else -1.0
     diag = np.array([1.0, 1.0, sign], dtype=np.float64)
     rot = u @ np.diag(diag) @ vt
+    if float(np.max(np.abs(rot - np.eye(_MAT3_DIM)))) <= _IDENTITY_ROT_TOL:
+        # SVD of an axis-aligned covariance can leave sub-epsilon off-diagonal entries that shift exact 0 coordinates.
+        rot = np.eye(_MAT3_DIM, dtype=np.float64)
     if allow_scale:
         var_s = float(np.einsum("ij,ij->", cs, cs)) / n
         trace_ds = float(np.dot(diag, singular))

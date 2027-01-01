@@ -302,6 +302,18 @@ def test_clean_cuff_and_inherited_self_crossings_survive_blending() -> None:
         mesh.stitch_seam(host, crossed, align="rigid", mode="keep_split")
 
 
+def test_unrotated_symmetric_cuff_keeps_exact_identity_rotation_and_zero_planes() -> None:
+    host, part = _cuff(1.04, 1.04)
+    xyz = part.point["position"].copy()
+    xyz[:8, [0, 2]] *= 1.041
+    crossed = part.replace(point={"position": xyz})
+    result, report = mesh.stitch_seam(host, crossed, align="rigid", mode="keep_split")
+    np.testing.assert_array_equal(np.asarray(report["transform"])[:3, :3], np.eye(3))
+    zeros = crossed.point["position"][:, [0, 2]] == 0.0
+    assert np.any(zeros)
+    np.testing.assert_array_equal(result["part"].point["position"][:, [0, 2]][zeros], 0.0)
+
+
 def test_blending_ignores_existing_crossings_in_disconnected_geometry() -> None:
     host, part = _cuff(1.01, 1.01)
     other = Geometry.polygons(
