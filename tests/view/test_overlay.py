@@ -15,7 +15,7 @@ import kata
 from kata import view
 from kata.algorithms import mesh, surface, topology
 from kata.kernels import native
-from kata.view import overlay
+from kata.view import named, overlay
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -963,3 +963,12 @@ def test_cut_away_points_have_no_cage_lines_or_numbers(drawn: list[_Drawn]) -> N
     numbers = {_row(text) for text, _, _ in drawn[0].texts("cage0") if _is_mark(text)}
     assert numbers == {n for n in range(25) if n % 5 >= 2}
     assert drawn[0].lines("cage")[..., 0].min() >= 200
+
+
+def test_labels_distinguish_a_literal_region_prefix() -> None:
+    part = _panel(1, 0).replace(
+        edge={"point": [[0, 1], [2, 3]], "region/A": [True, False], "region/region/A": [False, True]}
+    )
+    lines = named.labels(["panel"], {"panel": part})["panel"].lines
+    assert set(lines["A"]) == {0, 1}
+    assert set(lines["region/A"]) == {2, 3}
