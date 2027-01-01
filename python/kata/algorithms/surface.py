@@ -1592,6 +1592,8 @@ def subd_fit(  # noqa: PLR0913
     where that adds no fold to those of the pull.
 
     A target fit or a curve pull with `settle=True` slows down where a corner of a convex quad would turn back.
+    This can leave the ends of a single guide apart when closing lips. Keep the supporting curves returned by
+    `subd_curves` with `start`, or leave `settle` off for a deliberate fold and inspect the result.
     Check `topology.cage_topology` for any nonconvex quads left in the cage, independently of folded faces.
 
     **Stages**, seldom needed, go from coarse to fine. The `level` of the last one is that of the report. `bend` smooths
