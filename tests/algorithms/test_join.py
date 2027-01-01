@@ -189,3 +189,29 @@ def test_part_ids_on_a_proximity_weld_restore_landmarks_and_reject_missing_faces
     trimmed, _ = mesh.extract_faces(out, faces=out.face["id"][:-1])
     with pytest.raises(ValueError, match="changed since the weld"):
         mesh.extract_faces(trimmed, part="tip")
+
+
+@pytest.mark.parametrize("separation", [1, 2, 4])
+def test_stitch_leaves_nearby_openings_independent(separation: int) -> None:
+    grid = surface.subd_cage([[[x, y, 0] for x in range(13)] for y in range(9)])
+    first, second = 4 * 12 + 3, 4 * 12 + 4 + separation
+    keep = np.delete(grid.face["id"], [first, second])
+    base, _ = mesh.extract_faces(grid, faces=keep)
+
+    def cap(face: int) -> Geometry:
+        rim = grid.point["position"][grid.corner["point"].reshape(-1, 4)[face]]
+        part: Geometry = surface.subd_cage([rim + np.array([0, 0, z]) for z in (0.2, 1, 2)], closed=True)
+        return part
+
+    one, two = cap(first), cap(second)
+    alone, _ = mesh.combine(stitch="base", base=base, a=one)
+    both, report = mesh.combine(stitch="base", base=base, a=one, b=two)
+    assert report["welded_points"] == 8
+    left = mesh.extract_faces(alone, part="a")[0]
+    right = mesh.extract_faces(both, part="a")[0]
+    np.testing.assert_array_equal(left.point["position"], right.point["position"])
+    reverse, _ = mesh.combine(stitch="base", base=base, a=one, b=two, order=["base", "b", "a"])
+    np.testing.assert_array_equal(
+        mesh.extract_faces(both, part="base")[0].point["position"],
+        mesh.extract_faces(reverse, part="base")[0].point["position"],
+    )

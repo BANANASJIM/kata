@@ -952,7 +952,7 @@ def combine(  # noqa: PLR0913
     To fit several parts already in place, name the host with `stitch`. Each part's closest pair of open rims
     must have equal counts. Opposite winding and the best cyclic shift determine the weld. Only those points
     are joined. The host comes first and keeps its IDs. The rims meet halfway. The change fades over up to six
-    rows on each side. The fit also smooths unbranched strips, which moves no point by more than the gap. The next
+    rows on each side, stopping halfway to other host openings. Smoothing moves each point by at most the gap. The next
     row stays fixed. Rims further apart than the opening is wide are refused, and a quarter of that gives a warning.
     With `mirror=True`, supply one side (such as `hand.L`) and its missing partner follows across X=0. A part
     without a side such as `head` joins once. For a rigid or similarity fit or explicit loops see `stitch_seam`.

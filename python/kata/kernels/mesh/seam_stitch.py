@@ -63,7 +63,7 @@ def _select_and_orient_loops(
     host: SeamMesh,
     part: SeamMesh,
     opts: SeamStitchOptions,
-) -> tuple[list[list[int]], list[list[int]], list[int], list[int]]:
+) -> tuple[list[list[int]], list[list[int]], list[int], list[int], list[list[int]]]:
     faces_h = mesh_topology.polygon_faces(host.corner, host.face)
     faces_p = mesh_topology.polygon_faces(part.corner, part.face)
     resolve_h, resolve_p = opts.explicit_loops
@@ -82,7 +82,7 @@ def _select_and_orient_loops(
     loop_h, loop_p = mesh_topology.oriented_rims(
         (host, faces_h, loop_h), (part, faces_p, raw_p), fit=opts.align != "none"
     )
-    return faces_h, faces_p, loop_h, loop_p
+    return faces_h, faces_p, loop_h, loop_p, open_h
 
 
 def _check_loop_counts(n_h: int, n_p: int, *, mode: str, check_subd: bool) -> None:
@@ -421,7 +421,7 @@ def stitch_seam_tables(
     opts: SeamStitchOptions,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Align, blend, unify normals/skin/UVs, and optionally weld `part` onto `host` along a boundary loop."""
-    faces_h, faces_p, loop_h, loop_p = _select_and_orient_loops(host, part, opts)
+    faces_h, faces_p, loop_h, loop_p, open_h = _select_and_orient_loops(host, part, opts)
     if len(loop_h) != len(loop_p):
         return _stitch_parity_split(host, part, (faces_h, faces_p), (loop_h, loop_p), opts)
 
@@ -443,7 +443,7 @@ def stitch_seam_tables(
     notes: list[str] = []
     if opts.mode == "combine":
         notes = seam_profile.check_gap(gap_before, pos_h0[loop_h])
-        band_h = seam_profile.band(faces_h, loop_h)
+        band_h = seam_profile.band(faces_h, loop_h, open_h)
         band_p = seam_profile.band(faces_p, matched_p)
     else:
         band_h = mesh_seam_sync.bfs_transition_rings(faces_h, loop_h, opts.transition_rings)

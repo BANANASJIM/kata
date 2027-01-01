@@ -30,9 +30,31 @@ def check_gap(gap: float, rim: NDArray[np.float64]) -> list[str]:
     return [f"{message}, and both sides were stretched to meet. Check the placement"] if gap > _WIDE_GAP * width else []
 
 
-def band(faces: list[list[int]], loop: list[int]) -> RingBand:
+def band(faces: list[list[int]], loop: list[int], openings: list[list[int]] | None = None) -> RingBand:
     """Include one fixed row for the last tangent, also on short pieces."""
     rows = bfs_transition_rings(faces, loop, _TRANSITION_RINGS + 1)
+    if openings and len(openings) > 1 and len(rows.rings) > 1:
+        # Keep a fixed row between fits, even if the other opening has yet to be fitted.
+        others = {v for rim in openings for v in rim}.difference(loop)
+        nearby = bfs_transition_rings(faces, sorted(others), _TRANSITION_RINGS + 1)
+        distance = {v: i for i, ring in enumerate(nearby.rings) for v in ring}
+        active = set(loop)
+        fixed = []
+        for i, ring in enumerate(rows.rings[1:], 1):
+            inside = []
+            for v in ring:
+                parents = [u for u in rows.prev_neighbors[v] if u in active]
+                if not parents or v in others:
+                    del rows.prev_neighbors[v]
+                    continue
+                rows.prev_neighbors[v] = parents
+                if i == len(rows.rings) - 1 or distance.get(v, i + 2) <= i + 1:
+                    fixed.append(v)
+                else:
+                    inside.append(v)
+            active.update(inside)
+            rows.rings[i] = inside
+        rows.rings[-1] = fixed
     return RingBand(rows.rings, rows.prev_neighbors, max(0, len(rows.rings) - 2))
 
 
