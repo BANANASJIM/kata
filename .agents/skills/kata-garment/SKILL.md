@@ -57,6 +57,21 @@ skirt = build({"panels": encode(g, ids, rules), "thickness_mm": 0.8, "trim": {"r
 
 With a reference, `hold` the free edges in `approach`: the other side of the slit is close, and a point can jump to it.
 
+## Two garments to open
+
+[kata-presets](https://github.com/BANANASJIM/kata-presets) has a short jacket and a pleated skirt, the recipes `library/garment.start_jacket` and `library/garment.start_skirt`. They need no large files:
+
+```sh
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/BANANASJIM/kata-presets.git "$KATA/../kata-presets"
+```
+
+```python
+library = kata.Library("library", "path/to/kata-presets/library")
+c = kata.Character(library).use(library.get("garment.start_jacket"), id="jacket")  # the cloth is c["garment/shell"]
+```
+
+Its `docs/editing.md` shows how to move a fold.
+
 ## Put it on a character
 
 Build each garment, put it into your library, and add them all in one call:

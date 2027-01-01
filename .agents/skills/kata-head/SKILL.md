@@ -25,11 +25,17 @@ Kata prints two `StepWarning`s on the way: a line under the chin stays about 0.6
 2. `keep_curves` reads the named lines back from the surface of **your** head, and puts those into the recipe.
 3. `adjust` moves the curves near a place.
 
-**What this example is not.** Both heads are made by code and look like the block a hat maker uses: no eye openings, lips or ears. Kata does not come with start heads that have them yet. So for a real face you have two ways.
+**What this example is not.** Both heads are made by code and look like the block a hat maker uses: no eye openings, lips or ears. For a real face, use a start head from kata-presets or a head of your own.
 
-## With a library of start heads
+## With a start head
 
-If you have a Kata library with start heads, [head_match.py](scripts/head_match.py) finds the eye openings, lips, nose, chin and ears by itself and pulls them all at once:
+Six start heads with eye openings, lips and ears are in [kata-presets](https://github.com/BANANASJIM/kata-presets), as recipes in `library/head.start_<name>`. They need none of its large files:
+
+```sh
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/BANANASJIM/kata-presets.git "$KATA/../kata-presets"
+```
+
+Its README shows them and tells what each is good for. [head_match.py](scripts/head_match.py) finds the eye openings, lips, nose, chin and ears by itself and pulls them all at once:
 
 ```python
 import sys
@@ -42,13 +48,13 @@ from head_kit import SKIN, THREE, adjust, near, reference
 from head_match import match
 from model_parts import list_pieces, load
 
-library = kata.Library("path/to/start-heads/library")
+library = kata.Library(KATA.parent / "kata-presets/library")
 model = load("my-reference.glb")
 list_pieces(model)  # its parts, in mm
 list_pieces(model, "part/face", seams=True, picture="pieces.png")
 ref = reference(model, {"part/face": ["s0", "s2"]})  # the skin of the face, then ears and neck
 
-head = match("name", ref, library)  # the start head `head.start_name`
+head = match("nelly", ref, library)  # the start head `head.start_nelly`
 kata.save(head, "Mine.kata", cache="none")
 kata.sheet({"ref": ref, "mine": head[SKIN]}, THREE, overlay=("ref", "mine")).save("compare.png")
 ```
@@ -59,7 +65,7 @@ kata.sheet({"ref": ref, "mine": head[SKIN]}, THREE, overlay=("ref", "mine")).sav
 - Choose the start head by the shape of the face and the skull. Small differences go away, another kind of head does not.
 - A collar in place of a neck: `match(..., free=("neck",))`. Eye openings that are not clean: draw both lids and give them as `lids`. See [one line after the reference](references/shape.md#one-line-after-the-reference).
 
-A start head is a recipe asset `head.start_<name>` that fills the slot `start/cage`, with a `subd_fit` step called `<name>`. Its lines need the names that `head_match.py` uses, and the library an algorithm `head.skin`. If yours is built another way, use the next section.
+A start head is a recipe asset `head.start_<name>` that fills the slot `start/cage`, with a `subd_fit` step called `<name>`. Its lines need the names that `head_match.py` uses, and the library an algorithm `head.skin`. If you have one that is built another way, use the next section.
 
 ## With a head of your own
 

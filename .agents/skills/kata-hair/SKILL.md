@@ -44,6 +44,23 @@ c = revise_lock(c, "outer", "fringe2", A=a, B=b, T=t)
 
 All other locks stay as they are. Add `$KATA/.agents/skills/kata-hair/scripts` to `sys.path` to import `lines`.
 
+## A finished example to open
+
+[kata-presets](https://github.com/BANANASJIM/kata-presets) has a layered ponytail with braids on a real head, the recipe `library/hair.start_changli`. Open it to see how many locks a style needs, or change it into yours.
+
+```sh
+git lfs install  # needs Git LFS, https://git-lfs.com
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/BANANASJIM/kata-presets.git "$KATA/../kata-presets"
+git -C "$KATA/../kata-presets" lfs pull --include="library/hair*"
+```
+
+```python
+library = kata.Library("library", "path/to/kata-presets/library")
+c = kata.Character(library).use(library.get("hair.start_changli"), id="style")
+```
+
+Its `docs/editing.md` shows how to change one lock.
+
 ## Where the method comes from
 
 The three lines, the order of the layers and the narrow roots follow [three-line-hair](https://github.com/YILING0013/three-line-hair) by YILING0013 (MIT, © 2026 three-line-hair contributors). The scripts here are our own and use Kata alone.
