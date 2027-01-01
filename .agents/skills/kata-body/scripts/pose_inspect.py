@@ -43,8 +43,8 @@ def inspect_fit(cage: kata.Geometry, limit: kata.Geometry | None = None) -> dict
     for name, layer in (("control", report), ("limit", report["surface"])):
         out[name] = {
             "valid": layer["valid"],
-            "crossing": np.asarray(layer["crossing"]).tolist(),
-            "touching": np.asarray(layer["touching"]).tolist(),
+            "crossing": np.asarray(layer["crossing"], np.uint64).tolist(),
+            "touching": np.asarray(layer["touching"], np.uint64).tolist(),
             "concave": list(layer["nonconvex_face_ids"]),
         }
     out["clean"] = all(x["valid"] and not (x["crossing"] or x["touching"] or x["concave"]) for x in out.values())

@@ -68,6 +68,7 @@ def someone_else(library: kata.Library) -> tuple[dict[str, Any], dict[str, Any]]
 
     roots = {k: in_world(center(hand, f"{k}_root.L")[None])[0] for k in WRIST[1:]}
     joints = {"wrist": origin, **roots, "ankle": ankle, "toe": ankle + np.array([0, -80, 110])}
+    joints |= {k: center(body, f"{k}.L") for k in ("elbow", "knee")}
     joints = {k: _other_body(p[None])[0] / 1000 for k, p in joints.items()}
     neck, arch = (_other_body(marks[k][None])[0] / 1000 for k in ("neck", "arch"))
     return {"part/skin": skin, "joints": joints}, {"neck": tuple(neck), "arch": float(arch[1])}

@@ -125,8 +125,3 @@ def quadratic_fit(  # noqa: PLR0913, PLR0917
     sums = [np.bincount(row, weight * a * b, minlength=count) for a in terms.T[:6] for b in terms.T]
     both = np.stack(sums, 1).reshape(-1, 6, 7)
     return np.asarray(np.linalg.solve(both[:, :, :6] + np.eye(6) * ridge, both[:, :, 6:])[:, 0, 0])
-
-
-def leg_pressure(error: Array, station: Array) -> Array:
-    """Clothes may press a calf in. Loose ones must not draw it out."""
-    return np.where((station >= 0) & (station <= 1), np.minimum(error, 0.0), error)

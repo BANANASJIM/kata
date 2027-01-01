@@ -6,16 +6,17 @@ from typing import Any
 import numpy as np
 
 import kata
+from body_clothed import place_clothed
 from body_place import Marks, center, place
 from body_solve import solve
-from body_surface import coverage, kept_plain
+from body_surface import coverage, kept_plain, unevenness
 from body_trim import detect_trim
 from kata.algorithms import mesh, surface
 from part_fit import SLOTS, draw, lay, load_neutral, starter
 from pose_branches import Array, moved, vertices, xyz
 from pose_fit import prepare_corners
 from pose_inspect import MEASURE, inspect_fit, safe_change
-from take_ref import Reference, geometry
+from take_ref import Reference, geometry, known
 
 Limb = tuple[str | Path, Reference]
 
@@ -73,13 +74,16 @@ def fit_body(  # noqa: PLR0913
     neck: tuple[float, float, float],
     arch: float,
     start: str = "body.neutral",
+    elbow: str | None = None,
+    knee: str | None = None,
     thickness_m: float = 0.00165,
 ) -> tuple[kata.Character, dict[str, Any]]:
     """A whole body on `ref`, smooth in `body/skin`, with its curves in `body/curves`, `hand/curves`, `foot/curves`.
 
     `hand` and `foot`: a start and the left limb taken with `reference(..., wrist=...)` or `ankle=`. `neck`: the middle
     of the neck opening; `arch`: the height of the top of the gap between the legs; both in metres, feet at 0.
-    `start`: a body of the same cage as `body.neutral`. `thickness_m`: how far under the clothes the skin lies.
+    `start`: a body of the same cage as `body.neutral`. Where `ref` has clothes, name its left `elbow` and `knee` joint.
+    `thickness_m`: how far under the clothes the skin lies.
     `report["regions"]` tells the measured points from the inferred ones.
     """
     if not (np.isfinite(thickness_m) and thickness_m >= 0):
@@ -87,6 +91,11 @@ def fit_body(  # noqa: PLR0913
         raise ValueError(message)
     if ref.skin is None:
         message = "No measured skin. Mark at least one exposed region."
+        raise ValueError(message)
+    bend_names = {key: name for key, name in (("elbow", elbow), ("knee", knee)) if name is not None}
+    dressed = bool(ref.mesh.face["region/limit"].any())
+    if dressed and len(bend_names) < 2:
+        message = "Name the left elbow and knee joint: under clothes nothing else shows where they are."
         raise ValueError(message)
     h, hand_report = _limb("hand", hand, library)
     f, foot_report = _limb("foot", foot, library)
@@ -96,15 +105,21 @@ def fit_body(  # noqa: PLR0913
         "neck": np.asarray(neck) * 1000,
         "arch": np.array([0, arch * 1000, 0]),
     }
+    bends = {key: ref.joints[known(name, ref.joints, "joint")] * 1000 for key, name in bend_names.items()}
     ref, trimmed = detect_trim(ref, marks["neck"][1])
     own = library.get(start).content
-    placed = place(own, ref.mesh, marks)
+    placed = place_clothed(own, ref, marks | bends, 1000 * thickness_m) if dressed else place(own, ref.mesh, marks)
     core, checks = solve(placed, ref, own, marks, h, thickness=1000 * thickness_m)
     core, checks["rollback"] = safe_change(placed, core, mirror=True)
+    p = xyz(core)
+    hidden = (coverage(ref, p) != MEASURE) & (coverage(ref, p * [-1, 1, 1]) != MEASURE)
+    checks["hidden_shape"] = unevenness(p, xyz(own), vertices(own), hidden)
     c = _build({"body": core, "hand.L": h, "foot.L": f}, library)
     v = geometry(c, "body/skin")
     seen = _measured(v, ref, marks, hand[1], foot[1])
-    report = inspect_fit(geometry(c, "body/whole"), v) | {
+    whole = geometry(c, "body/whole")
+    checks |= {f"{key}_off_mm": float(np.linalg.norm(center(whole, key + ".L") - at)) for key, at in bends.items()}
+    report = inspect_fit(whole, v) | {
         "surface_checks": checks,
         "hand": hand_report,
         "foot": foot_report,

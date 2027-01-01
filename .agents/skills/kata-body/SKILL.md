@@ -89,12 +89,16 @@ body, report = fit_body(
     foot=("foot.neutral", reference(model, skin, ankle=ankle)),
     neck=(0, 1.41, -0.02),  # middle of the neck opening
     arch=0.88,  # height of the top of the gap between the legs
+    elbow="lower_arm.L",  # these two only if it has clothes
+    knee="lower_leg.L",
 )
 ```
 
 - Feet stand at y = 0, and the body is the same on both sides of x = 0. The arms may be anywhere from 15° off the trunk to straight out.
 - Skin you can see goes into the first selection. Clothes go into `limit`: the body stays under them and never takes on their shape. Leave out belts, frills and anything that stands off.
-- Clothes are the weak side. The example wears simple ones made by code. On one game character with most of the torso covered, `fit_body` stopped with "Neither the posed cage nor its fit is safe": the start was too far off. Give `start=` a body from your library that is closer in build and stance, and look at the shoulders and the back before you trust a clean report.
+- **For a dressed body, also name the left `elbow="lower_arm.L"` and `knee="lower_leg.L"` joint.** Clothes hide where limbs bend. The fit brings the joints of the start there first, sizes it in whole rings to the skin and under the clothes, and follows the skin last. So the start need not be close in build. What clothes hide keeps the form of the start: for another form, give `start=` another body of the same cage. For now that has to be one stored as a mesh, as `body.neutral` is. `body.start` and the others stored as recipes are not taken yet.
+- Skin under clothes stays plain, and within about 2 cm of a hem or a band, skin is followed only loosely, since clothes press into it. The same goes for about 5 cm where the skin of a model ends under clothes. Where a stocking or sleeve is as thin as skin, take it as skin: as clothes, it leaves the limb a few millimetres too slim. Loose sleeves leave the arm as strong as that of the start.
+- If one limb is bare and the other is dressed or squeezed by a band, the better side is used for both.
 - Where one part holds both, give `classify=`, a function that returns 2 (skin), 1 (clothes) or 0 (ignore) for each face.
 - A hidden hand or foot: give `reference(..., limit=..., wrist=...)` without skin. The neutral one is put there.
 - `hand=("hand.kata", ref)` takes a hand that you fitted before.
@@ -138,6 +142,8 @@ Read [how to compare](../kata/references/compare.md), then [what to look at on a
 | --- | --- |
 | `clean` | No face of the cage or the smooth surface crosses, touches or folds. If false, see `control` and `limit`. It says nothing about the shape: a pinched thigh is clean too |
 | `p95`, `max_detail` | Millimetres from the reference: 95 % of the surface, and the worst nail, tip or web. Half a millimetre and one millimetre are good |
+| `surface_checks["hidden_shape"]` | `even: False`: under the clothes is a lump or dent that the start does not have. `clean` cannot see those. Look at `bulge_at_mm` and `dent_at_mm` in side light. The chest, the armpit and the nape differ most between good bodies |
+| `surface_checks["elbow_off_mm"]`, `["knee_off_mm"]` | From the middle of our elbow and knee to the joints you named. Up to ten is usual, as joints do not sit in the middle of the limb |
 | `angles` | Degrees between each bone and the reference. Above one or two, look from the side |
 | `wrong_tip_samples` | Above 0: a finger may lie on its neighbour |
 | `rollback` | `local_steps` above 0: some places folded and were taken back. Look for a dent, often at the nape of a short neck. `reverted: True`: the whole pull went wrong and you see the start, only posed |

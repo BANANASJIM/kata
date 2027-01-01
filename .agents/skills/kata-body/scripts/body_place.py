@@ -32,7 +32,14 @@ def marks_of(g: kata.Geometry) -> Marks:
     }
 
 
-class _Cuts:
+def level_neck(g: kata.Geometry, marks: Marks) -> kata.Geometry:
+    """`g` with its neck opening level at the height of the mark."""
+    p = g.point["position"].copy()
+    p[ring(g, "neck"), 1] = marks["neck"][1] * 0.001
+    return g.replace(point={"position": p})
+
+
+class Cuts:
     """Places round trunk, shoulders, arms and legs that mean the same on any body, found by cutting it across."""
 
     TURN = np.radians(np.arange(0, 360, 45))
@@ -168,8 +175,8 @@ def place(start: kata.Geometry, target: kata.Geometry, marks: Marks) -> kata.Geo
     Where clothes hide a part, its middle is taken from them and its girth from the start.
     """
     smooth, _ = surface.subd_evaluate(start, level=1)
-    own = _Cuts(smooth, marks_of(start))
-    other = _Cuts(target, marks, own.share)
+    own = Cuts(smooth, marks_of(start))
+    other = Cuts(target, marks, own.share)
     size = other.height / own.height
     source, goal = [], []
     for name in [k for k in own.rings if k in other.rings]:
@@ -185,6 +192,4 @@ def place(start: kata.Geometry, target: kata.Geometry, marks: Marks) -> kata.Geo
     p, q = (np.vstack([a, a[sides] * [-1, 1, 1]]) for a in (p, q))
     g: kata.Geometry
     g, _ = deform.rbf_warp(start, p * 0.001, q * 0.001, kernel="biharmonic", smoothing=0.0008)
-    out = g.point["position"].copy()
-    out[ring(g, "neck"), 1] = marks["neck"][1] * 0.001
-    return g.replace(point={"position": out})
+    return level_neck(g, marks)
