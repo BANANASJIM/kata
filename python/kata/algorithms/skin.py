@@ -5,8 +5,8 @@ import operator
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from typing import Annotated, Any, Literal, NamedTuple, NotRequired, TypedDict
+from dataclasses import dataclass, replace
+from typing import Annotated, Any, Literal, NamedTuple, NotRequired, Required, TypedDict
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -31,6 +31,7 @@ from kata.kernels import spring as spring_kernel
 from kata.kernels import strands as strand_kernel
 from kata.kernels.cage import split_components
 from kata.kernels.mesh import extract as mesh_extract
+from kata.kernels.mesh import mirror as mesh_mirror
 
 _INFLUENCES = 4
 _PackedLimit = Annotated[int, Range(ge=1, le=_INFLUENCES)]
@@ -841,11 +842,27 @@ def strand_trial(  # noqa: PLR0913
     return Data(depths), {"inside": inside, "warnings": told}
 
 
-def _beyond(geometry: Geometry, joint: str, line: NDArray[np.intp], toward: NDArray[Any]) -> NDArray[np.bool_]:
+class Blend(TypedDict, total=False):
+    """A wide blend for `bind_lines`, as at a shoulder, a hip or a spine, where no one line is the place that bends.
+
+    The joint has all past the closed line `all_past`. Before it, its share falls to nothing over `width_m`, measured
+    along the surface, or up to the points of `none_at`: lines, face regions, landmarks or IDs, however far they are.
+    Give either, or both where one side is to blend less far, as under an arm. Points of `none_at` past the line do not
+    count. A joint can have the line of a joint above it, as an upper arm and its collarbone: it takes all past the
+    line, and each blends before it in its own way.
+    """
+
+    all_past: Required[str | Sequence[str] | selection.Row]
+    width_m: Positive
+    none_at: str | Sequence[str | int] | selection.Selector | selection.Row
+
+
+def _beyond(
+    geometry: Geometry, links: mesh_extract.FaceLinks, joint: str, line: NDArray[np.intp], toward: NDArray[Any]
+) -> NDArray[np.bool_]:
     """The points past a closed line of point row pairs, on the side of it that `toward` points to, with the line."""
-    tables = transfer.tables(geometry)
     try:
-        far = mesh_extract.mask_past_line(tables, line, toward)
+        far = mesh_extract.mask_past_line(transfer.tables(geometry), links, line, toward)
     except ValueError as err:
         message = f"lines[{joint!r}]: {err}; a joint bends at a line that goes all the way round"
         raise ValueError(message) from err
@@ -935,19 +952,102 @@ class _Bend:
     line: NDArray[np.intp]
     beyond: NDArray[np.bool_]
     share: NDArray[np.float64]
+    helper: int | None = None
+    wide: bool = False
+
+
+def _given(bend: _Bend) -> list[tuple[int, NDArray[np.float64]]]:
+    """What a bend gives to its joint, and to the helper that turns half as far: half of it half way."""
+    if bend.helper is None:
+        return [(bend.joint, bend.share)]
+    return [(bend.joint, bend.share**2), (bend.helper, 2 * bend.share * (1 - bend.share))]
+
+
+def _apart_from_each_other(level: Sequence[_Bend]) -> list[_Bend]:
+    """Bends side by side, such as two fingers, without the share of one in what lies past the line of another."""
+    inner = []
+    for bend in level:
+        inside = bend.beyond.copy()
+        inside[bend.line] = False
+        inner.append(inside)
+    taken = np.any(inner, axis=0)
+    return [replace(bend, share=np.where(taken & ~own, 0, bend.share)) for bend, own in zip(level, inner, strict=True)]
+
+
+def _wide_share(
+    geometry: Geometry, name: str, blend: Mapping[str, Any], line: NDArray[np.intp], beyond: NDArray[np.bool_]
+) -> NDArray[np.float64]:
+    """The share of each point before a line, falling over a width and up to points that have none."""
+    if unknown := blend.keys() - Blend.__annotations__.keys():
+        message = f"lines[{name!r}] has unknown fields {sorted(unknown)}; a blend takes {list(Blend.__annotations__)}"
+        raise ValueError(message)
+    ramp = np.ones(len(beyond))
+    if "width_m" in blend:
+        seeds = geometry.point["position"][np.unique(line)]
+        away = np.where(beyond, 0, native.heat_distance(packing.surface(geometry), seeds))
+        ramp = np.clip(1 - away / blend["width_m"], 0, 1)
+    if "none_at" in blend:
+        none = _free_points(geometry, name, blend["none_at"], beyond)
+        ramp = np.minimum(ramp, _harmonic_share(geometry, beyond, none))
+    return np.asarray(ramp * ramp * (3 - 2 * ramp), dtype=np.float64)
+
+
+def _harmonic_share(geometry: Geometry, beyond: NDArray[np.bool_], none: NDArray[np.intp]) -> NDArray[np.float64]:
+    """The share of each point between those past a line and those that have none, as even as the surface allows."""
+    groups = [("all", np.flatnonzero(beyond).tolist()), ("none", none.tolist())]
+    mesh = {
+        "positions": geometry.point["position"],
+        "point_ids": geometry.point["id"],
+        "indices": packing.triangles(geometry),
+        "polygon_sizes": geometry.face["size"],
+    }
+    weights, _ = native.geodesic_weights(mesh, groups, weld=True, geodesic_band_m=None)
+    return np.asarray(weights, dtype=np.float64)[:, 0]
+
+
+def _free_points(geometry: Geometry, name: str, given: Any, beyond: NDArray[np.bool_]) -> NDArray[np.intp]:
+    label = f"lines[{name!r}]['none_at']"
+    wanted = selection.point_ids(geometry, given, label=label, allow_face_regions=True)
+    rows, _ = selection.lookup_ids(geometry.point["id"], wanted, label=label, allow_empty=False)
+    before = np.asarray(rows[~beyond[rows]], dtype=np.intp)
+    if not len(before):
+        message = f"{label} lies past the line of this joint, where it has all; take points before the line"
+        raise ValueError(message)
+    return before
 
 
 def _bends(
-    geometry: Geometry, skeleton: Skeleton, lines: Mapping[str, str | Sequence[str]], rows: int
+    geometry: Geometry,
+    skeleton: Skeleton,
+    lines: Mapping[str, str | Sequence[str] | selection.Row | Blend],
+    rows: int | Mapping[str, int],
+    helpers: Mapping[str, str],
 ) -> dict[str, _Bend]:
+    if not isinstance(rows, int) and (strange := rows.keys() - lines.keys()):
+        message = f"rows are for {sorted(strange)}, which have no line here; lines are for {list(lines)}"
+        raise ValueError(message)
+    follows = {source: skin_kernel.joint_index(skeleton.names, name) for name, source in helpers.items()}
+    if unknown := follows.keys() - lines.keys():
+        message = f"helpers follow {sorted(unknown)}, which have no line here; lines are for {list(lines)}"
+        raise ValueError(message)
+    links = mesh_extract.face_links(transfer.tables(geometry))
     found = {}
     for name, given in lines.items():
         joint = skin_kernel.joint_index(skeleton.names, name)
-        ids, closed = selection.chain_ids(geometry, given, label=f"lines[{name!r}]")
+        blend: Mapping[str, Any] = given if isinstance(given, Mapping) and "all_past" in given else {"all_past": given}
+        past = blend["all_past"]
+        ids, closed = selection.chain_ids(geometry, past, label=f"lines[{name!r}]")
         line = transfer.pairs_along(packing.id_rows(geometry.point["id"], np.asarray(ids, np.uint64)), closed=closed)
-        beyond = _beyond(geometry, name, line, _toward(skeleton, joint))
-        label = given if isinstance(given, str) else " + ".join(map(str, given))
-        found[name] = _Bend(joint, label, np.unique(line), beyond, _blend(geometry, line, beyond, rows))
+        beyond = _beyond(geometry, links, name, line, _toward(skeleton, joint))
+        wide = len(blend) > 1
+        if wide:
+            share = _wide_share(geometry, name, blend, line, beyond)
+        else:
+            share = _blend(geometry, line, beyond, rows.get(name, 1) if isinstance(rows, Mapping) else rows)
+        label = past if isinstance(past, str) else " + ".join(map(str, past))
+        if selection.is_row(past):
+            label = f"{past['rows']} rows from {past['beside']}"
+        found[name] = _Bend(joint, label, np.unique(line), beyond, share, follows.get(name), wide)
     return found
 
 
@@ -964,6 +1064,8 @@ def _odd_lines(geometry: Geometry, skeleton: Skeleton, bends: Mapping[str, _Bend
     told, far = [], []
     for name, bend in bends.items():
         above = next((up for row in _ancestors(skeleton, bend.joint) if (up := skeleton.names[row]) in bends), None)
+        if bend.wide:
+            continue
         if above is not None and np.array_equal(bend.beyond, bends[above].beyond):
             told.append(
                 f"{name}: its line {bend.label} is that of {above} above it in the skeleton, so the two share what "
@@ -1036,30 +1138,40 @@ def _apart(geometry: Geometry, bends: Mapping[str, _Bend]) -> list[dict[str, int
 
 
 @register(id="bind_lines")
-def bind_lines(
-    geometry: Geometry, skeleton: Skeleton, *, lines: Mapping[str, str | Sequence[str]], rows: NonNegativeInt = 1
+def bind_lines(  # noqa: PLR0913
+    geometry: Geometry,
+    skeleton: Skeleton,
+    *,
+    lines: Mapping[str, str | Sequence[str] | selection.Row | Blend],
+    rows: NonNegativeInt | Mapping[str, NonNegativeInt] = 1,
+    helpers: Mapping[str, str] | None = None,
+    mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Make skin weights from the lines where a part bends: fingers, toes, an elbow, a knee, a twist, a sleeve.
+    """Make skin weights for a body, a hand or a sleeve, from the lines where it bends: fingers, elbow, knee, spine.
 
-    `lines` gives each joint the named line, all the way round, across which it bends:
+    `lines` gives each joint the closed line across which it bends. What lies past the line goes with the joint, or
+    with one whose line lies further out:
 
-        lines = {"finger.L.index.01": "index_root.L", "finger.L.index.02": "index_pip.L", ...}
+        bind_lines(body, skeleton, lines={"shin.L": "knee.L", "foot.L": "ankle.L"}, rows={"shin.L": 3}, mirror=True)
 
-    What lies past the line goes with the joint, or with one whose line lies further out. The points of the line go
-    halfway, and `rows` rows on both sides blend. Weights follow the mesh and not the distance to a bone, so a thumb
-    takes nothing of the finger beside it; from 3 rows on, the blend of a finger reaches the roots of its neighbours.
-    Points before every line keep the weights they had, or without any go to the parent of the first joints.
-    A joint that no line goes round gets nothing here, such as the first bone of a thumb: bind first, then give it its
-    points with `skin_paint` and `smooth_weights`.
-    Weights stay through pulls, subdivision and mirroring: bind the cage once.
+    - **A hinge, such as a knee or a finger joint:** the name of a line, or a row beside one, `{"beside": "elbow.L",
+      "rows": 2, "toward": "biceps.L"}`. The points of the line go halfway, and `rows` rows on both sides blend.
+    - **A shoulder, a hip, a knuckle or a spine,** which blends over a wide area before the line: a `Blend`, such as
+      `{"all_past": "arm_top.L", "width_m": 0.08, "none_at": ["chest.L"]}`.
+    - **`helpers`,** as given to `rig.helper_joints`, takes up to half of the blend of the joint it follows, so that the
+      bend keeps its thickness.
+    - **`mirror=True`** does the other side as well, by the `.L` and `.R` in names.
 
-    A line belongs where the joint turns. The first joint of a finger turns at the knuckle, in the palm: a line further
-    out, at the web of the fingers, makes the palm side bulge and pinch when it bends.
+    Call it once for each part, from the trunk outward, to change one without the others: points before every line keep
+    the weights they had, or without any go to the parent of the first joints. Weights follow the mesh and not the
+    distance to a bone, and what is past a line takes nothing of the joint beside it, so a thumb stays out of the next
+    finger. A joint that no line goes round gets nothing, such as the first bone of a thumb: give it its points
+    with `skin_paint` and `smooth_weights`. Weights stay through pulls, subdivision and mirroring: bind the cage once.
 
-    The report has `ahead_m`, how far each line lies from its joint along the bone, below 0 before it: the nearer to 0
-    the better, and it warns of more than half the width of the line. It has `past`, how many points each joint leads,
-    and `apart`, the pieces that no line is on, such as a cuff or a nail of its own, by size and the ID of a point. It
-    also warns of a line that is not past the line of the joint above, or not around the bone of its joint.
+    A line belongs where the joint turns. The report has `ahead_m`, how far each line lies from its joint along the
+    bone, below 0 before it, `past`, how many points each joint leads, and `apart`, the pieces that no line is on, such
+    as a nail of its own, by size and the ID of a point. It warns of a line more than half its width from its joint, not
+    past the line of the joint above, or not around the bone of its joint.
     See also: `mesh.tag_region`, to name a line, `bind_chains`, which goes by distance, for hair and cloth.
     `look={"shader": "attribute", "attribute": "weight/<joint>"}` shows the weights of a joint.
 
@@ -1078,7 +1190,13 @@ def bind_lines(
     if not lines:
         message = "give lines as {joint: name of the line where it bends}"
         raise ValueError(message)
-    bends = _bends(geometry, skeleton, lines, rows)
+    helpers = helpers or {}
+    if mirror:
+        mesh_mirror.need_sides(lines)
+        lines, helpers = (mesh_mirror.swap_sides(given) | dict(given) for given in (lines, helpers))
+        if not isinstance(rows, int):
+            rows = {mesh_mirror.swap_side_name(name): count for name, count in rows.items()} | dict(rows)
+    bends = _bends(geometry, skeleton, lines, rows, helpers)
     warnings = _odd_lines(geometry, skeleton, bends)
     shares, told = _held_shares(geometry, skeleton)
     warnings += told
@@ -1095,10 +1213,14 @@ def bind_lines(
     # The shape says which line lies further out, not the skeleton: twist joints stand beside the hand they lead to.
     levels: defaultdict[int, list[_Bend]] = defaultdict(list)
     for bend in bends.values():
-        inside = (other for other in bends.values() if not (bend.beyond & ~other.beyond).any())
-        levels[sum(bool((other.beyond & ~bend.beyond).any()) for other in inside)].append(bend)
+        inside = [other for other in bends.values() if not (bend.beyond & ~other.beyond).any()]
+        above = _ancestors(skeleton, bend.joint)
+        levels[
+            sum(bool((other.beyond & ~bend.beyond).any()) or (bend.wide and other.joint in above) for other in inside)
+        ].append(bend)
     for _, level in sorted(levels.items()):
-        joints, taken = [bend.joint for bend in level], np.stack([bend.share for bend in level], axis=1)
+        given = [pair for bend in _apart_from_each_other(level) for pair in _given(bend)]
+        joints, taken = [joint for joint, _ in given], np.stack([share for _, share in given], axis=1)
         whole = taken.sum(axis=1, keepdims=True)
         shares *= np.maximum(1 - whole, 0)
         shares[:, joints] += taken / np.maximum(whole, 1)

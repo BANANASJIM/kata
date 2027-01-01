@@ -394,12 +394,85 @@ def _by_name(given: Any) -> list[Any] | None:
     return [given] if isinstance(given, str) else list(given)
 
 
+class Row(TypedDict):
+    """The closed row of edges `rows` rows beside the closed line `beside`, on the side where the line `toward` is."""
+
+    beside: str
+    rows: int
+    toward: str
+
+
+def is_row(value: Any) -> bool:
+    """Whether `value` is a mapping that gives a `Row`."""
+    return isinstance(value, Mapping) and "beside" in value
+
+
+def _polygon_edges(geometry: Geometry) -> NDArray[np.intp]:
+    """Point rows `(E, 2)` of all edges of the faces, each once."""
+    corners = np.asarray(geometry.corner["point"], dtype=np.intp)
+    ends = np.cumsum(geometry.face["size"], dtype=np.intp)
+    following = np.arange(1, len(corners) + 1)
+    following[ends - 1] = ends - geometry.face["size"]
+    return np.unique(np.sort(np.stack([corners, corners[following]], axis=1), axis=1), axis=0)
+
+
+def _row_edges(geometry: Geometry, row: Mapping[str, Any], *, label: str) -> NDArray[np.intp]:
+    """Point rows `(E, 2)` of the edges of a `Row`."""
+    if row.keys() != Row.__annotations__.keys():
+        message = f"{label}: a row takes {list(Row.__annotations__)}, got {sorted(row)}"
+        raise ValueError(message)
+    beside, toward, count = row["beside"], row["toward"], row["rows"]
+    if not is_int_element(count) or count < 1:
+        message = f"{label}: rows must be a whole number from 1, got {count!r}"
+        raise ValueError(message)
+    edges = _polygon_edges(geometry)
+
+    def grown(points: NDArray[np.bool_]) -> NDArray[np.bool_]:
+        out = points.copy()
+        out[edges[points[edges].any(axis=1)]] = True
+        return out
+
+    wall, goal, side = (np.zeros(len(geometry.point["id"]), dtype=bool) for _ in range(3))
+    wall[_region_edges(geometry, beside, label=label)] = True
+    goal[_region_edges(geometry, toward, label=label)] = True
+    side |= goal & ~wall
+    while (more := grown(side) & ~wall).sum() > side.sum():
+        side = more
+    around = grown(wall) & ~wall
+    if not (around & side).any() or not (around & ~side).any():
+        message = f"{label}: {beside!r} does not go all the way round between {toward!r} and the rest of the mesh"
+        raise ValueError(message)
+    taken, row_points = wall, wall
+    for number in range(1, count + 1):
+        row_points = grown(row_points) & side & ~taken
+        taken = taken | row_points
+        chosen = np.asarray(edges[row_points[edges].all(axis=1)], dtype=np.intp)
+        if not row_points.any() or not (np.bincount(chosen.ravel(), minlength=len(taken))[row_points] == 2).all():  # noqa: PLR2004
+            message = (
+                f"{label}: row {number} from {beside!r} toward {toward!r} is no longer one closed row of edges, as the "
+                f"mesh divides there; take {number - 1} or fewer, or count from another line"
+            )
+            raise ValueError(message)
+    return chosen
+
+
+def _walked(geometry: Geometry, edges: NDArray[np.intp], *, region: str, label: str) -> tuple[list[int], bool]:
+    _, ids = _point_positions_and_ids(geometry, label=label)
+    rows, closed = _walk_edge_chain(
+        _edge_region_adjacency(edges, ids, region=region, label=label), ids, region=region, label=label
+    )
+    return [int(pid) for pid in geometry.point["id"][rows]], closed
+
+
 def chain_ids(geometry: Geometry, vertices: Any, *, closed: bool = False, label: str = "vertices") -> tuple[Any, bool]:
     """Stable point IDs along a chain of edges, and whether it closes.
 
-    A line named in `edge['region/*']` knows both, and so do several that run on from one another, or an edge
-    `Selector` expression (`union`, `intersect`, `exclude`).
+    A line named in `edge['region/*']` knows both, and so do several that run on from one another, a `Row` beside a
+    line, or an edge `Selector` expression (`union`, `intersect`, `exclude`).
     """
+    if is_row(vertices):
+        edges = _row_edges(geometry, vertices, label=label)
+        return _walked(geometry, edges, region=f"the row beside {vertices['beside']}", label=label)
     if isinstance(vertices, Mapping):
         pairs = _selected_edges(geometry, vertices, label)
         if not pairs:
@@ -419,12 +492,7 @@ def chain_ids(geometry: Geometry, vertices: Any, *, closed: bool = False, label:
         message = f"{label}: give names of lines or point IDs, not both, got {names}"
         raise ValueError(message)
     edges = np.concatenate([_region_edges(geometry, name, label=label) for name in names])
-    _, ids = _point_positions_and_ids(geometry, label=label)
-    region = " + ".join(names)
-    rows, closed = _walk_edge_chain(
-        _edge_region_adjacency(edges, ids, region=region, label=label), ids, region=region, label=label
-    )
-    return [int(pid) for pid in geometry.point["id"][rows]], closed
+    return _walked(geometry, edges, region=" + ".join(names), label=label)
 
 
 def loop_rows(geometry: Geometry, given: str | Sequence[str] | Selector | ArrayLike, label: str) -> list[int]:
@@ -731,12 +799,14 @@ def point_ids(
 
     A selector mapping takes `union` or `intersect` and optional `exclude`, or `exclude` alone for a complement.
     Operands follow the same name rules as single selections, including `allow_face_regions`. They can also be IDs,
-    groups of IDs or nested selectors. Results follow point table order.
+    groups of IDs or nested selectors. Results follow point table order. A `Row` gives the points of that row.
     With `landmark_support`, take every vertex contributing to a landmark by positive barycentric weight.
     """
     items = _by_name(points)
     if items is None and not isinstance(points, Mapping):
         return points
+    if is_row(points):
+        return chain_ids(geometry, points, label=label)[0]
     namespaces = (geometry.whole.get("landmarks", {}), region_names(geometry.edge), region_names(geometry.face))
     resolver = _resolve_point_name_with_faces if allow_face_regions else _resolve_point_name
 

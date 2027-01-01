@@ -1526,7 +1526,7 @@ def cull_faces(  # noqa: PLR0913
 
 
 def _line_pairs(
-    geometry: Geometry, line: str | Sequence[int | str] | selection.Selector, *, closed: bool
+    geometry: Geometry, line: str | Sequence[int | str] | selection.Selector | selection.Row, *, closed: bool
 ) -> NDArray[np.intp]:
     ids, closed = selection.chain_ids(geometry, line, closed=closed, label="line")
     rows, _ = selection.lookup_ids(geometry.point["id"], ids, name="line", label="point", allow_empty=False)
@@ -1563,7 +1563,8 @@ def _inside(
             raise ValueError(message)
         flat.extend((int(ids[0]), int(ids[1])))
     rows, _ = selection.lookup_ids(geometry.point["id"], flat, name="border", label="point", allow_empty=False)
-    return mesh_extract.mask_inside_border(transfer.tables(geometry), rows.reshape(-1, 2), seeds)
+    tables = transfer.tables(geometry)
+    return mesh_extract.mask_inside_border(tables, mesh_extract.face_links(tables), rows.reshape(-1, 2), seeds)
 
 
 @register(id="tag_region")
@@ -1571,7 +1572,7 @@ def tag_region(  # noqa: PLR0913
     geometry: Geometry,
     name: str,
     *,
-    line: str | Sequence[int | str] | selection.Selector | None = None,
+    line: str | Sequence[int | str] | selection.Selector | selection.Row | None = None,
     closed: bool = False,
     border: str | Sequence[str] | selection.Selector | None = None,
     faces: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None,
@@ -1584,7 +1585,8 @@ def tag_region(  # noqa: PLR0913
     What others call a vertex group, a selection set or an edge set.
 
     - `line`: stable point IDs in order, such as `point_ids` from `topology.trace_loop`, one from `mesh.boundary_loops`,
-      named line(s), or an edge `Selector`, each joined to the next by an edge, and the last to the first when `closed`.
+      named line(s), a row beside one such as `{"beside": "elbow", "rows": 2, "toward": "wrist"}`, or an edge
+      `Selector`, each joined to the next by an edge, and the last to the first when `closed`.
       It is written to `edge["region/<name>"]`.
     - `border`: lines, by name or edge `Selector`, that together close off some faces, such as the rims of an ear or of
       a panel. The faces on the smaller side are written to `face["region/<name>"]`, or those on the side of `points`

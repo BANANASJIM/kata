@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import rig, skin
+from kata.algorithms import mesh, rig, skin
 from kata.core import packing
 from kata.core.algorithm import registered
 from kata.core.value import Data, Geometry, Skeleton
@@ -355,8 +355,70 @@ def test_refit_centers_of_surface_and_region() -> None:
         face={"region/upper": [False, True]}
     )
     s = rig.append_chains(chains=[CHAIN])
-    out = rig.rig_refit(s, anchors={"root": {"center": "body"}, "tip": {"region": ["body", "upper"]}}, body=g)
+    out = rig.rig_refit(s, anchors={"root": {"center": "body"}, "tip": {"points": ["body", "upper"]}}, body=g)
     np.testing.assert_allclose(rig.world_matrices(out)[[0, 2], :3, 3], [[1.5, 1.5, 0.0], [1.0, 2.0, 0.0]])
+
+
+def _plate() -> Geometry:
+    """Two squares beside each other, with a line across each end on the left side."""
+    g = Geometry.polygons(
+        [[1, 0, 0], [3, 0, 0], [3, 4, 0], [1, 4, 0], [-1, 0, 0], [-3, 0, 0], [-3, 4, 0], [-1, 4, 0]],
+        [[0, 1, 2, 3], [4, 7, 6, 5]],
+        4,
+    )
+    for name, line in {"low.L": [0, 1], "high.L": [2, 3], "low.R": [4, 5], "high.R": [6, 7]}.items():
+        g, _ = mesh.tag_region(g, name, line=line)
+    return g
+
+
+def test_joints_on_lines_of_a_part_and_of_its_other_side() -> None:
+    trunk: list[Any] = [("trunk", {"points": ["body", ["low.L", "low.R"]]})]
+    leg: list[Any] = [
+        "trunk",
+        ("hip.L", {"mix": [[{"points": ["body", "high.L"]}, 0.75], [{"points": ["body", "low.L"]}, 0.25]]}),
+        ("knee.L", {"points": ["body", "low.L"], "toward": [2, 0, 0], "share": 0.5}),
+        ("toe.L", [2, -1, 1]),
+    ]
+    s = rig.append_chains(chains=[trunk, leg], mirror=True, body=_plate())
+    assert s.names == ("trunk", "hip.L", "knee.L", "toe.L", "hip.R", "knee.R", "toe.R")
+    at = dict(zip(s.names, rig.world_matrices(s)[:, :3, 3].round(4).tolist(), strict=True))
+    assert at["trunk"] == [0, 0, 0]
+    assert (at["hip.L"], at["hip.R"]) == ([2, 3, 0], [-2, 3, 0])
+    assert (at["knee.L"], at["knee.R"]) == ([2.5, 0, 0], [-2.5, 0, 0])
+    assert at["toe.R"] == [-2, -1, 1]
+    wide = _plate().replace(point={"position": _plate().point["position"] * np.array([2, 1, 1], np.float32)})
+    moved = rig.append_chains(chains=[trunk, leg], mirror=True, body=wide)
+    np.testing.assert_allclose(rig.world_matrices(moved)[1, :3, 3], [4, 3, 0], atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("place", "told"),
+    [
+        ({"points": ["skin", "low.L"]}, "'skin', which is not given"),
+        ({"points": ["body", "low.L"], "toward": [1, 0, 0]}, "toward and share together"),
+        ({"points": ["body", "low.L"], "point": [0, 0, 0]}, "takes one of"),
+        ({"points": ["body", "low.K"]}, "did you mean 'low"),
+    ],
+)
+def test_an_anchor_says_what_it_lacks(place: rig.Anchor, told: str) -> None:
+    with pytest.raises(ValueError, match=told):
+        rig.append_chains(chains=[[("a", place)]], body=_plate())
+
+
+def test_helper_joints_turn_half_as_far_on_both_sides() -> None:
+    leg = [("hip.L", [1, 2, 0]), ("knee.L", [1, 1, 0]), ("foot.L", [1, 0, 0])]
+    s = rig.append_chains(chains=[[("root", [0, 2, 0])], ["root", *leg]], mirror=True)
+    out = rig.helper_joints(s, helpers={"half.knee.L": "knee.L"}, mirror=True)
+    grown, drivers = out["skeleton"], out["drivers"]
+    assert isinstance(grown, Skeleton)
+    assert isinstance(drivers, Data)
+    assert grown.names[-2:] == ("half.knee.R", "half.knee.L")
+    bent = rig.pose_skeleton(grown, turns={"knee.L": {"x": 80}, "knee.R": {"x": 40}}, drivers=drivers)
+    turned = rig.world_matrices(bent)[:, :3, :3]
+    for name, degrees in {"half.knee.L": 40, "half.knee.R": 20}.items():
+        np.testing.assert_allclose(turned[grown.names.index(name), 1, 1], np.cos(np.deg2rad(degrees)), atol=1e-5)
+    with pytest.raises(ValueError, match="has no parent"):
+        rig.helper_joints(s, helpers={"half.root": "root"})
 
 
 def test_frame_sources_are_exclusive_and_pose_rejects_scale() -> None:

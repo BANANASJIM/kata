@@ -1870,6 +1870,13 @@ def test_bind_lines_goes_the_way_of_the_children_and_shares_a_line() -> None:
     np.testing.assert_allclose([_shares(both, name)[20] for name in ("a.01", "b.01", "a.02")], [0.25, 0.25, 0.5])
 
 
+def test_a_finger_gives_nothing_past_the_line_of_the_one_beside_it() -> None:
+    g, s = _two_fingers()
+    bound, _ = skin.bind_lines(g, s, lines=FINGERS, rows=5)
+    assert not _shares(bound, "b.01")[8:36].any()
+    assert not _shares(bound, "a.01")[36 + 8 : 72].any()
+
+
 def _sleeve() -> tuple[Geometry, Skeleton]:
     """An arm of twelve rows, with a cuff of its own over the wrist."""
     ring = {"abcd"[k]: at for k, at in enumerate([(1, 0), (0, -1), (-1, 0), (0, 1)])}
@@ -1898,6 +1905,77 @@ def test_the_line_further_out_leads_whatever_the_skeleton_says() -> None:
     for name, middle in (("fore", 3), ("twist.fore.01", 5), ("twist.fore.02", 7)):
         # Half on its own line, most between, half on the next.
         np.testing.assert_allclose(led[name][middle - 1 : middle + 2], [0.5, 0.84 * 0.84, 0.5], atol=0.01)
+
+
+def _along(geometry: Geometry, joint: str) -> np.ndarray:
+    """The share of a joint in each of the thirteen rows of the sleeve."""
+    return np.asarray(_shares(geometry, joint).reshape(13, -1)[:, 0])
+
+
+def test_a_wide_blend_falls_over_a_width_and_up_to_points_that_have_none() -> None:
+    g, s = _sleeve()
+    wide, report = skin.bind_lines(g, s, lines={"hand": {"all_past": "r8", "width_m": 4.0}})
+    ramp = np.clip((np.arange(13) - 4) / 4, 0, 1)
+    np.testing.assert_allclose(_along(wide, "hand"), ramp * ramp * (3 - 2 * ramp), atol=0.03)
+    assert report["warnings"] == [] if "warnings" in report else True
+    even, _ = skin.bind_lines(g, s, lines={"hand": {"all_past": "r8", "none_at": "r4"}})
+    np.testing.assert_allclose(_along(even, "hand"), ramp * ramp * (3 - 2 * ramp), atol=0.01)
+    both, _ = skin.bind_lines(g, s, lines={"hand": {"all_past": "r8", "width_m": 4.0, "none_at": ["r6", "r10"]}})
+    np.testing.assert_allclose(_along(both, "hand")[[6, 7, 8, 10]], [0, 0.5, 1, 1], atol=0.03)
+    with pytest.raises(ValueError, match="lies past the line"):
+        skin.bind_lines(g, s, lines={"hand": {"all_past": "r8", "none_at": "r10"}})
+    wrong: Any = {"hand": {"all_past": "r8", "width": 4.0}}
+    with pytest.raises(ValueError, match="unknown fields"):
+        skin.bind_lines(g, s, lines=wrong)
+
+
+def test_a_joint_takes_all_past_the_line_it_has_in_common_with_the_joint_above() -> None:
+    g, s = _sleeve()
+    lines = {"fore": {"all_past": "r8", "width_m": 6.0}, "hand": {"all_past": "r8", "width_m": 2.0}}
+    bound, _ = skin.bind_lines(g, s, lines=lines)
+    np.testing.assert_allclose(_along(bound, "hand")[[6, 8, 12]], [0, 1, 1], atol=0.01)
+    assert _along(bound, "fore")[6] > 0.5
+
+
+def test_rows_of_one_joint_and_a_helper_in_the_middle_of_its_blend() -> None:
+    g, s = _sleeve()
+    grown = rig.helper_joints(s, helpers={"half.hand": "hand"})["skeleton"]
+    lines = {"fore": "r2", "hand": "r8"}
+    plain, _ = skin.bind_lines(g, grown, lines=lines, rows={"hand": 3})
+    assert _along(plain, "hand")[5] > 0
+    assert not _along(skin.bind_lines(g, grown, lines=lines)[0], "hand")[5]
+    bound, _ = skin.bind_lines(g, grown, lines=lines, rows={"hand": 3}, helpers={"half.hand": "hand"})
+    share = _along(plain, "hand")
+    np.testing.assert_allclose(_along(bound, "half.hand"), 2 * share * (1 - share), atol=1e-6)
+    np.testing.assert_allclose(_along(bound, "hand"), share**2, atol=1e-6)
+    with pytest.raises(ValueError, match="rows are for"):
+        skin.bind_lines(g, grown, lines=lines, rows={"hnad": 3})
+    with pytest.raises(ValueError, match="helpers follow"):
+        skin.bind_lines(g, grown, lines={"hand": "r8"}, helpers={"half.hand": "fore"})
+
+
+def test_bind_lines_does_both_sides_by_their_names() -> None:
+    g, _ = _sleeve()
+    for name in ("r2", "r8"):
+        g, _ = mesh.tag_region(g, f"{name}.L", line=name)
+    left = g.replace(point={"position": g.point["position"] + np.array([3, 0, 0], np.float32)})
+    right, _ = mesh.mirror(left)
+    assert isinstance(right, Geometry)
+    pair, _ = mesh.combine(left=left, right=right)
+    arm: list[Any] = ["trunk", ("fore.L", [3, 2, 0]), ("hand.L", [3, 8, 0])]
+    s = rig.append_chains(chains=[[("trunk", [0, 0, 0])], arm], mirror=True)
+    lines = {"fore.L": "r2.L", "hand.L": {"beside": "r2.L", "rows": 5, "toward": "r8.L"}}
+    bound, report = skin.bind_lines(pair, s, lines=lines, rows={"fore.L": 2}, mirror=True)
+    assert report["ahead_m"] == pytest.approx({"fore.L": 0, "fore.R": 0, "hand.L": -1, "hand.R": -1}, abs=1e-5)
+    half = len(g.point["id"])
+    for name in ("fore", "hand"):
+        assert _shares(bound, f"{name}.L")[:half].any()
+        np.testing.assert_allclose(_shares(bound, f"{name}.R")[half:], _shares(bound, f"{name}.L")[:half], atol=1e-6)
+    with pytest.raises(ValueError, match="no name says a side"):
+        skin.bind_lines(pair, s, lines={"trunk": "r8.L"}, mirror=True)
+    ids: Any = {"hand.L": [int(i) for i in pair.point["id"][32:36]]}
+    with pytest.raises(ValueError, match="is on one side"):
+        skin.bind_lines(pair, s, lines=ids, mirror=True)
 
 
 def test_a_line_that_does_not_fit_its_joint_is_told() -> None:

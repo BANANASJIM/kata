@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
@@ -113,12 +113,24 @@ def extract_mask_by_seam(
     return kept
 
 
+class FaceLinks(NamedTuple):
+    """The point rows and the edges of each face and the faces at each edge, worked out once for many lines."""
+
+    faces: Sequence[Sequence[int]]
+    edges: Sequence[Sequence[tuple[int, int]]]
+    at_edge: Mapping[tuple[int, int], Sequence[int]]
+
+
+def face_links(tables: MeshTables) -> FaceLinks:
+    faces = polygon_faces(tables.corner, tables.face)
+    return FaceLinks(faces, *face_edge_adjacency(faces))
+
+
 def mask_inside_border(
-    tables: MeshTables, border: NDArray[np.intp], seeds: NDArray[np.bool_] | None
+    tables: MeshTables, links: FaceLinks, border: NDArray[np.intp], seeds: NDArray[np.bool_] | None
 ) -> NDArray[np.bool_]:
     """Faces on one side of closed lines of point row pairs: the side of the seed faces, else the smaller one."""
-    poly_faces = polygon_faces(tables.corner, tables.face)
-    face_edges, edge_to_faces = face_edge_adjacency(poly_faces)
+    poly_faces, face_edges, edge_to_faces = links
     point_ids = np.asarray(tables.point["id"], dtype=np.uint64)
     walls = {(int(min(u, v)), int(max(u, v))) for u, v in border}
     for u, v in walls:
@@ -149,18 +161,19 @@ def mask_inside_border(
     return found
 
 
-def mask_past_line(tables: MeshTables, line: NDArray[np.intp], toward: NDArray[np.float64]) -> NDArray[np.bool_]:
+def mask_past_line(
+    tables: MeshTables, links: FaceLinks, line: NDArray[np.intp], toward: NDArray[np.float64]
+) -> NDArray[np.bool_]:
     """Faces on the side of a closed line of point row pairs that lies the way `toward`, judged all along the line.
 
     A line can run up between two fingers and down over the palm, so no single face beside it tells the side.
     """
-    poly_faces = polygon_faces(tables.corner, tables.face)
-    _, edge_to_faces = face_edge_adjacency(poly_faces)
+    poly_faces, _, edge_to_faces = links
     points = np.asarray(tables.point["position"], dtype=np.float64)
     walls = [(int(min(u, v)), int(max(u, v))) for u, v in line]
     seeds = np.zeros(len(poly_faces), dtype=bool)
     seeds[next((faces[0] for wall in walls if (faces := edge_to_faces.get(wall))), 0)] = True
-    one = mask_inside_border(tables, line, seeds)
+    one = mask_inside_border(tables, links, line, seeds)
 
     def leads(wall: tuple[int, int], face: int) -> float:
         """How far the way from an edge of the line into a face is the way `toward`, times the length of the edge."""
@@ -176,7 +189,7 @@ def mask_past_line(tables: MeshTables, line: NDArray[np.intp], toward: NDArray[n
     seeds[[face for wall in walls for face in edge_to_faces[wall] if not one[face]]] = True
     if not seeds.any():
         return seeds
-    return mask_inside_border(tables, line, seeds)
+    return mask_inside_border(tables, links, line, seeds)
 
 
 def _area_vector(ring: NDArray[np.float64]) -> NDArray[np.float64]:

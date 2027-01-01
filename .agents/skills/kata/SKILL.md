@@ -61,6 +61,7 @@ These skills beside this one each begin with an example that runs without any fi
 | Grow a cavity, a hem or a finger from an opening | `topology.roll_in(cage, vertices='mouth_slit', rings=[('lip_back', curve), ...], close=True)` |
 | Keep a shape as a morph and look at it | pull or pose the cage in a slot of its own -> `shape.morph(cage, **{'mouth.aa': shape})` -> `surface.subd_evaluate` -> `kata.render(character, look={'morphs': {'mouth.aa': 1.0}})` |
 | Make the other side | `mesh.mirror` on the part, on its skeleton and on its twist drivers, each into a slot of its own; the names of joints, morphs, lines and landmarks change sides with them. For one file, `rig.attach_joints` both rigs under a joint of no side in the slot `skeleton` |
+| Give a body or a limb a skeleton that bends well | `rig.append_chains` with each joint on the line where the part bends, `mirror=True` for both sides -> `rig.twist_chain` for the forearms and `rig.helper_joints` for elbows, knees, hips and shoulders, each with `base` for the drivers before it -> `skin.bind_lines` once for each part, from the trunk outward -> `rig.pose_skeleton(..., drivers=drivers)` and `kata.posed` to look at it in deep poses |
 | Bind a part to its joints | fingers, toes, arms and legs: `skin.bind_lines` with the named line where each joint bends; hair, tails and cloth: `skin.bind_chains` by distance; clothes and pieces on a bound body: `skin.transfer_weights`; what is left by hand: `skin.skin_paint`, then `skin.smooth_weights` |
 | Pull a finished head or hand into another character | `surface.subd_fit` on the cage -> `deform.transfer_morphs(source=cage before, target=cage after)` for its mouth shapes -> `connect.follow` for teeth and tongue, `deform.deform_skeleton` for joints |
 | See the weight of a joint | `kata.render(part, camera, look={'shader': 'attribute', 'attribute': 'weight/hand.L'})` |
@@ -143,6 +144,7 @@ These skills beside this one each begin with an example that runs without any fi
 | `Character.apply` | `apply(found: 'Algorithm \| asset.Asset', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Character'` | Run a tool on a character: add a step that calls `found`, and get the changed character with a receipt. |
 | `Character.apply_steps` | `apply_steps(steps: 'Iterable[StepSpec]') -> 'Character'` | Run several operations in one go: add many steps with a single evaluation and receipt. |
 | `Character.revise` | `revise(id: 'str \| Mapping[str, Mapping[str, Any]]', **parameters: 'Any') -> 'Character'` | Change the parameters of an earlier step; what depends on it is made again. Several at once as a mapping: |
+| `Character.parameters` | `parameters(step_id: 'str') -> 'dict[str, Any]'` | See which settings a step has now, also inside a shared recipe, to change a part of them with `revise`. |
 | `Character.replace` | `replace(id: 'str', found: 'Algorithm \| asset.Asset', writes: 'str \| Mapping[str, str] \| None' = None, *, note: 'Any' = Ellipsis, **arguments: 'Any') -> 'Character'` | Swap a step or use for another one in the same place, with the same `id`. |
 | `Character.insert` | `insert(found: 'Algorithm \| asset.Asset', writes: 'str \| Mapping[str, str] \| None' = None, *, before: 'str \| None' = None, after: 'str \| None' = None, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Character'` | Add a step or shared-recipe use in the middle of the recipe, `before` or `after` an existing entry. |
 | `Character.remove` | `remove(id: 'str') -> 'Character'` | Delete a step or use from the recipe of a character, as to undo one edit and keep the later ones. |
@@ -354,12 +356,13 @@ Skeletons: add, join, pose and retarget bones, springs, colliders, helper and tw
 
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
-| `append_chains` | step | Make a skeleton or add bones to one: named chains of joints for a body, fingers, hair, a tail or a skirt. | — |
+| `append_chains` | step | Give a body or another mesh a skeleton, or add bones to one: named chains of joints, such as an arm or a finger. | — |
 | `attach_joints` | step | Join two skeletons: hang the bones of one, such as a head rig, below a joint of the other. | `overlap: Literal['refuse', 'merge', 'replace']` |
 | `cluster_chains` | step | Choose which locks of hair, ribbons or parts of a skirt move, and make a chain of bones for each. | `symmetry_axis: Optional[Literal['x', 'y', 'z']]` |
 | `eval_pose_driver` | step | Get what a pose driver from `fit_pose_driver` does in a pose: helper joint transforms and morph weights. | `space: Literal['model', 'local']`, `controls: Mapping[str, float] finite \| None` |
 | `fit_colliders` | step | Keep hair and skirts from entering the body when they bounce: spheres and capsules on its bones (colliders). | `kind: Literal['auto', 'sphere', 'capsule']`, `margin_m: float >= 0`, `max_colliders_per_joint: int >= 1`, `capsule_aspect: float > 1`, `min_weight: float [0, 1]`, `max_shrink_ratio: float [0, 1] \| None` |
 | `fit_pose_driver` | step | Change the shape as a joint bends, such as a thicker thigh: morphs and helper bones driven by the pose. | `scalar_controls: Mapping[str, Mapping[str, float]] finite \| None`, `morph_weights: Mapping[str, Mapping[str, float]] finite \| None`, `kernel: Literal['wendland', 'thin_plate', 'multiquadric']`, `radius: float > 0 \| None`, `regularization: float >= 0` |
+| `helper_joints` | step | Keep an elbow, knee, hip or shoulder from getting thin when it bends: helper bones that turn half as far. | `share: float [0, 1]` |
 | `joint_frames` | query | Get where joints are in a pose, or solve how a limb reaches a target, without changing the skeleton. | — |
 | `merge_drivers` | step | Keep the twist and roll drivers of the added bones when two skeletons were joined by `attach_joints`. | `overlap: Literal['refuse', 'merge', 'replace']` |
 | `pose_rigid` | step | Move a prop or another hard part along with a bone, where it has no weights. | — |
@@ -369,7 +372,7 @@ Skeletons: add, join, pose and retarget bones, springs, colliders, helper and tw
 | `rename_joints` | step | Rename bones to match an engine, VRM or Mixamo, without changing anything else. | — |
 | `retarget` | step | Keep skin weights when the skeleton is simplified or swapped: move them to its joints, by name or a mapping. | — |
 | `rig_pose` | step | Turn control values, such as for an eye or a finger, into joint turns and morph weights by coupling grids. | — |
-| `rig_refit` | step | Fit a skeleton to another body: put each joint at the landmarks, centers or loops where it belongs. | — |
+| `rig_refit` | step | Fit a skeleton to another body: put each joint at the landmarks, centers or lines where it belongs. | — |
 | `sheet_chains` | step | Add swinging bones to a skirt, a coat tail or a cape: chains of joints along its mesh, for `spring_bones`. | `chains: int >= 1`, `bones_per_chain: int >= 1`, `symmetry_axis: Literal['x', 'y', 'z']`, `start: float [0, 1)` |
 | `spring_bones` | step | Make hair, skirts, ears or a tail sway, bounce and jiggle in a game engine: springs on chains of joints. | `stiffness_force: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) >= 0 \| None`, `drag_force: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) [0, 1] \| None`, `gravity_power: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) >= 0 \| None`, `gravity_dir: tuple[float, float, float] finite`, `hit_radius: (float \| Sequence[float] \| Mapping[str, float \| Sequence[float]]) >= 0 \| None` |
 | `twist_chain` | step | Add twist bones, so that a forearm, upper arm or thigh does not collapse like a candy wrapper when it turns. | `count: int >= 1`, `axis: Optional[Literal['X', 'Y', 'Z']]`, `weights: Sequence[float] [0, 1] \| None`, `mode: Literal['distal', 'proximal']` |
@@ -425,7 +428,7 @@ Simulate cloth and soft bodies, and show how springs of hair and skirts hang and
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
 | `measure_rest` | query | Measure how much volume a soft body encloses at rest, and its size, or explain why it has no volume. | — |
-| `oriented_hinges` | step | Make a sheet resist folding in a simulation, and remember the angles at which it is folded now. | `bending_nm: float >= 0` |
+| `oriented_hinges` | step | Add bending stiffness to simulated cloth or skin to resist folding and reduce wrinkles. | `bending_nm: float >= 0` |
 | `soft_bindings` | step | Attach cloth or soft bodies to the body or to each other for `soft_solve`, fixed or sliding, by `bind` results. | `stiffness_n_m: float > 0`, `tolerance_m: float >= 0 \| None` |
 | `soft_diagnostics` | query | Find out why a simulation went wrong: stretched, squashed or inverted places, lost volume, anchors that slipped. | `max_inverted_cells: int >= 0` |
 | `soft_solve` | step | Simulate cloth, flesh and cords: drape a garment by the `gravity` you give, let soft parts press and rest. | `iterations: int [1, 4294967295]`, `tolerance_n: float > 0`, `cross_contact_mode: Literal['strict', 'ignore_rest_overlap']`, `pair_friction: Sequence[float] >= 0`, `gravity: tuple[float, float, float] finite`, `backend: Literal['auto', 'uipc', 'stark']`, `continuation_steps: (int \| Literal['auto']) [1, 4294967295]`, `threads: int [1, 4294967295] \| None`, `SoftAttachmentSpec.gaps_m: Sequence[float] finite`, `SoftAttachmentSpec.stiffness_n_m: float > 0`, `SoftAttachmentSpec.tolerance_m: float >= 0 \| None`, `SoftLinkSpec.rest_m: float >= 0`, `SoftLinkSpec.stiffness_n_m: float > 0`, `SoftSolverSpec.near_m: float > 0`, `SoftSolverSpec.min_gap_m: float > 0`, `SoftSolverSpec.attempts: int [1, 4294967295]`, `SoftSolverSpec.halvings: int [1, 4294967295]`, `SoftSolverSpec.timeout_s: float > 0`, `SoftSolverSpec.pin_stiffness_n_m: float > 0`, `SoftSolverSpec.pin_tolerance_m: float > 0 \| None`, `SoftSolverSpec.step_reach_m: float > 0`, `SoftSolverSpec.min_contact_stiffness: float > 0`, `SoftSolverSpec.max_contact_stiffness: float > 0`, `SoftSolverSpec.friction_stick_slide_threshold: float > 0` |
@@ -443,7 +446,7 @@ Skin weights: bind, copy, smooth, paint, fit to poses, correct and measure. Impo
 | --- | --- | --- | --- |
 | `attachment_gaps` | query | Find floating straps, rings and trim by checking the gaps at their attachment points or edges. | `tolerance_m: float >= 0` |
 | `bind_chains` | step | Skin hair, ribbons or a skirt to chains of bones, each strand to its own chain only. | `isolate_by: Optional[Literal['region', 'structure']]`, `metric: Literal['euclidean', 'geodesic']`, `falloff_m: float > 0`, `root_blend_m: float >= 0`, `smooth_iters: int >= 0`, `max_influences: int >= 1` |
-| `bind_lines` | step | Make skin weights from the lines where a part bends: fingers, toes, an elbow, a knee, a twist, a sleeve. | `rows: int >= 0` |
+| `bind_lines` | step | Make skin weights for a body, a hand or a sleeve, from the lines where it bends: fingers, elbow, knee, spine. | `rows: (int \| Mapping[str, int]) >= 0`, `Blend.width_m: float > 0` |
 | `bind_rigid` | step | Attach a hard part, such as an earring, armor or a button, fully to one bone. | — |
 | `closest_points` | query | Measure how far points stand off a surface, such as a glove off a hand: the nearest place and the side. | `max_angle_deg: float [0, 180] \| None`, `max_distance_m: float >= 0 \| None` |
 | `extend_joints` | step | Update the bone list of a skinned mesh after joints were added to its skeleton; the weights stay as they are. | — |
