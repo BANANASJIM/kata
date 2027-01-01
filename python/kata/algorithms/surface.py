@@ -2414,7 +2414,11 @@ def surface_panels(  # noqa: PLR0913
     use `np.asarray(chart["point_ids"], dtype=np.uint64)` to keep all bits. UVs stay separate.
     Add thickness afterwards with `surface_shell`.
     Each seam pairs two boundaries. Give `range=[first, last]` on either side to sew only that run of points,
-    including both ends. Reverse the range to reverse direction. Top is the first row, left the first column.
+    including both ends. Top is the first row, left the first column. A descending range reverses the
+    pairing of samples, not the face winding. Adjacent faces must traverse their shared edge in opposite
+    directions. To flip a panel while keeping the seam points in place, reverse its columns for a vertical
+    seam and swap left with right, or reverse the row order for a horizontal seam and swap top with bottom.
+    A quad seam needs at least two samples. Runs can meet at a corner but cannot reuse an edge.
 
     Each panel supplies `rows` or a body-projected `band`, with optional `columns`, `uvs` and `normals`.
     Optional `body` transfers skin weights (remapped to `skeleton.names` when `skeleton` is given) and

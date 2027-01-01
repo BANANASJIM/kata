@@ -41,6 +41,7 @@ pub fn build_panels(body: Option<&Mesh>, names: &[String], spec: &PanelSpec) -> 
         surface.as_ref(),
         spec.thickness,
         spec.flow_attribute.as_deref(),
+        spec.quads,
     )?;
     let mut point_ids = Vec::with_capacity(mesh.positions.len());
     for (name, chart) in &layout {

@@ -126,17 +126,63 @@ pub fn leaders(count: usize, pairs: impl IntoIterator<Item = (usize, usize)>) ->
     parent
 }
 
-fn sew(points: &mut [Point], layout: &Layout, seams: &[[Boundary; 2]]) -> Result<Vec<usize>, String> {
+impl Boundary {
+    fn forward(&self) -> bool {
+        matches!(self.edge, Side::Left | Side::Bottom) ^ self.range.is_some_and(|[a, b]| a > b)
+    }
+
+    fn flip(&self) -> String {
+        let change = match self.edge {
+            Side::Left | Side::Right => "columns and swap left with right",
+            Side::Top | Side::Bottom => "rows and swap top with bottom",
+        };
+        format!("reverse {}'s {change}", self.panel)
+    }
+}
+
+fn sew(points: &mut [Point], layout: &Layout, seams: &[[Boundary; 2]], quads: bool) -> Result<Vec<usize>, String> {
+    let mut used = BTreeMap::<(usize, usize), usize>::new();
     let mut pairs = Vec::new();
     for (i, [a, b]) in seams.iter().enumerate() {
-        let x = boundary(layout, a)?;
-        let y = boundary(layout, b)?;
+        let label = || format!("seam {i} ({} and {})", a.panel, b.panel);
+        let side = |edge| boundary(layout, edge).map_err(|why| format!("{}: {why}", label()));
+        let x = side(a)?;
+        let y = side(b)?;
         if x.len() != y.len() {
             return Err(format!(
-                "seam {i}: match sample counts ({} vs {}), use columns or range",
+                "{}: match sample counts ({} vs {}), use columns or range",
+                label(),
                 x.len(),
                 y.len()
             ));
+        }
+        if quads {
+            if x.len() < 2 {
+                return Err(format!(
+                    "{}: sew at least two consecutive points to share an edge",
+                    label()
+                ));
+            }
+            for run in [&x, &y] {
+                for &[u, v] in run.array_windows() {
+                    if let Some(previous) = used.insert((u.min(v), u.max(v)), i) {
+                        let [first, second] = &seams[previous];
+                        return Err(format!(
+                            "{}: edge already sewn at seam {previous} ({} and {}); split the ranges so each edge is sewn once",
+                            label(),
+                            first.panel,
+                            second.panel
+                        ));
+                    }
+                }
+            }
+            if a.forward() == b.forward() {
+                return Err(format!(
+                    "{}: faces run in the same direction along the seam; {} to keep corresponding points together",
+                    label(),
+                    b.flip()
+                ));
+            }
         }
         pairs.extend(x.into_iter().zip(y));
     }
@@ -274,6 +320,7 @@ pub fn sheets(
     surface: Option<&Projector>,
     thickness: f32,
     flow_attribute: Option<&str>,
+    quads: bool,
 ) -> Result<(Mesh, Layout, Vec<usize>), String> {
     if panels.is_empty() {
         return Err("give at least one named panel".into());
@@ -284,7 +331,7 @@ pub fn sheets(
         let chart = panel.append(&mut strip, surface).map_err(|e| format!("{name}: {e}"))?;
         layout.insert(name.clone(), chart);
     }
-    let sewn = sew(&mut strip.positions, &layout, seams)?;
+    let sewn = sew(&mut strip.positions, &layout, seams, quads)?;
     // Collapsed edges (a parting point or pointed tip) make a fan.
     let mut regions = BTreeMap::new();
     let mut faces = std::mem::take(&mut strip.indices).into_iter();

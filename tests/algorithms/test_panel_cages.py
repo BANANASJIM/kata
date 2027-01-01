@@ -90,3 +90,32 @@ def test_panel_point_ids_survive_receipts(tmp_path: Path) -> None:
     kata.save(c, tmp_path / "test.kata")
     reopened = kata.open(tmp_path / "test.kata", lib)
     assert reopened.reports["sew"]["charts"]["front"]["point_ids"] == ids.tolist()
+
+
+def test_quad_seam_explains_reversed_faces_and_overlapping_runs() -> None:
+    a = [[[-1.0, y, 0.0], [0.0, y, 0.0]] for y in (0.0, 1.0, 2.0)]
+    b = [[[0.0, y, 0.0], [1.0, y, 0.0]] for y in (0.0, 1.0, 2.0)]
+    c = [[[0.0, y, 0.0], [0.0, y, 1.0]] for y in (0.0, 1.0, 2.0)]
+    panels: dict[str, surface.PanelSpec] = {"back": {"rows": a}, "front": {"rows": [row[::-1] for row in b]}}
+    side: surface.PanelBoundary = {"panel": "back", "edge": "right"}
+    with pytest.raises(ValueError, match=r"seam 0 .*back.*front.*reverse front's columns"):
+        surface.surface_panels(panels, seams=[[side, {"panel": "front", "edge": "right"}]], quads=True)
+    panels["front"] = {"rows": b}
+    panels["flap"] = {"rows": c}
+    with pytest.raises(ValueError, match=r"seam 1 .*back.*flap.*seam 0 .*back.*front.*split"):
+        surface.surface_panels(
+            panels,
+            seams=[[side, {"panel": "front", "edge": "left"}], [side, {"panel": "flap", "edge": "left"}]],
+            quads=True,
+        )
+    with pytest.raises(ValueError, match=r"seam 0 .*two consecutive"):
+        surface.surface_panels(
+            panels,
+            seams=[
+                [
+                    {"panel": "back", "edge": "right", "range": (1, 1)},
+                    {"panel": "front", "edge": "left", "range": (1, 1)},
+                ]
+            ],
+            quads=True,
+        )
