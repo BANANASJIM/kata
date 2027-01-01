@@ -743,7 +743,9 @@ def test_overlay_checks_the_pair_and_selections_before_drawing() -> None:
 
 @pytest.mark.gpu
 def test_overlay_uses_all_visible_parts_and_keeps_original_ids() -> None:
-    panel = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4, face_ids=[91])
+    panel = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4, point_ids=[51, 52, 53, 54], face_ids=[91]
+    )
     left = panel.replace(face={"region/seam": [True]})
     right = panel.replace(point={"position": panel.point["position"] + [2, 0, 0]})
     lifted = right.replace(point={"position": right.point["position"] + [0, 0, 0.01]})
@@ -756,6 +758,15 @@ def test_overlay_uses_all_visible_parts_and_keeps_original_ids() -> None:
     report = board.report.value["overlay"]
     assert report["whole"]["forward"]["samples"] == 8
     assert report["whole"]["forward"]["face_id"] == 91
+    assert report["whole"]["forward"]["point_id"] in {51, 52, 53, 54}
+    with pytest.raises(ValueError, match="only"):
+        kata.sheet(
+            {"a": {"left": left, "right": right}, "b": {"left": left, "right": lifted}},
+            {"front": (0, 0)},
+            overlay=("a", "b"),
+            regions={"ambiguous": [1, 2]},
+            size=(120, 64),
+        )
     assert report["regions"]["left:seam"]["max_m"] == pytest.approx(0)
     assert report["regions"]["right"]["max_m"] == pytest.approx(0.01)
     assert report["whole"]["reverse"]["nearest_face_id"] == 91
