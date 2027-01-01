@@ -35,7 +35,7 @@ type _DiskSig = tuple[tuple[Path, ...], tuple[_FileSig, ...], _FileSig]
 
 def _file_sig(path: Path) -> _FileSig | None:
     try:
-        st = path.stat()
+        st = value.fs_path(path).stat()
     except OSError:
         return None
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
@@ -54,7 +54,7 @@ def _named_slots(path: Path, sig: _FileSig) -> frozenset[str]:
 @functools.lru_cache(maxsize=_DIGEST_CACHE_SIZE)
 def _recorded(described: Path, _sig: _FileSig) -> tuple[str, str]:
     try:
-        meta = json.loads(described.read_text())
+        meta = json.loads(value.fs_path(described).read_text(encoding="utf-8"))
         return str(meta["sha256"]), str(meta["form"])
     except (OSError, ValueError, KeyError, TypeError):
         return "", ""
@@ -63,7 +63,7 @@ def _recorded(described: Path, _sig: _FileSig) -> tuple[str, str]:
 @functools.lru_cache(maxsize=_DIGEST_CACHE_SIZE)
 def _recorded_kind_form(described: Path, _sig: _FileSig) -> tuple[str, str]:
     try:
-        meta = json.loads(described.read_text())
+        meta = json.loads(value.fs_path(described).read_text(encoding="utf-8"))
         return str(meta["kind"]), str(meta["form"])
     except (OSError, ValueError, KeyError, TypeError):
         return "", ""
@@ -304,19 +304,20 @@ def _format_recipe(content: Mapping[str, Any]) -> str:
 
 
 def _stage_content(folder: Path, form: str, content: Any) -> str:
+    dest = value.fs_path(folder)
     if form == "value":
-        value.save(folder / FILES[form], {"": content})
+        value.save(dest / FILES[form], {"": content})
         return ""
     if form == "code":
-        (folder / FILES[form]).write_bytes(content.source.encode())
+        (dest / FILES[form]).write_bytes(content.source.encode())
         for name, source in content.modules:
-            (folder / name).write_bytes(source.encode())
+            (dest / name).write_bytes(source.encode())
         return ""
     if form == "text":
-        (folder / FILES[form]).write_bytes(content.encode())
+        (dest / FILES[form]).write_bytes(content.encode())
         return ""
     recipe_text = _format_recipe(content)
-    (folder / FILES[form]).write_text(recipe_text, encoding="utf-8")
+    (dest / FILES[form]).write_text(recipe_text, encoding="utf-8")
     return recipe_text
 
 
@@ -349,13 +350,14 @@ class Library:
     def _scan_latest_versions(self) -> dict[str, int]:
         found: dict[str, int] = {}
         for root in self.roots:
-            if not root.is_dir():
+            fs_root = value.fs_path(root)
+            if not fs_root.is_dir():
                 continue
-            for dirpath, dirnames, filenames in os.walk(root):
+            for dirpath, dirnames, filenames in os.walk(fs_root):
                 dirnames[:] = [name for name in dirnames if not name.startswith(".tmp.")]
                 if "asset.json" not in filenames:
                     continue
-                rel = Path(dirpath).relative_to(root).parts
+                rel = Path(dirpath).relative_to(fs_root).parts
                 if len(rel) < _MIN_ASSET_REL_PARTS or not _is_ascii_digits(rel[-1]):
                     continue
                 asset_id = "/".join(rel[:-1])
@@ -399,25 +401,27 @@ class Library:
         """List which versions of an asset or preset there are, across every folder."""
         if not _is_valid_asset_id(id):
             return []
-        folders = [root / id for root in self.roots if (root / id).is_dir()]
+        folders = [value.fs_path(root / id) for root in self.roots if value.fs_path(root / id).is_dir()]
         return sorted(
             {int(path.name) for folder in folders for path in folder.iterdir() if _is_ascii_digits(path.name)}
         )
 
     def _publish_dir(self, tmp_dir: Path, id_dir: Path, template: Asset) -> tuple[Asset, Path]:
+        fs_tmp = value.fs_path(tmp_dir)
         while True:
             version = max(self.versions(template.id), default=0) + 1
             published = replace(template, version=version)
             described = {
                 key: item for key, item in asdict(replace(published, content=None)).items() if key != "content"
             }
-            (tmp_dir / "asset.json").write_text(json.dumps(described, indent=1, allow_nan=False), encoding="utf-8")
+            (fs_tmp / "asset.json").write_text(json.dumps(described, indent=1, allow_nan=False), encoding="utf-8")
             folder = id_dir / str(version)
+            fs_folder = value.fs_path(folder)
             try:
-                tmp_dir.rename(folder)
+                fs_tmp.rename(fs_folder)
             except OSError as err:
                 if err.errno not in (errno.ENOTEMPTY, errno.EEXIST) and not (
-                    err.errno == errno.EACCES and folder.exists()
+                    err.errno == errno.EACCES and fs_folder.exists()
                 ):
                     raise
             else:
@@ -492,8 +496,9 @@ class Library:
         if existing is not None:
             return existing
         id_dir = self.roots[0] / id
-        id_dir.mkdir(parents=True, exist_ok=True)
-        tmp_dir = id_dir / f".tmp.{os.getpid()}.{uuid.uuid4().hex}"
+        fs_id_dir = value.fs_path(id_dir)
+        fs_id_dir.mkdir(parents=True, exist_ok=True)
+        tmp_dir = fs_id_dir / f".tmp.{os.getpid()}.{uuid.uuid4().hex}"
         tmp_dir.mkdir()
         try:
             recipe_text = _stage_content(tmp_dir, form, content)
@@ -520,7 +525,7 @@ class Library:
             version = versions[-1]
         valid = isinstance(version, int) and not isinstance(version, bool) and version >= 0
         folders = (
-            tuple(root / id / str(version) for root in self.roots if (root / id / str(version)).is_dir())
+            tuple(root / id / str(version) for root in self.roots if value.fs_path(root / id / str(version)).is_dir())
             if valid
             else ()
         )
@@ -534,7 +539,7 @@ class Library:
 
     def _read_meta(self, id: str, version: int, folders: tuple[Path, ...]) -> Asset:
         try:
-            found = [json.loads((folder / "asset.json").read_text()) for folder in folders]
+            found = [json.loads(value.fs_path(folder / "asset.json").read_text(encoding="utf-8")) for folder in folders]
         except (OSError, ValueError) as err:
             message = f"asset {id} version {version} metadata at {folders[0]} is unreadable: {err}"
             raise Refused(message) from err
@@ -584,16 +589,17 @@ class Library:
     def _load_asset(self, id: str, version: int, folders: tuple[Path, ...]) -> Asset:
         info = self._read_meta(id, version, folders)
         folder, form = folders[0], info.form
+        fs_file = value.fs_path(folder / FILES[form])
         try:
             if form == "value":
                 _checked_archive(info, folder)
-                content: Any = value.load(folder / FILES[form])[0][""]
+                content: Any = value.load(fs_file)[0][""]
             elif form == "code":
-                content = code.read(folder / FILES[form])
+                content = code.read(fs_file)
             elif form == "text":
-                content = (folder / FILES[form]).read_bytes().decode("utf-8")
+                content = fs_file.read_bytes().decode("utf-8")
             else:
-                content = json.loads((folder / FILES[form]).read_text())
+                content = json.loads(fs_file.read_text(encoding="utf-8"))
         except value.ARCHIVE_ERRORS as err:
             message = f"asset {id} version {version} at {folder} is corrupt or unreadable: {err}"
             raise Refused(message) from err

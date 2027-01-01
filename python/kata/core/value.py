@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import zipfile
 import zlib
 from collections.abc import Mapping, Sequence
@@ -863,9 +864,19 @@ def only_values(slots: Mapping[str, Any]) -> Mapping[str, Value]:
     return slots
 
 
+def fs_path(path: Path) -> Path:
+    """Extended-length Win32 path so deep content-addressed trees work above MAX_PATH."""
+    if os.name != "nt":
+        return path
+    raw = os.path.normpath(str(path.absolute()))
+    if raw.startswith(("\\\\?\\", "\\\\.\\")):
+        return Path(raw)
+    return Path(f"\\\\?\\UNC\\{raw.removeprefix('\\\\')}" if raw.startswith("\\\\") else f"\\\\?\\{raw}")
+
+
 def file_digest(path: Path) -> str:
     """The content check of one file on disk: SHA-256 over its raw bytes."""
-    with path.open("rb") as handle:
+    with fs_path(path).open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
@@ -938,10 +949,11 @@ def save(file: Path | IO[bytes], values: Mapping[str, Value], extra: Any = None)
         "digest": digests(values, extra),
     }
     columns["|"] = np.array(json.dumps(header, allow_nan=False))
-    if isinstance(file, Path) and not file.name.endswith(".npz"):
-        file = file.with_name(file.name + ".npz")
+    target: Path | IO[bytes] = file
+    if isinstance(file, Path):
+        target = fs_path(file if file.name.endswith(".npz") else file.with_name(file.name + ".npz"))
     # Windows zipfile treats JSON escapes inside NPZ member names as path separators.
-    with zipfile.ZipFile(file, "w") as archive:
+    with zipfile.ZipFile(target, "w") as archive:
         for key, array in columns.items():
             member = zipfile.ZipInfo(key + ".npy")
             member.filename = member.orig_filename
@@ -1000,12 +1012,12 @@ def _header(archive: zipfile.ZipFile) -> tuple[dict[str, Any], Any, str | None]:
 
 def metadata(file: Path) -> dict[str, Any]:
     """Read the named value descriptions without materializing any of their arrays."""
-    with zipfile.ZipFile(file) as archive:
+    with zipfile.ZipFile(fs_path(file)) as archive:
         return _header(archive)[0]
 
 
 def load(file: Path) -> tuple[dict[str, Value], Any]:
-    with zipfile.ZipFile(file) as archive:
+    with zipfile.ZipFile(fs_path(file)) as archive:
         metas, extra, expected = _header(archive)
         columns = {key: _read_array(archive, member) for key, member in _members(archive)}
     try:
