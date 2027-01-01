@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 HERE = Path(__file__).resolve().parent
 OUT = ROOT / ".cache/site"
+PRESETS = "https://github.com/BANANASJIM/kata-presets"
 SKILLS = ".agents/skills"
 PICTURES = {".png", ".svg", ".webp"}
 MERMAID = "node_modules/mermaid/dist/mermaid.min.js"
@@ -110,26 +111,27 @@ def _sections(text: str) -> dict[str, str]:
 
 
 def _readme(site: Site) -> Nav:
+    """The home page has every section of the README that has no page of its own, so a new one shows up by itself."""
     parts = _sections(_read("README.md"))
-    intro = re.sub(r"(?m)^\[!\[.*\n", "", parts[""])
-    install = parts["Try it"][: parts["Try it"].index("```\n\n") + len("```")]
-    title, _, intro = intro.partition("![")
+    title, tagline = parts[""].split("\n\n")[:2]
+    intro = parts.pop("")[len(title) :]
+    first, later = parts.pop("Try it"), parts.pop("Change your mind later")
+    credit = parts.pop("Credits")
+    del parts["Read more, or join in"]  # The navigation does this.
+    install = first[: first.index("```\n\n") + len("```")]
     home = [
-        f"{title.strip()}\n\n[Get started](site:getting-started.md){{ .md-button .md-button--primary }}",
+        f"{title}\n\n{tagline}\n\n[Get started](site:getting-started.md){{ .md-button .md-button--primary }}",
         "[Find a tool](site:api/index.md){ .md-button }",
-        f"\n![{intro.strip()}",
+        f"[Presets]({PRESETS}){{ .md-button }}",
+        f"\n{intro[intro.index('\n![') :].strip()}",
         f"\n## Try it\n\n{install}\n\n[Make your first braid](site:getting-started.md)",
-        *(
-            f"\n## {name}\n\n{parts[name]}"
-            for name in ("What it can do", "Why not just script Blender?", "Where it stands")
-        ),
+        *(f"\n## {name}\n\n{text}" for name, text in parts.items()),
         "\n[Credits](site:credits.md): whose heads, characters and code these are",
     ]
-    later = "Change your mind later"
-    start = f"# Getting started\n\n{parts['Try it']}\n\n## {later}\n\n{parts[later]}"
-    site.add("credits.md", f"# Credits\n\n{parts['Credits']}", "README.md")
-    site.add("getting-started.md", start, "README.md")
+    start = f"# Getting started\n\n{first}\n\n## Change your mind later\n\n{later}"
+    site.add("credits.md", f"# Credits\n\n{credit}", "README.md")
     site.add("index.md", "---\nhide: [navigation, toc]\n---\n\n" + "\n".join(home), "README.md")
+    site.add("getting-started.md", start, "README.md")
     return [{"Home": "index.md"}, {"Getting started": "getting-started.md"}]
 
 
@@ -248,6 +250,7 @@ def main() -> None:
         {"Concepts": concepts},
         {"API": api},
         {"Project": project},
+        {"Presets": PRESETS},
         {"GitHub": GITHUB},
     ]
     site.write()

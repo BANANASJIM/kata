@@ -29,6 +29,7 @@ updates:
   - package-ecosystem: npm
     directories:
       - /board/kata_board/web
+      - /tools/site
       - /tools/vrm-validator
     schedule:
       interval: monthly

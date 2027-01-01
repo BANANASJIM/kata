@@ -7,6 +7,8 @@
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](pyproject.toml)
 [![Status: early](https://img.shields.io/badge/status-early-orange)](#where-it-stands)
 
+**[Documentation](https://bananasjim.github.io/kata/) · [Presets](https://github.com/BANANASJIM/kata-presets) · [Skills](.agents/skills) · [Contributing](docs/CONTRIBUTING.md)**
+
 ![A grey head with orange lines, an arrow, and six differently shaped heads in six colors with the same lines](docs/images/hero.webp)
 
 One starting head, pulled into six different faces. Nobody touched a mouse: code moved the lines, and the surface followed. Eyes and hair come after.
@@ -140,7 +142,6 @@ Kata is not a replacement for Blender. Render the final picture there, or in a g
 
 ## Read more, or join in
 
-- [Documentation site](https://bananasjim.github.io/kata/): guides, ideas and every public function
 - [Overview](docs/overview.md): the ideas behind Kata
 - [Data model](docs/data-model.md): steps, values, and what is made again after a change
 - [Architecture](docs/architecture.md): how the code is divided
