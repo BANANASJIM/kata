@@ -848,8 +848,10 @@ class Blend(TypedDict, total=False):
     The joint has all past the closed line `all_past`. Before it, its share falls to nothing along the surface, over
     `widths` times the width of that line, so that it suits a large and a small body alike, or up to the points of
     `none_at`: lines, face regions, landmarks or IDs, however far they are. Give either, or both where one side is to
-    blend less far, as under an arm. Points of `none_at` past the line do not count. A joint can have the line of a joint above it, as an upper arm and its collarbone: it takes all past the
-    line, and each blends before it in its own way.
+    blend less far, as under an arm. Points of `none_at` past the line do not count.
+
+    A joint can have the line of a joint above it, as an upper arm and its collarbone: it takes all past the line, and
+    each blends before it in its own way.
     """
 
     all_past: Required[str | Sequence[str] | selection.Row]
