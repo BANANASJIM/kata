@@ -160,3 +160,12 @@ def test_rolled_hem_thickens_with_local_scale() -> None:
     shell, _ = surface.surface_shell(g, thickness_m=0.001, roll_m=0.001, scale="fabric")
     outer, lining = np.split(shell.point["position"], 2)
     np.testing.assert_allclose(np.linalg.norm(outer - lining, axis=1), 0.5 * (0.001 + 0.48 * outer[:, 2]), atol=1e-8)
+
+
+def test_oversized_roll_warns_about_self_intersections() -> None:
+    g = surface.subd_cage([[[x * 0.001, y * 0.001, 0.0] for x in range(16)] for y in range(12)])
+    _, plain = surface.surface_shell(g, thickness_m=0.001, roll_m=0.001)
+    assert not plain["warnings"]
+    _, rolled = surface.surface_shell(g, thickness_m=0.001, roll_m=0.003)
+    assert rolled["crossings"]["count"] > 0
+    assert any("Reduce roll_m" in w for w in rolled["warnings"])

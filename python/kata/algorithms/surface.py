@@ -2546,9 +2546,10 @@ def surface_shell(  # noqa: PLR0913
     names the lines, lists the pairs of stable point IDs, or gives an edge `Selector` for the boundary edges to close
     (omit to close all). Named lines stay on the outer sheet, which keeps its IDs.
     Set `roll_m` for a raised hem at the closed edges, and `seams_m` for raised lines such as
-    `{"placket": 0.001}`. Lines at the same height form one seam. Both heights fade across the
-    surface and ease off at tight turns. Use a fine grid (a few millimetres between points) to resolve
-    the roll. It adds thickness and lifts the outer face.
+    `{"placket": 0.001}`. At a junction the highest crest wins. The roll adds thickness and lifts the
+    outer face. Its height falls off in metres along edges and eases off at tight turns. Start with
+    `roll_m` between 0.5 and 1.5 times `thickness_m` on a millimetre grid. Even a small roll can
+    cross a nearby fold. Check `warnings`, `crossings` and `limit` before increasing the height.
     Textured cages keep front UV0. Lining and rim UV0 charts sit to its right, and UV1 packs the walls
     and rim into one tile for baking.
     Reports offset diagnostics, omitted attributes and level-1 Catmull-Clark limit thickness.
@@ -2584,6 +2585,14 @@ def surface_shell(  # noqa: PLR0913
     shell = packing.to_geometry(mesh, cage.whole)
     if roll_m or seams_m:
         shell = shell.replace(point={"_hem_scale": None})
+        direct = report["crossings"]["count"]
+        limit = report["limit"]["crossings"]["count"]
+        if direct or limit:
+            report.setdefault("warnings", []).append(
+                f"Raised shell self-intersections: {direct} on the mesh, {limit} at subdivision level 1. "
+                "Reduce roll_m or seams_m and check the first crossing faces. If they persist at zero, "
+                "check thickness_m and the space between folds."
+            )
     if swaps:
         shell = shell.replace(face={k: shell.face[v] for a, b in swaps.items() for k, v in ((a, b), (b, a))})
     lines = [name for name in shell.edge if name.startswith(selection.REGION_PREFIX)]
