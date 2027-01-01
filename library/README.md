@@ -17,11 +17,11 @@ What comes with Kata to start from: three heads, a hand, a foot, three bodies an
 
 Everything is static: no eyeballs, skeleton or materials. The heads are bare and have teeth and a tongue. Metres, +Y up, the front looks along +Z. The bodies are smooth mannequins without a head. A head has its own scale and the chin at y = 0, so scale and move it before you join it to a neck. Both end in a ring of 30 points.
 
-The README of Kata has [an example](../README.md#start-from-a-base-model) that opens the head and moves one line. It works the same way for the others: put the name of the cage in place of `start/cage`, and leave out `mirror`. `surface.subd_curves(cage)["curves"]` lists the lines there are. To keep the result, call `kata.save(character, "Mine.kata", cache="none")`. To keep a recipe for reuse, put your own folder first, as in `kata.Library("my-library", "path/to/kata/library")`: new assets go there.
+The README of Kata has [an example](../README.md#start-from-a-base-model) that opens a head and moves one line. Hands, feet and bodies work the same way: put the name of the cage in place of `start/cage`, and leave out `mirror`. `surface.subd_curves(cage)["curves"]` lists the lines there are. To keep the result, call `kata.save(character, "Mine.kata", cache="none")`. To keep a recipe for reuse, put your own folder first, as in `kata.Library("my-library", "path/to/kata/library")`: new assets go there.
 
 ## What the recipes are built from
 
-`head.start` is the common ground of the heads: the same points and named lines, in a plain shape that no one should begin with. `head.seed`, `head.finish` and `head.uv` make it, `head.ear_plain` and `head.static_clearance` finish the heads that are drawn on it, and `head.skin` gives their smooth surface. `hand.neutral`, `foot.neutral` and `body.neutral` are the cages that hands, feet and bodies are drawn on, and `curve.network` pulls a cage to its drawing. Each `arrays` holds the points of one drawing. The scripts of the skills go by the point IDs, line names and face order of these cages.
+`head.start` is the common ground of the heads: the same points and named lines, in a plain shape that no one should begin with. `head.seed`, `head.finish` and `head.uv` make it, `head.ear_plain` and `head.static_clearance` finish the heads that are drawn on it, and `head.skin` gives their smooth surface. `hand.neutral`, `foot.neutral` and `body.neutral` are the cages that hands, feet and bodies are drawn on. A fit to a reference begins with them, because they have the least form of their own. `curve.network` pulls a cage to its drawing. Each `arrays` holds the points of one drawing. The scripts of the skills go by the point IDs, line names and face order of these cages.
 
 ## Where they come from
 

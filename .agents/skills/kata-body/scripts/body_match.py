@@ -39,6 +39,15 @@ def _limb(kind: str, spec: Limb, library: kata.Library) -> tuple[kata.Geometry, 
     return moved(cage, prepare_corners(p, vertices(cage))), info  # some corners close when rounded to float32 there
 
 
+def _torso(start: str, library: kata.Library) -> kata.Geometry:
+    """A start body without hands and feet: a mesh of the library, or what a recipe of it has in `body/torso`."""
+    asset = library.get(start)
+    if asset.kind != "recipe":
+        own: kata.Geometry = asset.content
+        return own
+    return geometry(kata.Character(library).use(asset, id="start"), "body/torso")
+
+
 def _build(parts: dict[str, kata.Geometry], library: kata.Library) -> kata.Character:
     """The recipe: each part drawn in curves, all welded and made smooth."""
     c = kata.Character(library)
@@ -82,8 +91,8 @@ def fit_body(  # noqa: PLR0913
 
     `hand` and `foot`: a start and the left limb taken with `reference(..., wrist=...)` or `ankle=`. `neck`: the middle
     of the neck opening; `arch`: the height of the top of the gap between the legs; both in metres, feet at 0.
-    `start`: a body of the same cage as `body.neutral`. Where `ref` has clothes, name its left `elbow` and `knee` joint.
-    `thickness_m`: how far under the clothes the skin lies.
+    `start`: `body.neutral`, or a recipe of a whole body such as `body.start`. What clothes hide keeps its form. Where
+    `ref` has clothes, name its left `elbow` and `knee` joint. `thickness_m`: how far under them the skin lies.
     `report["regions"]` tells the measured points from the inferred ones.
     """
     if not (np.isfinite(thickness_m) and thickness_m >= 0):
@@ -107,7 +116,7 @@ def fit_body(  # noqa: PLR0913
     }
     bends = {key: ref.joints[known(name, ref.joints, "joint")] * 1000 for key, name in bend_names.items()}
     ref, trimmed = detect_trim(ref, marks["neck"][1])
-    own = library.get(start).content
+    own = _torso(start, library)
     placed = place_clothed(own, ref, marks | bends, 1000 * thickness_m) if dressed else place(own, ref.mesh, marks)
     core, checks = solve(placed, ref, own, marks, h, thickness=1000 * thickness_m)
     core, checks["rollback"] = safe_change(placed, core, mirror=True)

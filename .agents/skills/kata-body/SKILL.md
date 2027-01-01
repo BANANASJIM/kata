@@ -5,9 +5,9 @@ description: Fit a smooth mannequin body, a hand or a foot to a reference with K
 
 # Make a body, a hand or a foot
 
-Open a body that comes with Kata and move its lines, or pull a neutral part onto your reference. Either way you get a recipe of curves that you can change.
+Open a body that comes with Kata and move its lines, or pull a start onto your reference. Either way you get a recipe of curves that you can change.
 
-**Two rules for every body.** It is a neutral mannequin: smooth at the chest and between the legs, without details there. The scripts keep both places plain, whatever the reference shows. And take only clearly adult characters as a reference.
+**Two rules for every body.** It is a plain mannequin: smooth at the chest and between the legs, without details there. The scripts keep both places plain, whatever the reference shows. And take only clearly adult characters as a reference.
 
 ## Run this first
 
@@ -18,13 +18,13 @@ pixi run --manifest-path "$KATA/pixi.toml" python "$KATA/.agents/skills/kata-bod
 pixi run --manifest-path "$KATA/pixi.toml" python "$KATA/.agents/skills/kata-body/scripts/body_demo.py" out body
 ```
 
-A hand or a foot takes about 15 seconds, the body about a minute. Each part leaves a picture and a recipe in `out`. In the picture, the red piece of forearm or shin is beyond the end of our part. That is no error.
+A hand or a foot takes about 15 seconds, the body about a minute. Each part leaves a picture and a recipe in `out`. From top to bottom the picture shows the start, the goal, the result, and the outlines of the last two on each other. The red piece of forearm or shin is beyond the end of our part. That is no error.
 
-The reference is the neutral mannequin with longer legs and a narrower waist, made by code. So this shows that the method works, not how well it does on your character. The start has the proportions of a real woman. We also fitted its torso, arms and legs to twenty bodies with the longer legs and narrower shoulders of anime characters: 95 % of the skin came within 0.4 mm on each. Two with very short necks kept a dent at the nape.
+The start is the body after Daffodill, and the goal the one after Feixiao. Both come with Kata, and the goal is given as bare triangles, like a model from elsewhere. Her chest stays plainer than the goal, by the first rule above.
 
 ## Start from a body that is there
 
-Without a reference, open one of the [base models](../../../library/README.md) and change a line. `body.start_zhuang` has longer legs, `body.start_feixiao` is sturdier.
+Without a reference, open one of the [base models](../../../library/README.md) and change a line. `body.start` is the one after Daffodill, `body.start_zhuang` has longer arms and legs, `body.start_feixiao` is sturdier.
 
 ```python
 from pathlib import Path
@@ -70,6 +70,7 @@ views = {"back": (0, 0), "side": (90, 0), "palm": (165, 15)}
 kata.sheet({"ref": ref.skin, "mine": hand["skin"]}, views, overlay=("ref", "mine")).save("hand.png")
 ```
 
+- `hand.neutral` and `foot.neutral` have the least form of their own, so they fit most references. If one fails, try `hand.start`, `foot.start` or a [closer pose](#start-closer-to-your-character).
 - A foot takes `ankle=("foot.L", "toe.L")` and `"foot.neutral"`. For a right hand or foot name the right joints and add `right=True`. You get a left one.
 - Pieces are chosen as `{part: pieces}`: numbers of `list_pieces`, "s0" and so on if you asked for `seams`, or `None` for the whole part.
 - The model is in metres with +Y up and faces +Z. A model without a skeleton needs `{"joints": {"wrist": [x, y, z], ...}}` beside its parts.
@@ -96,8 +97,9 @@ body, report = fit_body(
 
 - Feet stand at y = 0, and the body is the same on both sides of x = 0. The arms may be anywhere from 15° off the trunk to straight out.
 - Skin you can see goes into the first selection. Clothes go into `limit`: the body stays under them and never takes on their shape. Leave out belts, frills and anything that stands off.
-- **For a dressed body, also name the left `elbow="lower_arm.L"` and `knee="lower_leg.L"` joint.** Clothes hide where limbs bend. The fit brings the joints of the start there first, sizes it in whole rings to the skin and under the clothes, and follows the skin last. So the start need not be close in build. What clothes hide keeps the form of the start: for another form, give `start=` another body of the same cage. For now that has to be one stored as a mesh, as `body.neutral` is. `body.start` and the others stored as recipes are not taken yet.
+- **For a dressed body, also name the left `elbow="lower_arm.L"` and `knee="lower_leg.L"` joint.** Clothes hide where limbs bend. The fit brings the joints of the start there first, sizes it in whole rings to the skin and under the clothes, and follows the skin last. So the start need not be close in build. What clothes hide keeps the form of the start.
 - Skin under clothes stays plain, and within about 2 cm of a hem or a band, skin is followed only loosely, since clothes press into it. The same goes for about 5 cm where the skin of a model ends under clothes. Where a stocking or sleeve is as thin as skin, take it as skin: as clothes, it leaves the limb a few millimetres too slim. Loose sleeves leave the arm as strong as that of the start.
+- **Another start:** `start="body.start"`, or any other whole body of your libraries. Without it, `fit_body` begins with `body.neutral`, which has the proportions of a real woman and the least form of its own. On bare skin it hardly matters: twenty bodies from either came within 0.5 mm on 95 % of the skin. Under clothes it does: from `body.start` waist and hips come out rounder, but the knees and ankles of Daffodill show through, and from Feixiao the lines of her belly.
 - If one limb is bare and the other is dressed or squeezed by a band, the better side is used for both.
 - Where one part holds both, give `classify=`, a function that returns 2 (skin), 1 (clothes) or 0 (ignore) for each face.
 - A hidden hand or foot: give `reference(..., limit=..., wrist=...)` without skin. The neutral one is put there.
@@ -119,7 +121,7 @@ library = body_library("library", KATA.parent / "kata-presets/library")
 hand, report = fit_limb("hand.start_qin", ref, library)
 ```
 
-The bodies are for opening and changing by hand. `fit_body` starts from `body.neutral`.
+Whole bodies go to `fit_body` as `start="body.start_miyabi"`, or open one and change it by hand.
 
 ## Change it later
 

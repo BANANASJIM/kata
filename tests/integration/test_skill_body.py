@@ -10,18 +10,18 @@ import pytest
 import kata
 from body_arch import neutral_arch, widths
 from body_clothed import place_clothed
-from body_demo import ANKLE, WRIST, someone_else
+from body_demo import ANKLE, CUFF, WRIST
 from body_legs import calf_prior, fair_boundary, lower_leg, thigh_band
 from body_match import fit_body
-from body_place import center, place
+from body_place import center, marks_of, place
 from body_solve import solve
 from body_surface import clearance, unevenness, without_rims
 from body_trim import detect_trim
-from kata.algorithms import skin, surface
+from kata.algorithms import mesh, skin, surface
 from part_fit import body_library
 from pose_branches import moved, vertices, xyz
 from pose_inspect import inspect_fit, safe_change
-from take_ref import geometry, reference
+from take_ref import bare_triangles, ease, geometry, reference
 
 Array = np.ndarray
 
@@ -127,6 +127,49 @@ def test_faces_that_cross_keep_their_ids() -> None:
     ids = [7, 2**64 - 3]
     crossed = kata.Geometry.polygons(p * 0.01, np.arange(8), 4, face_ids=ids)
     assert sorted(inspect_fit(crossed)["control"]["crossing"][0]) == ids
+
+
+def longer_fingers(p: Array) -> Array:
+    """Longer fingers, bent a little more towards the palm."""
+    beyond = np.maximum(0, p[:, 1] - 70)
+    return np.asarray(p * [0.96, 1, 1] + np.stack([0 * beyond, 0.08 * beyond, -(beyond**2) / 900], 1))
+
+
+def longer_legs(p: Array) -> Array:
+    """Longer legs, a narrower waist and a different stance from the side."""
+    x, y, _ = p.T
+    waist = 0.12 * np.exp(-(((y - 1040) / 80) ** 2)) * ease((180 - abs(x)) / 40)
+    sway = 8 * np.sin((y - 200) / 1200 * np.pi)
+    return np.stack([x * (1 - waist), y + 110 * ease(y / 760), p[:, 2] + sway], 1)
+
+
+def someone_else(library: kata.Library) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The neutral body with other proportions, as a model with joints, and where its neck and its leg gap are."""
+    body, hand, foot = (library.get(f"{k}.neutral").content for k in ("body", "hand", "foot"))
+    marks = marks_of(body)
+    wrist, ankle = marks["wrist"], marks["ankle"]
+    along = wrist - center(body, "elbow.L")
+    along /= np.linalg.norm(along)
+    thumb = np.cross(along, np.cross([0.0, 0.0, 1.0], along))
+    axes = np.stack([thumb, along, np.cross(thumb, along)])
+    origin = wrist + CUFF * along
+
+    def in_world(p: Array) -> Array:
+        return np.asarray(longer_fingers(p) @ axes + origin)
+
+    cuff = center(foot, "foot_cuff.L")
+    stand = (xyz(foot) - cuff * [1, 0, 1]) * [0.94, ankle[1] / cuff[1], 1] + ankle * [1, 0, 1]
+    parts = {"body": body, "hand.L": moved(hand, in_world(xyz(hand))), "foot.L": moved(foot, stand)}
+    whole, _ = mesh.combine(stitch="body", mirror=True, order=list(parts), **parts)
+    smooth, _ = surface.subd_evaluate(whole, level=1)
+    skin = bare_triangles(moved(smooth, longer_legs(xyz(smooth))))
+
+    roots = {k: in_world(center(hand, f"{k}_root.L")[None])[0] for k in WRIST[1:]}
+    joints = {"wrist": origin, **roots, "ankle": ankle, "toe": ankle + np.array([0, -80, 110])}
+    joints |= {k: center(body, f"{k}.L") for k in ("elbow", "knee")}
+    joints = {k: longer_legs(p[None])[0] / 1000 for k, p in joints.items()}
+    neck, arch = (longer_legs(marks[k][None])[0] / 1000 for k in ("neck", "arch"))
+    return {"part/skin": skin, "joints": joints}, {"neck": tuple(neck), "arch": float(arch[1])}
 
 
 @dataclass
