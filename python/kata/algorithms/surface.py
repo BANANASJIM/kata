@@ -2488,8 +2488,9 @@ def surface_panels(  # noqa: PLR0913
     To write a direct report as JSON, call `.tolist()` on each ID array. Add thickness afterwards
     with `surface_shell`.
     To find nearly coincident unsewn edges, set `check_seams_m` with `quads=True`. The report lists
-    `unsewn` runs whose corresponding endpoints are within that distance, with their maximum gap `max_m`
-    and paired panel edges `seam`. Inspect intentional slits before adding any of these runs to `seams`.
+    `unsewn` runs of mutually nearest open edges with both endpoints within that distance. Each run gives
+    its maximum gap `max_m` and paired panel edges `seam`. Inspect intentional slits before adding a run to
+    `seams`. An empty list can miss gaps with unequal sample counts or staggered points along the borders.
     Each seam pairs two boundaries. Give `range=[first, last]` on either side to sew only that run of points,
     including both ends. Top is the first row, left the first column. A descending range reverses the
     pairing of samples, not the face winding. Adjacent faces must traverse their shared edge in opposite

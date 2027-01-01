@@ -97,14 +97,21 @@ def unsewn(grids: Mapping[str, NDArray[Any]], positions: NDArray[Any], tolerance
     order = axis.argsort()
     low = np.searchsorted(axis[order], axis - tolerance)
     high = np.searchsorted(axis[order], axis + tolerance, side="right")
-    matches = {}
+    nearest: dict[int, tuple[float, int, int]] = {}
     for i, bank in enumerate(banks):
-        for k in order[low[i] : high[i]]:
-            if k <= i or bank[:2] == banks[k][:2]:
-                continue
-            for step in (1, -1):
-                gap = float(np.linalg.norm(xyz[i] - xyz[k, ::step], axis=1).max())
-                if gap <= tolerance:
-                    matches[bank, banks[k], step] = gap
-                    break
+        candidates = order[low[i] : high[i]]
+        candidates = candidates[candidates > i]
+        if not len(candidates):
+            continue
+        for step in (1, -1):
+            gaps = np.linalg.norm(xyz[i] - xyz[candidates, ::step], axis=2).max(axis=1)
+            for j in np.flatnonzero(gaps <= tolerance):
+                k, gap = int(candidates[j]), float(gaps[j])
+                if bank[:2] == banks[k][:2]:
+                    continue
+                for u, v in ((i, k), (k, i)):
+                    choice = (gap, v, step)
+                    if u not in nearest or choice < nearest[u]:
+                        nearest[u] = choice
+    matches = {(banks[i], banks[k], step): gap for i, (gap, k, step) in nearest.items() if i < k and nearest[k][1] == i}
     return _runs(matches)
