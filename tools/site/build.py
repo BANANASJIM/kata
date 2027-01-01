@@ -25,7 +25,8 @@ SKILLS = ".agents/skills"
 PICTURES = {".png", ".svg", ".webp"}
 MERMAID = "node_modules/mermaid/dist/mermaid.min.js"
 
-FENCE = re.compile(r"(^```.*?^```$)", re.MULTILINE | re.DOTALL)
+FENCE = re.compile(r"(^ *```.*?^ *```$)", re.MULTILINE | re.DOTALL)
+ANY_CODE = re.compile(r"(^ *```.*?^ *```$|`[^`\n]+`)", re.MULTILINE | re.DOTALL)
 LINK = re.compile(r"(?<=\]\()(?!https?:|#)([^)#\s]+)")
 FILE_LINK = re.compile(r"\[[\w./-]+\.md\]\(([^)#\s]+)\)")
 CODE = re.compile(r"(?<![\[`])`([\w.]+)(\([^`]*\))?`(?!`)")
@@ -85,15 +86,16 @@ class Site:
             lines = [line if line.startswith("#") else CODE.sub(tool, line) for line in part.split("\n")]
             return _open_lists("\n".join(lines))
 
-        text = _outside_code(text, lambda part: LINK.sub(link, FILE_LINK.sub(titled, part)))
-        text = _outside_code(text, prose)
+        text = _between(ANY_CODE, text, lambda part: LINK.sub(link, FILE_LINK.sub(titled, part)))
+        text = _between(FENCE, text, prose)
         if "```mermaid" in text:
             text += f'\n<script src="{posixpath.relpath("mermaid.min.js", up or ".")}"></script>\n'
         return text
 
 
-def _outside_code(text: str, change: Callable[[str], str]) -> str:
-    return "".join(part if part.startswith("```") else change(part) for part in FENCE.split(text))
+def _between(code: re.Pattern[str], text: str, change: Callable[[str], str]) -> str:
+    """Change the text outside of code: `split` puts what the one group of `code` matched at the odd places."""
+    return "".join(part if i % 2 else change(part) for i, part in enumerate(code.split(text)))
 
 
 def _open_lists(text: str) -> str:
@@ -116,7 +118,6 @@ def _readme(site: Site) -> Nav:
     title, tagline = parts[""].split("\n\n")[:2]
     intro = parts.pop("")[len(title) :]
     first, later = parts.pop("Try it"), parts.pop("Change your mind later")
-    credit = parts.pop("Credits")
     del parts["Read more, or join in"]  # The navigation does this.
     install = first[: first.index("```\n\n") + len("```")]
     home = [
@@ -129,7 +130,6 @@ def _readme(site: Site) -> Nav:
         "\n[Credits](site:credits.md): whose heads, characters and code these are",
     ]
     start = f"# Getting started\n\n{first}\n\n## Change your mind later\n\n{later}"
-    site.add("credits.md", f"# Credits\n\n{credit}", "README.md")
     site.add("index.md", "---\nhide: [navigation, toc]\n---\n\n" + "\n".join(home), "README.md")
     site.add("getting-started.md", start, "README.md")
     return [{"Home": "index.md"}, {"Getting started": "getting-started.md"}]
@@ -158,15 +158,15 @@ def _guides(site: Site) -> Nav:
 
 
 def _docs(site: Site) -> tuple[Nav, Nav]:
-    """What is under `docs/`. A page that is not about working on Kata is a concept."""
-    project = ["docs/architecture.md", "docs/CONTRIBUTING.md"]
+    """What is under `docs/`, and the credits. A page that is not about Kata as a project is a concept."""
+    project = ["docs/architecture.md", "docs/CONTRIBUTING.md", "CREDITS.md"]
     found = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs").rglob("*.md"))
     concepts = ["docs/overview.md", *(path for path in found if path not in {"docs/overview.md", *project})]
 
     def add(path: str) -> str:
         return site.add(path.removeprefix("docs/").lower(), _read(path), path)
 
-    return [add(path) for path in concepts], [*(add(path) for path in project), "credits.md"]
+    return [add(path) for path in concepts], [add(path) for path in project]
 
 
 def _core(site: Site, table: str, source: str) -> Nav:

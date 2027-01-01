@@ -151,29 +151,4 @@ Did something come out wrong? [Open an issue](https://github.com/BANANASJIM/kata
 
 `kata.spec(search="...")` finds a tool by what it does, and `pixi run watch` opens a page where you can follow an agent at work. Before you commit, `pixi run fmt` formats the code.
 
-## Credits
-
-**The heads.** All of them started from [Anime Head Base Mesh](https://sketchfab.com/3d-models/anime-head-base-mesh-58e291934379438584012d09faefedf6) by MarFab (Coniser in the download), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). We changed its mesh and its shape.
-
-**The faces.** They are studies of game characters, shaped to match by measuring the game models. They are bare heads that do not move, not finished characters. In the first picture:
-
-| | Character | Game | Borrowed where hair hides the original |
-| --- | --- | --- | --- |
-| Coral | Nelly | Neverness to Everness | |
-| Blue | Haniel | Neverness to Everness | |
-| Yellow | Ashley | Silver Palace | Skull from Lacrimosa, Neverness to Everness |
-| Green | Perlica | Arknights: Endfield | Top of the skull from Haniel |
-| Purple | Terara | Azur Promilia | Skull from Lacrimosa, ears from Lily, Azur Promilia |
-| Pink | Changli | Wuthering Waves | Skull from Lacrimosa |
-
-The painted eyes are from an older study of Munin from Silver Palace.
-
-Neverness to Everness is by Hotta Studio, Silver Palace by Elementa, Arknights: Endfield by Hypergryph, Azur Promilia by Manjuu and Wuthering Waves by Kuro Games. The characters are theirs, and none of these companies is connected to Kata. No game model or texture is in this repository. One game model appears in a picture, for comparison.
-
-**The neutral body.** The body, hand and foot in the kata-body skill come from Body Female - Realistic by Dan Ulrich, in the [Human Base Meshes](https://download.blender.org/demo/asset-bundles/human-base-meshes/) of Blender Studio ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)).
-
-**The way hair is drawn.** The kata-hair skill follows [three-line-hair](https://github.com/YILING0013/three-line-hair) by YILING0013 (MIT).
-
-**The code.** Kata stands on [Stark](https://github.com/InteractiveComputerGraphics/stark) for soft bodies, [geometry-central](https://github.com/nmwsharp/geometry-central) for work on surfaces, [Dem Bones](https://github.com/electronicarts/dem-bones) for skinning and [wgpu](https://wgpu.rs) for drawing. The projects in `third_party/` keep their own licenses.
-
-Kata is free software under the [GNU GPL, version 3 or later](LICENSE).
+Kata is free software under the [GNU GPL, version 3 or later](LICENSE). [Credits](CREDITS.md) says whose heads, characters and code it builds on.

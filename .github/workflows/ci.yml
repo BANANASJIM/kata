@@ -12,8 +12,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A new push to a pull request replaces its old run. On main every commit gets a result of its own.
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   # Debug info would fill the runner's disk.
@@ -24,10 +25,24 @@ jobs:
     name: Format and lint
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      # Documentation compiles nothing and runs no tests. The one exception is the page that is generated from the code.
+      - id: changes
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^' }}
+        run: |
+          [ "$BASE" = "HEAD^" ] || git fetch -q --depth=1 origin "$BASE"
+          same() { git diff --quiet --no-renames "$BASE" HEAD -- "$@"; }
+          if same . ':!*.md' ':!docs' ':!tools/site' ':!.github' &&
+            same .agents/skills/kata/SKILL.md .github/workflows/ci.yml; then code=false; else code=true; fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
       - &pixi
         uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
         with:
@@ -39,6 +54,7 @@ jobs:
   rust:
     name: Clippy and shaders
     needs: lint
+    if: needs.lint.outputs.code != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -58,6 +74,7 @@ jobs:
   python:
     name: Types and fast tests
     needs: lint
+    if: needs.lint.outputs.code != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

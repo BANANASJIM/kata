@@ -4,7 +4,16 @@ name: Docs
 on:
   push:
     branches: [main]
+    paths: &paths
+      - "**.md"
+      - docs/**
+      - python/kata/**
+      - tools/site/**
+      - pixi.toml
+      - pixi.lock
+      - .github/workflows/docs.yml
   pull_request:
+    paths: *paths
   workflow_dispatch:
 
 permissions:
