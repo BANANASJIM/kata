@@ -60,7 +60,7 @@ pythonpath = [
     ".agents/skills/kata-garment/scripts",
     ".agents/skills/kata-hair/scripts",
 ]
-addopts = "--strict-markers"
+addopts = "--strict-markers --dist worksteal"
 timeout = 300
 markers = [
     "gpu: needs a GPU or Vulkan software renderer",

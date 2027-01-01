@@ -20,6 +20,12 @@ updates:
     labels: [maintenance]
     commit-message:
       prefix: chore
+    # They have to be the versions that parry3d is built with, so they move together with it, by hand.
+    ignore:
+      - dependency-name: glam
+        update-types: [version-update:semver-minor, version-update:semver-major]
+      - dependency-name: nalgebra
+        update-types: [version-update:semver-minor, version-update:semver-major]
     groups:
       cargo:
         update-types: [minor, patch]
