@@ -232,7 +232,8 @@ def attachment_gaps(
 
     Give each attachment a name and a triple (part, points, support). Select stable point IDs, a landmark,
     a named line or a face region on the part. The support is a mesh name or (mesh name, face region).
-    Only the points you name are checked, leaving the free ends alone.
+    On the same mesh, give (mesh name, face region) so the part cannot match itself. Points
+    welded to that support region still count as contact. Free ends outside the selection are ignored.
 
     Each record gives unsigned vertex-to-surface distances in metres. For a ring that needs contact
     anywhere, check `min_m`. For a whole edge, `off_ids` lists points beyond the tolerance and `max_m`
@@ -252,6 +253,9 @@ def attachment_gaps(
     for name, (part, points, support) in attachments.items():
         g = geometries[part]
         target, region = (support, None) if isinstance(support, str) else support
+        if region is None and geometries[target] is g:
+            message = f"{name}: for a support on the same mesh, give ({target!r}, region)"
+            raise ValueError(message)
         ids = selection.point_ids(g, points, label=name, allow_face_regions=True)
         rows, _ = selection.lookup_ids(g.point["id"], ids, name=name, allow_empty=False)
         selected = g.point["id"][rows]

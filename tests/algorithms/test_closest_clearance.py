@@ -398,3 +398,22 @@ def test_attachment_gap_measures_the_width_of_a_tilted_hem() -> None:
     assert gaps["hem"]["coverage"] == pytest.approx(0.2)
     assert gaps["hem"]["off_ids"] == [1]
     assert gaps["hem"]["worst_point_m"] == pytest.approx([0.01, 0, 0.0021])
+
+
+def test_attachment_on_one_mesh_needs_a_support_region_even_under_an_alias() -> None:
+    coat = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0.5, 0.002]],
+        [[0, 1, 2], [1, 0, 3]],
+    ).replace(face={"region/base": [True, False]})
+    coat = mesh.tag_region(coat, "hem", line=[0, 1])[0]
+    parts = {"coat": coat, "alias": coat}
+    for target in parts:
+        with pytest.raises(ValueError, match=r"tab.*same mesh.*\(.*region\)"):
+            skin.attachment_gaps(parts, {"tab": ("coat", [3], target)}, tolerance_m=0)
+    support = ("coat", "base")
+    gaps = skin.attachment_gaps(
+        parts, {"raised": ("coat", [3], support), "sewn": ("coat", "hem", support)}, tolerance_m=0
+    )
+    assert gaps["raised"]["min_m"] == pytest.approx(0.002)
+    assert gaps["sewn"]["max_m"] == 0
+    assert gaps["sewn"]["coverage"] == 1
