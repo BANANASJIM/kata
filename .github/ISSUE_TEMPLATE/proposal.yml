@@ -3,21 +3,26 @@ description: Something Kata cannot do, or makes harder than it should be
 labels: [enhancement]
 body:
   - type: textarea
-    id: goal
+    id: today
     attributes:
-      label: What are you trying to make?
-      description: Describe the result, with a picture if you can. A mature example of the same thing is the best explanation.
+      label: What happens
+      description: What are you trying to make, how far do you get today, and where does it stop? A picture of the goal helps most. `kata.spec(search="...")` may find a tool you did not know about.
     validations:
       required: true
   - type: textarea
-    id: today
+    id: why
     attributes:
-      label: How far do you get today, and where does it stop?
-      description: Name the steps you tried. `kata.spec(search="...")` may find one you did not know about.
+      label: Why it matters
+      description: What it costs today, or what becomes possible.
     validations:
       required: true
   - type: textarea
     id: idea
     attributes:
-      label: Your idea, if you have one
-      description: A tool should help with any character. What only one character needs belongs in its recipe.
+      label: Proposal
+      description: Your idea, if you have one, or several to choose from. If it changes how parts of Kata fit together, draw that in a `mermaid` block. A tool should help with any character. What only one character needs belongs in its recipe.
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: What one could check to see that it is finished. Leave this out if you are not sure, and a maintainer adds it.

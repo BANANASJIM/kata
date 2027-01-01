@@ -1,0 +1,27 @@
+# Whether the description says what .github/pull_request_template.md asks for. It is the one thing that changes without a
+# commit, so it has a workflow of its own.
+name: Pull request
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  description:
+    name: Description
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Anyone can write the description, so it goes from file to file and never through an expression or the shell.
+      - run: |
+          jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/body.md"
+          python3 tools/dev/pr_body.py "$RUNNER_TEMP/body.md" 2> "$RUNNER_TEMP/gaps" && exit
+          sed 's/^/::error title=The description is not complete::/' "$RUNNER_TEMP/gaps"
+          exit 1
