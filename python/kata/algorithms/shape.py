@@ -12,17 +12,20 @@ from kata.core import packing, selection
 from kata.core.algorithm import PointRows, points_from, query, register
 from kata.core.arguments import Finite, NonNegative, NonNegativeInt, Positive, UnitInterval, real
 from kata.core.value import Data, Geometry, contains_bool, point_maximum
-from kata.geometry import move, transfer
+from kata.geometry import move, reach, transfer
 from kata.geometry.folds import check_folds
 from kata.kernels import geometry as geom_kernel
 from kata.kernels import native
 from kata.kernels import symmetry as symmetry_kernel
+from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.shape import relief as relief_kernel
 from kata.kernels.shape import surface as relief_surface
 from kata.kernels.shape import transport as relief_transport
 from kata.kernels.shape.logmap import SurfaceAnchor
 
 SAME_FRAME = 1e-9
+# The share of its reach within which a surface is smoothed in full.
+_FULL_REACH = 0.3
 _PAIR_COLS = 2
 _PAIR_NDIM = 2
 _CENTER_MATCH_TOL = 1e-9
@@ -666,24 +669,49 @@ def _parse_fair_operator(mode: str, radius_m: float | None, relax: float | None)
     return mode, 0.0, relax_val
 
 
+def _around(geometry: Geometry, near: Any, widths: float) -> NDArray[np.float64]:
+    """Weights of one near some points, falling to nothing at a distance along the surface in widths of these points."""
+    wanted = selection.point_ids(geometry, near, allow_face_regions=isinstance(near, Mapping))
+    rows, _ = selection.lookup_ids(geometry.point["id"], wanted, allow_empty=False)
+    far = widths * reach.width(geometry.point["position"][rows])
+    if not far > 0:
+        message = "reach_widths goes by how wide the points of ids are, and these have no width; name a line around it"
+        raise ValueError(message)
+    fade = np.clip((far - reach.distance_along(geometry, rows)) / (far * (1 - _FULL_REACH)), 0, 1)
+    return np.asarray(fade * fade * (3 - 2 * fade))
+
+
 def _resolve_fair_weights(
     geometry: Geometry,
-    ids: str | Sequence[int] | selection.Selector | None,
+    ids: str | Sequence[int] | selection.Row | selection.Selector | None,
     weights: Mapping[str, Any] | ArrayLike | None,
+    reach_widths: float | None,
+    *,
+    mirror: bool,
 ) -> tuple[NDArray[np.float32], list[int]]:
     if ids is not None and weights is not None:
         message = "give ids or weights, not both"
         raise ValueError(message)
-    dense, missing = selection.resolve_point_weights(
-        geometry,
-        ids=ids,
-        weights=weights,
-        default_all=True,
-        allow_missing_ids=True,
-        allow_missing_mapping=True,
-        require_unique=False,
-    )
-    return dense.astype(np.float32), missing
+    if (reach_widths is not None or mirror) and ids is None:
+        message = "reach_widths and mirror go with ids, such as the name of a line"
+        raise ValueError(message)
+    sides = [ids, mesh_mirror.swap_sides(ids)] if mirror else [ids]
+    if reach_widths is not None:
+        return np.max([_around(geometry, side, reach_widths) for side in sides], axis=0).astype(np.float32), []
+    found = [
+        selection.resolve_point_weights(
+            geometry,
+            ids=side,
+            weights=weights,
+            default_all=True,
+            allow_missing_ids=True,
+            allow_missing_mapping=True,
+            require_unique=False,
+        )
+        for side in sides
+    ]
+    dense = np.max([side for side, _ in found], axis=0).astype(np.float32)
+    return dense, [point for _, missing in found for point in missing]
 
 
 @register(id="fair")
@@ -693,7 +721,9 @@ def fair(  # noqa: PLR0913
     radius_m: NonNegative | None = None,
     mode: Literal["cotangent", "uniform"] = "cotangent",
     relax: UnitInterval | None = None,
-    ids: str | Sequence[int] | selection.Selector | None = None,
+    ids: str | Sequence[int] | selection.Row | selection.Selector | None = None,
+    reach_widths: Positive | None = None,
+    mirror: bool = False,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     preserve_volume: UnitInterval = 0.6,
     iterations: NonNegativeInt = 1,
@@ -714,7 +744,12 @@ def fair(  # noqa: PLR0913
 
     In `ids`, use `{"exclude": ["rim"]}` for all except a line, landmark or face region. Start from a
     subset with `{"union": ["a", "b"], "exclude": [12]}` or `{"intersect": ["a", "b"]}`. Each list takes
-    names, IDs, groups of IDs or nested selectors, resolved on the current geometry.
+    names, IDs, groups of IDs or nested selectors, resolved on the current geometry. `mirror=True` takes those of
+    the other side too, by the `.L` and `.R` in names.
+
+    With `reach_widths`, the surface around `ids` is smoothed as well, in full near them and less farther off, up to
+    that many times the width of the line in `ids`. So a shoulder or a hip is made round in a pose, for
+    `skin.skin_correctives`: `fair(posed, mode="uniform", iterations=30, ids="arm_top.L", reach_widths=1.6)`.
 
     Give at most one of `ids` (stable point IDs or names of lines and landmarks, weighted at 1) or `weights` (`{ids,
     weights}` as returned by `soft_select`, or a dense 1D array of length N in `[0, 1]`); omit both to fair the whole
@@ -735,7 +770,7 @@ def fair(  # noqa: PLR0913
     (True, 1)
     """
     fair_mode, radius, relax_f = _parse_fair_operator(mode, radius_m, relax)
-    dense_w, missing = _resolve_fair_weights(geometry, ids, weights)
+    dense_w, missing = _resolve_fair_weights(geometry, ids, weights, reach_widths, mirror=mirror)
     warnings: list[str] = []
     if missing:
         warnings.append(f"{len(missing)} selected point(s) no longer exist; see report['missing']")

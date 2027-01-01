@@ -193,6 +193,7 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         rig::kernel_refit,
         rig::kernel_retarget,
         rig::kernel_pose,
+        rig::kernel_carriers,
         simulate::kernel_spring_settle,
         simulate::kernel_spring_swing,
         skin::kernel_pose_skin,

@@ -431,6 +431,149 @@ def test_helper_joints_turn_half_as_far_on_both_sides() -> None:
         rig.helper_joints(s, helpers={"half.root": "root"})
 
 
+def arms() -> Skeleton:
+    arm = [("arm.L", [0.2, 1, 0]), ("elbow.L", [0.5, 0.7, 0]), ("hand.L", [0.8, 0.4, 0])]
+    made = rig.append_chains(chains=[[("root", [0, 1, 0])], ["root", *arm]], mirror=True)
+    assert isinstance(made, Skeleton)
+    return made
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        {"x": 10, "y": 30, "z": 50},
+        {"axis": "x", "degrees": 40},
+        {"axis": "y", "degrees": 40},
+        {"axis": [1, 2, -3], "degrees": 70},
+    ],
+)
+def test_a_turn_of_one_side_turns_the_other_alike(turn: dict[str, Any]) -> None:
+    s = arms()
+    places = rig.world_matrices(rig.pose_skeleton(s, turns={"arm.L": turn, "root": {"z": 0}}, mirror=True))[:, :3, 3]
+    left, right = (places[[s.names.index(f"{name}.{side}") for name in ("arm", "elbow", "hand")]] for side in "LR")
+    np.testing.assert_allclose(right, left * [-1, 1, 1], atol=1e-6)
+    assert abs(left - rig.world_matrices(s)[[s.names.index("hand.L")], :3, 3]).max() > 0.05
+
+
+def test_a_side_with_turns_of_its_own_keeps_them() -> None:
+    s = arms()
+    both = rig.pose_skeleton(s, turns={"arm.L": {"z": 40}, "arm.R": {"z": 0}}, mirror=True)
+    one = rig.pose_skeleton(s, turns={"arm.L": {"z": 40}})
+    np.testing.assert_allclose(rig.world_matrices(both), rig.world_matrices(one), atol=1e-7)
+    with pytest.raises(ValueError, match="no name says a side"):
+        rig.pose_skeleton(s, turns={"root": {"z": 40}}, mirror=True)
+    with pytest.raises(ValueError, match="model axes"):
+        rig.pose_skeleton(s, turns={"arm.L": {"z": 40}}, mirror=True, space="local")
+
+
+@pytest.mark.parametrize("mode", ["distal", "proximal"])
+def test_twist_chains_of_both_sides_are_those_made_one_by_one(mode: Literal["distal", "proximal"]) -> None:
+    both = rig.twist_chain(arms(), "arm.L", "elbow.L", mode=mode, mirror=True)
+    left = rig.twist_chain(arms(), "arm.L", "elbow.L", mode=mode)
+    skeleton, drivers = left["skeleton"], left["drivers"]
+    assert isinstance(skeleton, Skeleton)
+    assert isinstance(drivers, Data)
+    one_by_one = rig.twist_chain(skeleton, "arm.R", "elbow.R", mode=mode, base=drivers)
+    grown, other = both["skeleton"], one_by_one["skeleton"]
+    assert isinstance(grown, Skeleton)
+    assert isinstance(other, Skeleton)
+    assert grown.names == other.names
+    np.testing.assert_array_equal(rig.world_matrices(grown), rig.world_matrices(other))
+    found, again = both["drivers"], one_by_one["drivers"]
+    assert isinstance(found, Data)
+    assert isinstance(again, Data)
+    assert dict(found.to_plain()) == dict(again.to_plain())
+
+
+def test_a_shape_without_roll_stays_when_the_arm_rolls() -> None:
+    s = arms()
+    raised = rig.pose_skeleton(s, turns={"arm.L": {"z": 60}})
+    weights = {}
+    for roll in (True, False):
+        driver, _ = rig.fit_pose_driver(
+            s, driver_joints=["arm.L"], morph_weights={"up": {"up": 1.0}}, roll=roll, up=raised
+        )
+        matrix = rig.world_matrices(raised)
+        arm, elbow = (matrix[s.names.index(name), :3, 3] for name in ("arm.L", "elbow.L"))
+        length = (elbow - arm).tolist()
+        frames = Skeleton(raised.names, raised.joint)
+        rolled = rig.pose_skeleton(frames, turns={"arm.L": {"axis": length, "degrees": 70}})
+        weights[roll] = rig.eval_pose_driver(s, driver, pose=rolled)[1]["morph_weights"].get("up", 0.0)
+    assert weights[False] == pytest.approx(1, abs=1e-3)
+    assert weights[True] < 0.7
+    with pytest.raises(ValueError, match="no child"):
+        rig.fit_pose_driver(s, driver_joints=["hand.L"], morph_weights={"up": {"up": 1.0}}, roll=False, up=raised)
+
+
+def sleeved() -> tuple[Skeleton, Geometry]:
+    """Two arms in sleeves and a wall before them, which goes with the root."""
+    s = arms()
+    places = rig.world_matrices(s)[:, :3, 3]
+    wall = np.array([[-1, 0.2, 0.4], [1, 0.2, 0.4], [1, 1.8, 0.4], [-1, 1.8, 0.4]])
+    points, quads, joints = [wall], [[3, 2, 1, 0]], [s.names.index("root")] * 4
+    for side in "LR":
+        for top, end in (("arm", "elbow"), ("elbow", "hand")):
+            a, b = (places[s.names.index(f"{name}.{side}")] for name in (top, end))
+            out = np.cross(b - a, [0, 0, 1])
+            out *= 0.03 / np.linalg.norm(out)
+            first = len(joints)
+            ring = np.stack([out, [0, 0, 0.03], -out, [0, 0, -0.03]])
+            points += [a + ring, b + ring]
+            quads += [[first + i, first + (i + 1) % 4, first + 4 + (i + 1) % 4, first + 4 + i] for i in range(4)]
+            joints += [s.names.index(f"{top}.{side}")] * 8
+    g = Geometry.polygons(np.concatenate(points), np.ravel(quads), 4)
+    return s, g.replace(
+        point={"skin_joint": np.array(joints)[:, None], "skin_weight": np.ones((len(joints), 1))},
+        whole={"joints": s.names},
+    )
+
+
+def test_a_hand_goes_where_it_is_told_and_the_elbow_to_its_side() -> None:
+    s, g = sleeved()
+    touch: rig.Touch = {"at": [0.3, 0.9, 0.4], "pole": [0, -1, 0], "bends": [0, 0, -1]}
+    turns, report = rig.reach_turns(s, g, reaches={"hand.L": touch}, turns={"root": {"y": 0}})
+    posed = rig.world_matrices(rig.pose_skeleton(s, turns=turns))[:, :3, 3]
+    arm, elbow, hand = (posed[s.names.index(f"{name}.L")] for name in ("arm", "elbow", "hand"))
+    np.testing.assert_allclose(hand, [0.3, 0.9, 0.4], atol=1e-5)
+    assert elbow[1] < (arm[1] + hand[1]) / 2 - 0.05
+    assert report["limbs"]["hand.L"]["short_m"] < 1e-6
+    both, _ = rig.reach_turns(s, g, reaches={"hand.L": touch}, mirror=True)
+    mirrored = rig.world_matrices(rig.pose_skeleton(s, turns=both))[:, :3, 3]
+    for name in ("elbow", "hand"):
+        left, right = (mirrored[s.names.index(f"{name}.{side}")] for side in "LR")
+        np.testing.assert_allclose(right, left * [-1, 1, 1], atol=1e-5)
+
+
+def test_a_reach_says_what_it_needs() -> None:
+    s, g = sleeved()
+    far: rig.Touch = {"at": [3, 1, 0], "pole": [0, -1, 0], "bends": [0, 0, -1]}
+    _, report = rig.reach_turns(s, g, reaches={"hand.L": far})
+    assert "out of reach: hand.L by" in report["warnings"][0]
+    with pytest.raises(ValueError, match="straight at rest; give bends"):
+        rig.reach_turns(s, g, reaches={"hand.L": {"at": [0.3, 0.9, 0.3]}})
+    with pytest.raises(TypeError, match=r"is a mapping with at, such as \{'at': 'navel.L'\}"):
+        rig.reach_turns(s, g, reaches={"hand.L": "navel.L"})  # type: ignore[dict-item]
+    with pytest.raises(ValueError, match="needs at and takes"):
+        rig.reach_turns(s, g, reaches={"hand.L": {"at": [0.3, 0.9, 0.3], "place": 1}})  # type: ignore[typeddict-unknown-key]
+    with pytest.raises(ValueError, match="not the end of a limb"):
+        rig.reach_turns(s, g, reaches={"elbow.L": {"at": [0.3, 0.9, 0.3]}})
+    with pytest.raises(ValueError, match="pole points along"):
+        rig.reach_turns(s, g, reaches={"hand.L": {"at": [0.2, 0.5, 0], "pole": [0, -1, 0], "bends": [0, 0, -1]}})
+
+
+def test_turns_for_another_rest_put_the_bones_the_same_way() -> None:
+    s = arms()
+    level = rig.pose_skeleton(s, turns={"arm.L": {"z": 45}, "elbow.L": {"y": 10}}, mirror=True, bake=True)
+    turns: dict[str, Any] = {
+        "root": {"y": 20},
+        "arm.L": {"x": 30, "z": 50},
+        "elbow.R": {"axis": [1, 1, 0], "degrees": 60},
+    }
+    wanted = rig.world_matrices(rig.pose_skeleton(s, turns=turns))
+    again = rig.turns_from(s, level, turns=turns)
+    np.testing.assert_allclose(rig.world_matrices(rig.pose_skeleton(level, turns=again)), wanted, atol=1e-5)
+
+
 def test_frame_sources_are_exclusive_and_pose_rejects_scale() -> None:
     s = rig.append_chains(chains=[CHAIN])
     with pytest.raises(ValueError, match="skeleton or explicit joints"):

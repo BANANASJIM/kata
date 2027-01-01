@@ -225,6 +225,16 @@ def _collect_parts(
     return collected
 
 
+def _report_pose_drivers(values: Mapping[str, Value], manifest: list[dict[str, Any]], why: str) -> None:
+    """Name the pose drivers outside the slot `drivers`, which no file takes, and what no longer moves by itself."""
+    for slot, held in values.items():
+        if slot == "drivers" or not isinstance(held, Data) or not isinstance(held.value, Mapping):
+            continue
+        if held.value.get("kind") == "pose_driver":
+            still = ", ".join([*held.value.get("morphs", ()), *held.value.get("driven_joints", ())])
+            _manifest_entry(manifest, "dropped", f"driver {slot}", f"{why}; {still} do not move by themselves")
+
+
 def _resolve_optional_data(
     values: Mapping[str, Value],
     key: str,

@@ -14,6 +14,7 @@ import re as _re
 import sys as _sys
 import warnings as _warnings
 import zipfile as _zipfile
+from collections import abc as _abc
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -48,6 +49,8 @@ from kata.io import export as io_export
 from kata.io import native
 from kata.io.image import read_image, write_image
 from kata.kernels import native as native_kernels
+from kata.kernels import pose_driver
+from kata.kernels.mesh import mirror as mesh_mirror
 from kata.record import note
 from kata.sheets import Sheet, sheet
 from kata.view import Picture, render
@@ -114,6 +117,7 @@ __all__ = [
     "open",
     "orbit_camera",
     "posed",
+    "reach",
     "read_image",
     "render",
     "render_orbit",
@@ -280,6 +284,7 @@ def _top_level_api() -> tuple[tuple[str, Any], ...]:
         ("kata.export_usd", export_usd),
         ("kata.map_for_export", map_for_export),
         ("kata.posed", posed),
+        ("kata.reach", reach),
         ("kata.spec", spec),
         ("kata.note", note),
         ("kata.read_image", read_image),
@@ -1229,15 +1234,118 @@ def map_for_export(
     return io_export.map_for_export(_values(target), format, origin=_origin(target), look_at=look_at)
 
 
-def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: Data | None = None) -> dict[str, Value]:
+def _own_rig(values: Mapping[str, Value]) -> Skeleton:
+    rigs = {slot: held for slot, held in values.items() if isinstance(held, Skeleton)}
+    if not rigs:
+        message = (
+            "turns need a skeleton, and there is none. For a body of Kata use library.get('rig.body'), for another "
+            "mesh see kata.spec('rig.append_chains')"
+        )
+        raise Refused(message)
+    if len(rigs) > 1 and "skeleton" not in rigs:
+        message = f"there are several skeletons: {sorted(rigs)}; write the one to pose to the slot 'skeleton'"
+        raise Refused(message)
+    return rigs.get("skeleton") or next(iter(rigs.values()))
+
+
+def _own_drivers(values: Mapping[str, Value]) -> Data | None:
+    """The joints that follow others. The slot can hold a pose driver instead, which `_own_pose` asks by itself."""
+    held = values.get("drivers")
+    if not isinstance(held, Data) or not isinstance(held.value, _abc.Mapping):
+        return None
+    rules = pose_driver.joint_rules(held.to_plain())
+    return Data(rules) if rules else None
+
+
+def _own_pose(
+    values: Mapping[str, Value], turns: Mapping[str, Any], space: Literal["model", "local"]
+) -> tuple[Skeleton, Data | None]:
+    """A character's skeleton with these turns and what its drivers make of them, and the morphs that go with it."""
+    own = _own_rig(values)
+    drivers = _own_drivers(values)
+    rig = algorithms.rig
+    pose: Data | None = None
+    for held in values.values():
+        if isinstance(held, Data) and isinstance(held.value, _abc.Mapping) and held.value.get("kind") == "pose_driver":
+            given = {"turns": turns, "space": space} if pose is None else {"pose": pose}
+            pose, _ = rig.eval_pose_driver(own, held, **given)
+    if pose is None:
+        return rig.pose_skeleton(own, turns=turns, space=space, drivers=drivers), None
+    return rig.pose_skeleton(own, pose=pose, drivers=drivers), pose
+
+
+def reach(
+    target: Character | Mapping[str, Value],
+    reaches: Mapping[str, Any],
+    *,
+    turns: Mapping[str, Any] | None = None,
+    mirror: bool = False,
+    on: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Put the hands or feet of a character on a place, such as hands on hips: get the turns to give to `kata.posed`.
+
+        hips = {"hand.L": {"at": "waist.L", "toward": [1, 0, 0], "touch": "palm.L", "pole": [1, 0, -1]}}
+        turns, report = kata.reach(c, hips, mirror=True)
+        picture = kata.render(kata.posed(c, turns=turns, mirror=False))
+
+    `reaches` gives for each hand or foot where it goes, a `Touch`: `kata.spec("Touch")` tells what it takes. `turns` is
+    the rest of the pose, as for `kata.posed`, and comes back with those of the limbs added. Change any of them before
+    you pose. `on` is the slot of the skin whose lines and regions the places name, which is found if only one part is
+    skinned. See `rig.reach_turns` for the report, and `skin.limb_crossings` for what passes into the body.
+    """
+    values = _values(target)
+    rigs = _own_rig(values)
+    skins = {
+        slot: part
+        for slot, part in values.items()
+        if isinstance(part, Geometry) and "skin_joint" in part.point and part.whole.get("deliver", True)
+    }
+    if isinstance(target, Character):
+        skins = {
+            slot: part for slot, part in skins.items() if slot in io_export.pose_parts(values, _origin(target), rigs)
+        }
+    if on is None and len(skins) != 1:
+        message = f"give on, the slot of the skin that the places are on, one of {sorted(skins)}"
+        raise Refused(message)
+    skin = skins.get(next(iter(skins)) if on is None else on)
+    if skin is None:
+        message = f"on={on!r} is no skinned part; there are {sorted(skins)}"
+        raise Refused(message)
+    found: tuple[dict[str, Any], dict[str, Any]] = algorithms.rig.reach_turns(
+        rigs, skin, reaches=reaches, turns=turns, drivers=_own_drivers(values), mirror=mirror
+    )
+    return found
+
+
+def posed(  # noqa: PLR0913
+    target: Character | Mapping[str, Value],
+    skeleton: Skeleton | None = None,
+    *,
+    turns: Mapping[str, Any] | None = None,
+    space: Literal["model", "local"] = "model",
+    pose: Data | None = None,
+    mirror: bool = False,
+    rest: Skeleton | None = None,
+) -> dict[str, Value]:
     """Show a skinned character in a pose, for `kata.render`: every part with weights moves with the skeleton.
 
-    A Character omits hidden parts, intermediate meshes and saved poses. The supplied skeleton's bind pose
-    identifies samples even when the character holds several rigs. Use
-    `mesh.set_deliver(deliver=True)` to keep one, or pass `dict(c.values)` to pose every slot.
-    `skeleton` is the character's own one as `rig.pose_skeleton`, `simulate.spring_settle` or `simulate.spring_swing`
-    returns it. `pose`, from `face.eye_gaze` or `rig.rig_pose`, also moves the morphs it names. A binding with a
-    slot applies only there. Materials and images stay as they are. So do parts without weights, and a
+        picture = kata.render(kata.posed(c, turns={"upper_arm.L": {"z": 60}, "shin.L": {"x": 90}}, mirror=True))
+
+    `turns`, `space` and `mirror`, for both sides alike, are those of `rig.pose_skeleton`. They move
+    the skeleton in the slot `skeleton`, with the twist and helper joints of the slot `drivers`, and every pose driver
+    from `rig.fit_pose_driver` adds its corrective shapes. `kata.reach` gives the turns that put a hand on a place.
+
+    Turns count from the pose in which the skeleton rests. A VRM file rests in a T whatever you exported. For turns made
+    for the original, give its skeleton as `rest`: `kata.posed(kata.io.external.read("body.vrm")[0], turns=turns,
+    rest=c["skeleton"])`.
+
+    For any other pose, give a `skeleton` that is posed already: the character's own one as `rig.pose_skeleton`,
+    `simulate.spring_settle` or `simulate.spring_swing` returns it. `pose`, from `rig.eval_pose_driver`, `face.eye_gaze`
+    or `rig.rig_pose`, also moves the morphs it names. A binding with a slot applies only there.
+
+    A Character omits hidden parts, intermediate meshes and saved poses. The skeleton's bind pose identifies samples
+    even when the character holds several rigs. Use `mesh.set_deliver(deliver=True)` to keep one, or pass
+    `dict(c.values)` to pose every slot. Materials and images stay as they are. So do parts without weights, and a
     `StepWarning` names them.
 
     >>> import kata
@@ -1251,7 +1359,24 @@ def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: 
     >>> held, _ = simulate.spring_settle(turned, spring_bones=rig.spring_bones(sk, chains=springs)[0])
     >>> float(kata.posed(parts, held)["hair"].point["position"][1, 1].round(2))
     0.800000011920929
+    >>> float(kata.posed(parts, turns={"head": {"z": -90}})["hair"].point["position"][1, 1].round(2))
+    0.800000011920929
     """
+    values = _values(target)
+    if (skeleton is None) == (turns is None) or (turns is not None and pose is not None):
+        message = "give turns, or a posed skeleton with an optional pose"
+        raise Refused(message)
+    if mirror and (turns is None or space != "model"):
+        message = "mirror takes turns about model axes; give those, or write out both sides"
+        raise Refused(message)
+    if rest is not None and (turns is None or space != "model"):
+        message = "rest goes with turns about model axes"
+        raise Refused(message)
+    if skeleton is None:
+        turns = mesh_mirror.turns_of_both_sides(turns or {}) if mirror else turns or {}
+        if rest is not None:
+            turns = algorithms.rig.turns_from(rest, _own_rig(values), turns=turns, drivers=_own_drivers(values))
+        skeleton, pose = _own_pose(values, turns, space)
     moves_morphs = pose is not None and bool(pose.value.get("morphs"))
 
     def move(slot: str, value: Value) -> Value:
@@ -1260,7 +1385,6 @@ def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: 
         out: Geometry = algorithms.skin.pose_skin(value, skeleton, pose=pose, part=slot)
         return out
 
-    values = _values(target)
     if isinstance(target, Character):
         values = io_export.pose_parts(values, _origin(target), skeleton)
     if left := [

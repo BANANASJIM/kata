@@ -24,12 +24,13 @@ from kata.core.arguments import (
 )
 from kata.core.value import Data, Geometry, Skeleton
 from kata.geometry import move
+from kata.kernels import limb as limb_kernel
 from kata.kernels import native
 from kata.kernels import pose_driver as pose_driver_kernel
 from kata.kernels import skin as skin_kernel
 from kata.kernels import spring as spring_kernel
 from kata.kernels import strands as strand_kernel
-from kata.kernels.geometry import normalize_turn
+from kata.kernels.geometry import normalize_turn, rotation_quaternion
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.skin import helpers as helper_kernel
 
@@ -50,6 +51,10 @@ _SHRUNK = 0.7
 _SMALL_M = 0.02
 _REST_SHIFT_M = 0.003
 _MORPH_ACTIVE_EPS = 1e-9
+# A limb whose middle joint is this share of its length off the line says which way it bends.
+_STRAIGHT_SHARE = 0.02
+_HALF = 0.5
+_NO_TURN_DEG = 1e-3
 
 
 def _columns(skeleton: Skeleton) -> Settings:
@@ -270,7 +275,7 @@ def append_chains(
     mirror: bool = False,
     **refs: Geometry,
 ) -> Skeleton:
-    """Give a body or another mesh a skeleton, or add bones to one: named chains of joints, such as an arm or a finger.
+    """Rig a body, to make a character move: give it a skeleton, or add bones. `rig.body` does all for a body of Kata.
 
     Each joint is a name and a place in the model: `[x, y, z]`, or an `Anchor` on a part given by keyword, such as the
     middle of the line where the part bends. A chain hangs under `parent`, or under the joint it begins with:
@@ -283,6 +288,8 @@ def append_chains(
 
     Joints with anchors go to the right places on every body that has those lines, and move when its shape changes.
     `mirror=True` makes the chains of the other side from those of one, by the `.L` and `.R` in names.
+    To make a character on a body of Kata move, do not build its bones: the shared recipe `rig.body` gives it the
+    skeleton, the weights and the rest, with `c.use(library.get("rig.body"), id="rig")`.
     See also: `skin.bind_lines`, for weights from the same lines, `twist_chain` and `rig_refit`.
 
     >>> s = append_chains(chains=[[("root", [0, 0, 0]), ("a", [0, 1, 0])], ["root", ("b", [0, 2, 0])]])
@@ -1122,7 +1129,7 @@ def _proximal_twist_chain(  # noqa: PLR0913
     shares: NDArray[np.float64],
     axis: Literal["X", "Y", "Z"] | None,
     drivers: dict[str, Any],
-) -> dict[str, Skeleton | Data]:
+) -> tuple[Skeleton, dict[str, Any]]:
     worlds = _world_matrices(skeleton)
     start, end = worlds[[above, below], :3, 3]
     offset_world = end - start
@@ -1179,51 +1186,27 @@ def _proximal_twist_chain(  # noqa: PLR0913
         name: {"source": parent, "weight": float(share), "roll": _ROLL_AXES[along]}
         for name, share in zip(names, shares, strict=True)
     }
-    return {"skeleton": final_skel, "drivers": Data(drivers)}
+    return final_skel, drivers
 
 
-@register(id="twist_chain")
-def twist_chain(  # noqa: PLR0913
+def _twisted(  # noqa: PLR0913
     skeleton: Skeleton,
     parent: str,
     child: str,
+    shares: NDArray[np.float64],
     *,
-    count: PositiveInt = 2,
-    prefix: str | None = None,
-    axis: Literal["X", "Y", "Z"] | None = None,
-    weights: Sequence[UnitInterval] | None = None,
-    base: Data | Settings | None = None,
-    mode: Literal["distal", "proximal"] = "distal",
-) -> dict[str, Skeleton | Data]:
-    """Add twist bones, so that a forearm, upper arm or thigh does not collapse like a candy wrapper when it turns.
-
-    Add evenly spaced twist joints from `parent` to its child joint, with VRM-1.0-valid roll/aim drivers.
-
-    The joints are named `{prefix}.01` and on from the parent, with `twist.{parent}` as the default prefix.
-    - `mode="distal"` (default, e.g. forearm -> hand): places twist joints under `parent` beside `child`, each taking
-      its share in `weights` of `child`'s roll about the segment line.
-    - `mode="proximal"` (e.g. upper_arm -> forearm, thigh -> shin): places a swing-only anchor `{prefix}.swing` under
-      `parent`'s parent (aimed at `child` with `weight=1.0`) and hangs the twist joints under it, each taking its
-      `[0, 1]` share of `parent`'s roll with zero negative weights.
-
-    Give the skeleton in its rest pose. Pass `base` to add to the drivers of an earlier call, and the drivers to
-    `pose_skeleton` or an export. Skin the segment to the new joints afterwards, for example with `extend_joints` and
-    `skin_paint`.
-
-    >>> from kata.algorithms.rig import append_chains
-    >>> s = append_chains(chains=[[("forearm", [0, 0, 0]), ("hand", [3, 0, 0])]])
-    >>> out = twist_chain(s, "forearm", "hand")
-    >>> out["skeleton"].names[2:], out["drivers"].value["twist.forearm.01"]["roll"]
-    (('twist.forearm.01', 'twist.forearm.02'), 'X')
-    """
-    shares = _twist_shares(count, weights)
+    prefix: str | None,
+    axis: Literal["X", "Y", "Z"] | None,
+    drivers: dict[str, Any],
+    mode: Literal["distal", "proximal"],
+) -> tuple[Skeleton, dict[str, Any]]:
     above, below = (skin_kernel.joint_index(skeleton.names, name) for name in (parent, child))
     if skeleton.joint["parent"][below] != above:
         message = f"{child!r} must be a direct child of {parent!r}"
         raise ValueError(message)
     base_prefix = prefix or f"twist.{parent}"
+    count = len(shares)
     names = [f"{base_prefix}.{i:02d}" for i in range(1, count + 1)]
-    drivers = {} if base is None else _unwrap_plain_mapping(base, "base")
     if mode == "proximal":
         return _proximal_twist_chain(
             skeleton,
@@ -1264,10 +1247,57 @@ def twist_chain(  # noqa: PLR0913
         name: {"source": child, "weight": float(share), "roll": _ROLL_AXES[along]}
         for name, share in zip(names, shares, strict=True)
     }
-    return {
-        "skeleton": Skeleton(turned.names, dict(turned.joint) | {"inverse_bind": bind}),
-        "drivers": Data(drivers),
-    }
+    return Skeleton(turned.names, dict(turned.joint) | {"inverse_bind": bind}), drivers
+
+
+@register(id="twist_chain")
+def twist_chain(  # noqa: PLR0913
+    skeleton: Skeleton,
+    parent: str,
+    child: str,
+    *,
+    count: PositiveInt = 2,
+    prefix: str | None = None,
+    axis: Literal["X", "Y", "Z"] | None = None,
+    weights: Sequence[UnitInterval] | None = None,
+    base: Data | Settings | None = None,
+    mode: Literal["distal", "proximal"] = "distal",
+    mirror: bool = False,
+) -> dict[str, Skeleton | Data]:
+    """Add twist bones, so that a forearm, upper arm or thigh does not collapse like a candy wrapper when it turns.
+
+    Add evenly spaced twist joints from `parent` to its child joint, with VRM-1.0-valid roll/aim drivers.
+
+    The joints are named `{prefix}.01` and on from the parent, with `twist.{parent}` as the default prefix.
+    - `mode="distal"` (default, e.g. forearm -> hand): places twist joints under `parent` beside `child`, each taking
+      its share in `weights` of `child`'s roll about the segment line.
+    - `mode="proximal"` (e.g. upper_arm -> forearm, thigh -> shin): places a swing-only anchor `{prefix}.swing` under
+      `parent`'s parent (aimed at `child` with `weight=1.0`) and hangs the twist joints under it, each taking its
+      `[0, 1]` share of `parent`'s roll with zero negative weights.
+
+    Give the skeleton in its rest pose. Pass `base` to add to the drivers of an earlier call, and the drivers to
+    `pose_skeleton` or an export. `mirror=True` does the other side too. Skin the segment to the new joints afterwards
+    with `skin.bind_lines`. In `proximal` mode the root of the limb goes to `{prefix}.frame`, which turns with `parent`
+    but does not roll, and the far end to `parent` itself.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> s = append_chains(chains=[[("forearm", [0, 0, 0]), ("hand", [3, 0, 0])]])
+    >>> out = twist_chain(s, "forearm", "hand")
+    >>> out["skeleton"].names[2:], out["drivers"].value["twist.forearm.01"]["roll"]
+    (('twist.forearm.01', 'twist.forearm.02'), 'X')
+    """
+    if mirror:
+        mesh_mirror.need_sides([parent])
+    sides = [(parent, child, prefix)]
+    if mirror:
+        swapped = [None if name is None else mesh_mirror.swap_side_name(name) for name in sides[0]]
+        sides.append((str(swapped[0]), str(swapped[1]), swapped[2]))
+    drivers = {} if base is None else dict(_unwrap_plain_mapping(base, "base"))
+    for above, below, named in sides:
+        skeleton, drivers = _twisted(
+            skeleton, above, below, _twist_shares(count, weights), prefix=named, axis=axis, drivers=drivers, mode=mode
+        )
+    return {"skeleton": skeleton, "drivers": Data(drivers)}
 
 
 @register(id="helper_joints")
@@ -1815,6 +1845,7 @@ def pose_skeleton(  # noqa: PLR0913
     targets: Sequence[Reach] | None = None,
     drivers: Data | Settings | None = None,
     bake: bool = False,
+    mirror: bool = False,
 ) -> Skeleton:
     """Pose a character: raise an arm or bend a joint by degrees, reach a target with a hand (IK), or take a pose.
 
@@ -1827,7 +1858,8 @@ def pose_skeleton(  # noqa: PLR0913
     The default `space="model"` uses the model axes at rest. Use `space="local"` to curl a chain around the
     individual joint axes shown by `joint_frames(skeleton)`. Each parent carries its children along. For example,
     `turns={"finger.01": {"x": 45}, "finger.02": {"x": 60}}` bends both joints around their own X axes in local
-    space. To pose the other side, use `mesh.mirror` on the result.
+    space. With model axes, `mirror=True` turns the joints of the other side alike, by the `.L` and `.R` in names:
+    `turns={"upper_arm.L": {"z": 57}}` raises both arms. A joint that has turns of its own keeps them.
 
     Combine `transforms` for joint movement and rotation (optionally `local=True` per joint) with `targets` to place
     the end of an arm or leg. Each `move` is a displacement in metres. With `local=True`, both `move` and
@@ -1847,6 +1879,11 @@ def pose_skeleton(  # noqa: PLR0913
     >>> float(world_matrices(bent)[1, 2, 3].round(3))
     1.0
     """
+    if mirror:
+        if turns is None or space != "model":
+            message = "mirror takes turns about model axes; give those, or write out both sides"
+            raise ValueError(message)
+        turns = mesh_mirror.turns_of_both_sides(turns)
     return _pose_skeleton(
         skeleton,
         pose=pose,
@@ -1880,6 +1917,9 @@ def _pose_skeleton(  # noqa: PLR0913
         message = "space='local' applies to turns. In transforms, set 'local' to True on each joint"
         raise ValueError(message)
     driven = {} if drivers is None else _unwrap_plain_mapping(drivers, "drivers")
+    if driven.get("kind") == pose_driver_kernel.POSE_DRIVER:
+        message = "drivers is a pose driver from fit_pose_driver; give what eval_pose_driver makes of it as pose"
+        raise ValueError(message)
     if sample is not None:
         if driven:
             message = "pose_skeleton does not support drivers with sample"
@@ -1903,6 +1943,293 @@ def _pose_skeleton(  # noqa: PLR0913
         skeleton,
         native.pose_skeleton(_columns(skeleton), resolved, transforms, targets, driven, bake=bake, space=space),
     )
+
+
+class Touch(TypedDict, total=False):
+    """Where the end of a limb goes, such as a palm on the waist: `{"at": "waist.L", "toward": [1, 0, 0]}`.
+
+    - `at`: a place `[x, y, z]`, or the name of a line, a landmark or a face region of the body in the pose, or a
+      selector. Of a line, `toward` takes the point farthest in that direction, and without it the middle counts.
+    - `touch`: the part of the hand or foot that lies there, such as the face region `palm.L`. It is laid flat on the
+      skin, and `gap_m` keeps it off. Without it the joint itself goes to the place.
+    - `along`: where the hand or foot then points, such as `[0, -1, 0]` for fingers that hang down.
+    - `pole`: where the elbow or knee points, such as `[1, 0, -1]` for an elbow out and back.
+    - `bends`: where it points as the limb begins to bend from the rest, for joints without standard names.
+    """
+
+    at: Required[str | Sequence[float] | selection.Row | selection.Selector]
+    toward: Sequence[float]
+    touch: str | Sequence[int | str] | selection.Selector
+    along: Sequence[float]
+    pole: Sequence[float]
+    gap_m: float
+    bends: Sequence[float]
+
+
+class _Limb(NamedTuple):
+    """The joints of a limb, and where they are at rest."""
+
+    rows: tuple[int, int, int]
+    rest: NDArray[np.float64]
+
+    def bends(self, names: Sequence[str], given: Sequence[float] | None) -> NDArray[np.float64]:
+        """Where the joint in the middle points at rest: as given, as its name says, or where the limb is bent to."""
+        start, middle, end = self.rest
+        if given is None:
+            given = native.protocol()["skeleton"]["limb_bends"].get(names[self.rows[1]])
+        if given is not None:
+            return np.asarray(given, dtype=np.float64)
+        out = limb_kernel.across(middle - start, limb_kernel.unit(end - start))
+        if out is None or (middle - start) @ out < _STRAIGHT_SHARE * np.linalg.norm(end - start):
+            message = f"{names[self.rows[2]]}: the limb is straight at rest; give bends, where its middle points then"
+            raise ValueError(message)
+        return out
+
+
+def _limb(skeleton: Skeleton, name: str) -> _Limb:
+    end = skin_kernel.joint_index(skeleton.names, name)
+    parents = skeleton.joint["parent"]
+    middle = int(parents[end])
+    start = int(parents[middle]) if middle >= 0 else -1
+    if start < 0 or parents[start] < 0:
+        message = f"{name!r} is not the end of a limb: it needs two joints above it that bend, and one that holds them"
+        raise ValueError(message)
+    rows = (start, middle, end)
+    return _Limb(rows, _world_matrices(skeleton)[list(rows), :3, 3].astype(np.float64))
+
+
+def _below(parents: NDArray[Any], joint: int) -> NDArray[np.bool_]:
+    """Which joints a joint carries, itself among them."""
+    out = np.arange(len(parents)) == joint
+    while True:
+        grown = out | ((parents >= 0) & out[parents])
+        if np.array_equal(grown, out):
+            return np.asarray(out)
+        out = grown
+
+
+def _check_touch(name: str, touch: Any) -> None:
+    takes = sorted(Touch.__annotations__)
+    if not isinstance(touch, Mapping):
+        message = (
+            f"reaches[{name!r}] is a mapping with at, such as {{'at': {touch!r}}}; kata.spec('Touch') has the rest"
+        )
+        raise TypeError(message)
+    if "at" not in touch or touch.keys() - Touch.__annotations__.keys():
+        message = f"reaches[{name!r}] needs at and takes {takes}, got {sorted(touch)}"
+        raise ValueError(message)
+
+
+def _carried(geometry: Geometry, posed: Skeleton) -> Geometry:
+    """A skin whose joints are those of the skeleton, in its pose."""
+    matrices = skin_kernel.skin_matrices(packing.from_skeleton(posed), None)
+    mesh = native.pose_skin(packing.from_geometry(geometry), matrices, {}, bake=False)
+    return packing.to_geometry(mesh, geometry.whole)
+
+
+class _Place(NamedTuple):
+    """A place on the body in a pose, and the way out of the skin there."""
+
+    at: NDArray[np.float64]
+    out: NDArray[np.float64]
+
+
+def _place(body: Geometry, touch: Touch, own: NDArray[np.bool_], name: str) -> _Place:
+    """Where a limb goes, on the skin that is not its `own`."""
+    at, places = touch["at"], body.point["position"].astype(np.float64)
+    if isinstance(at, str | Mapping):
+        ids = selection.point_ids(body, at, label=f"{name}: at", allow_face_regions=True)
+        rows, _ = selection.lookup_ids(body.point["id"], ids, allow_empty=False)
+        spot = places[rows].mean(axis=0)
+        if "toward" in touch:
+            spot = places[rows][np.argmax(places[rows] @ np.asarray(touch["toward"], dtype=np.float64))]
+    else:
+        spot = np.asarray(at, dtype=np.float64)
+        if "touch" not in touch:
+            return _Place(spot, np.zeros(_AXES))
+    triangles = packing.triangles(body)
+    others = np.flatnonzero(~own[triangles].any(axis=1))
+    if not len(others):
+        message = f"{name}: the skin belongs to this limb alone, so there is nothing of the body to touch"
+        raise ValueError(message)
+    hit = native.closest_points(packing.surface(body), spot[None].astype(np.float32), others)
+    corner = places[triangles[int(hit["triangle"][0])]]
+    out = limb_kernel.unit(np.cross(corner[1] - corner[0], corner[2] - corner[0]))
+    return _Place(np.asarray(hit["point"][0], dtype=np.float64) if isinstance(at, str | Mapping) else spot, out)
+
+
+@query(id="reach_turns")
+def reach_turns(  # noqa: PLR0913
+    skeleton: Skeleton,
+    geometry: Geometry,
+    *,
+    reaches: Mapping[str, Touch],
+    turns: Mapping[str, Turn | EulerTurn] | None = None,
+    drivers: Data | Settings | None = None,
+    mirror: bool = False,
+) -> tuple[dict[str, Turn | EulerTurn], dict[str, Any]]:
+    """Put a hand or a foot on a place, such as hands on hips or crossed arms: get the turns of its limb.
+
+    `kata.reach` does this for a whole character. `geometry` is the skin at rest. `reaches` gives for each hand or foot
+    where it goes, as a `Touch`:
+
+        turns, report = rig.reach_turns(
+            skeleton, body, reaches={"hand.L": {"at": "waist.L", "toward": [1, 0, 0], "touch": "palm.L"}}
+        )
+
+    `turns` is the rest of the pose, such as a bent back or a raised collarbone. Places on the body are those in this
+    pose, after the limbs named before. The result has all turns together, in degrees about the axes of the model. Give
+    it to `kata.posed`, or change a turn first. `mirror=True` does both sides alike.
+
+    `report["limbs"]` has for each hand or foot how far it stays from its place (`short_m`), and how far the elbow or
+    knee bends (`bend_deg`). `skin.limb_crossings` tells what then passes into the body.
+    """
+    found = dict(turns or {})
+    wanted = dict(reaches)
+    if mirror:
+        found = mesh_mirror.turns_of_both_sides(found) if found else found
+        mesh_mirror.need_sides(wanted)
+        wanted = {mesh_mirror.swap_side_name(k): _touch_of_other_side(v) for k, v in wanted.items()} | wanted
+    joints, weights = _resolve_skinned_arrays(geometry, skeleton)
+    working = geometry.replace(point={"skin_joint": joints, "skin_weight": weights}, whole={"joints": skeleton.names})
+    rest = _world_matrices(skeleton).astype(np.float64)
+    parents = skeleton.joint["parent"]
+    limbs: dict[str, dict[str, Any]] = {}
+    for name, touch in wanted.items():
+        _check_touch(name, touch)
+        limb = _limb(skeleton, name)
+        start, middle, end = limb.rows
+        for row in limb.rows:
+            found.pop(skeleton.names[row], None)
+        own = (weights * _below(parents, start)[joints]).sum(axis=1) > _HALF
+        posed = _pose_skeleton(skeleton, turns=found, drivers=drivers)
+        worlds = _world_matrices(posed).astype(np.float64)
+        place = _place(_carried(working, posed), touch, own, name)
+        goal, hand = place.at, None
+        if "touch" in touch:
+            forearm = worlds[end, :3, 3] - worlds[middle, :3, 3]
+            hand, arm = _laid(geometry, skeleton, touch, place, (name, end, forearm))
+            goal = place.at + place.out * touch.get("gap_m", 0.0) - arm
+        held = worlds[parents[start], :3, :3] @ rest[parents[start], :3, :3].T
+        bends = limb.bends(skeleton.names, touch.get("bends"))
+        pole = np.asarray(touch["pole"], dtype=np.float64) if "pole" in touch else held @ bends
+        if limb_kernel.across(pole, goal - worlds[start, :3, 3]) is None:
+            message = f"{name}: pole points along the limb, so it does not tell where the joint in the middle goes"
+            raise ValueError(message)
+        target: Reach = {
+            "middle": skeleton.names[middle],
+            "end": name,
+            "at": goal.tolist(),
+            "pole": (worlds[start, :3, 3] + pole).tolist(),
+            "normal": (held @ np.cross(bends, limb.rest[1] - limb.rest[0])).tolist(),
+        }
+        bent = _world_matrices(_pose_skeleton(posed, targets=[target])).astype(np.float64)
+        for row in (start, middle):
+            whole = bent[row, :3, :3] @ rest[row, :3, :3].T
+            found[skeleton.names[row]] = _as_turn(held.T @ whole)
+            held = whole
+        if hand is not None:
+            found[name] = _as_turn(held.T @ hand)
+        bones = np.diff(bent[list(limb.rows), :3, 3], axis=0)
+        cos = limb_kernel.unit(bones[0]) @ limb_kernel.unit(bones[1])
+        limbs[name] = {
+            "at": goal.tolist(),
+            "short_m": float(np.linalg.norm(bent[end, :3, 3] - goal)),
+            "bend_deg": float(np.degrees(np.arccos(np.clip(cos, -1, 1)))),
+        }
+    far = {name: each["short_m"] for name, each in limbs.items() if each["short_m"] > _REST_SHIFT_M}
+    report: dict[str, Any] = {"limbs": limbs}
+    if far:
+        told = ", ".join(f"{name} by {short * 100:.0f} cm" for name, short in far.items())
+        report["warnings"] = [
+            f"out of reach: {told}; move the place, or bend the back or raise the collarbone in turns"
+        ]
+    return found, report
+
+
+@query(id="turns_from")
+def turns_from(
+    rest: Skeleton, skeleton: Skeleton, *, turns: Mapping[str, Turn | EulerTurn], drivers: Data | Settings | None = None
+) -> dict[str, Turn]:
+    """Make the same pose look right on a copy with another rest, such as an exported VRM file, which rests in a T.
+
+    `turns` count from `rest`, the skeleton they were made for. The result counts from the rest of `skeleton`, and puts
+    each joint the same way. `kata.posed(..., rest=...)` does this by itself. Joints that only `skeleton` has go with
+    their parents. `drivers` are those of `skeleton`: what they move is left out.
+
+    >>> from kata.algorithms.rig import append_chains, pose_skeleton
+    >>> down = append_chains(chains=[[("arm", [0, 0, 0]), ("hand", [0, -1, 0])]])
+    >>> level = pose_skeleton(down, turns={"arm": {"z": 90}}, bake=True)
+    >>> round(turns_from(down, level, turns={"arm": {"z": 120}})["arm"]["degrees"])
+    30
+    """
+    wanted = _world_matrices(_pose_skeleton(rest, turns=turns))[:, :3, :3].astype(np.float64)
+    here = _world_matrices(skeleton)[:, :3, :3].astype(np.float64)
+    driven = {} if drivers is None else _unwrap_plain_mapping(drivers, "drivers")
+    parents, there = skeleton.joint["parent"], {name: row for row, name in enumerate(rest.names)}
+    whole: dict[int, NDArray[np.float64]] = {-1: np.eye(3)}
+    found: dict[str, Turn] = {}
+
+    def carried(row: int) -> NDArray[np.float64]:
+        if row not in whole:
+            held, name = carried(int(parents[row])), skeleton.names[row]
+            whole[row] = held
+            if name in there and name not in driven:
+                whole[row] = wanted[there[name]] @ np.linalg.inv(here[row])
+                turn = _as_turn(held.T @ whole[row])
+                if turn["degrees"] > _NO_TURN_DEG:
+                    found[name] = turn
+        return whole[row]
+
+    for row in range(len(skeleton.names)):
+        carried(row)
+    return found
+
+
+def _as_turn(matrix: NDArray[np.float64]) -> Turn:
+    """A rotation as an axis and degrees."""
+    way = pose_driver_kernel.quat_log(rotation_quaternion(matrix))
+    angle = float(np.linalg.norm(way))
+    return {"axis": (way / angle).tolist() if angle > 0 else [1.0, 0.0, 0.0], "degrees": math.degrees(angle)}
+
+
+def _touch_of_other_side(touch: Touch) -> Touch:
+    """What a limb of the other side does alike."""
+    directions = {"toward", "along", "pole", "bends"} | (set() if isinstance(touch["at"], str | Mapping) else {"at"})
+    out: dict[str, Any] = {}
+    for key, value in touch.items():
+        out[key] = [-value[0], *value[1:]] if key in directions else mesh_mirror.swap_sides(value)  # type: ignore[index]
+    return out  # type: ignore[return-value]
+
+
+def _laid(
+    geometry: Geometry,
+    skeleton: Skeleton,
+    touch: Touch,
+    place: _Place,
+    hand: tuple[str, int, NDArray[np.float64]],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """How a hand turns to lie flat at a place, and the way from its joint to the middle of what touches there."""
+    name, end, forearm = hand
+    places = geometry.point["position"].astype(np.float64)
+    ids = selection.point_ids(geometry, touch["touch"], label=f"{name}: touch", allow_face_regions=True)
+    rows, _ = selection.lookup_ids(geometry.point["id"], ids, allow_empty=False)
+    triangles = packing.triangles(geometry)
+    flat = triangles[np.isin(triangles, rows).all(axis=1)]
+    if not len(flat):
+        message = f"{name}: touch needs faces, such as the face region of a palm or a sole"
+        raise ValueError(message)
+    at = places[flat]
+    face = np.cross(at[:, 1] - at[:, 0], at[:, 2] - at[:, 0])
+    out = limb_kernel.unit(face.sum(axis=0))
+    middle = np.average(at.mean(axis=1), axis=0, weights=np.linalg.norm(face, axis=1))
+    middle = middle + out * ((places[rows] - middle) @ out).max()
+    joint = _world_matrices(skeleton)[:, :3, 3].astype(np.float64)
+    on = joint[skeleton.joint["parent"] == end]
+    length = limb_kernel.unit((on.mean(axis=0) if len(on) else middle) - joint[end])
+    along = np.asarray(touch["along"], dtype=np.float64) if "along" in touch else forearm
+    turn = limb_kernel.turn_between((out, length), (-place.out, along))
+    return turn, turn @ (middle - joint[end])
 
 
 @register(id="pose_rigid", live=("skeleton",), parallel=True)
@@ -2037,6 +2364,20 @@ def _validate_driver_joints(
     return driver_list, driver_idx, driven_list, driven_idx
 
 
+def _lengths(skeleton: Skeleton, joints: Sequence[int]) -> NDArray[np.float64]:
+    """The way each joint leads to its children, of length one, in its own frame."""
+    parents, offsets = skeleton.joint["parent"], skeleton.joint["translation"].astype(np.float64)
+    ways = []
+    for joint in joints:
+        on = offsets[parents == joint]
+        way = on.mean(axis=0) if len(on) else np.zeros(_AXES)
+        if not (size := float(np.linalg.norm(way))) > 0:
+            message = f"roll=False needs a joint that leads somewhere, and {skeleton.names[joint]!r} has no child away"
+            raise ValueError(message)
+        ways.append(way / size)
+    return np.array(ways, dtype=np.float64)
+
+
 @register(id="fit_pose_driver")
 def fit_pose_driver(  # noqa: PLR0913
     skeleton: Skeleton,
@@ -2051,6 +2392,7 @@ def fit_pose_driver(  # noqa: PLR0913
     radius: Positive | None = None,
     regularization: NonNegative = 1e-4,
     clamp_morphs: bool = True,
+    roll: bool = True,
     **named_samples: Data | Skeleton,
 ) -> tuple[Data, dict[str, Any]]:
     """Change the shape as a joint bends, such as a thicker thigh: morphs and helper bones driven by the pose.
@@ -2061,6 +2403,9 @@ def fit_pose_driver(  # noqa: PLR0913
     It uses rest-relative rotation vectors in radians for `driver_joints` and optional
     `scalar_controls={sample: {control: value}}`. Use scalar controls to distinguish samples with the same
     rotations. Missing controls default to zero. The rest pose stays pinned even with regularization.
+
+    With `roll=False` only the way each driver joint points counts, and not how far it is turned about its own length.
+    A shoulder needs this, or its shapes fade as soon as the arm rolls.
 
     A morph has weight one in the sample of the same name and zero elsewhere. Pose morph bindings override
     these defaults, and `morph_weights={sample: {morph: weight}}` takes precedence over both. Evaluation
@@ -2104,12 +2449,13 @@ def fit_pose_driver(  # noqa: PLR0913
     rest_driven_trans = rest_trans_all[driven_idx]
     rest_driven_rots = rest_rots_all[driven_idx]
 
+    axes = None if roll else _lengths(skeleton, driver_idx)
     feat_rows: list[NDArray[np.float64]] = []
     target_rows: list[NDArray[np.float64]] = []
     for row_idx, (s_name, sample) in enumerate(resolved_samples.items()):
         s_trans, s_rots = _sample_local_trs(skeleton, sample, label=f"sample {s_name!r}")
         feat_rows.append(
-            pose_driver_kernel.encode_driver_feature(rest_driver_rots, s_rots[driver_idx], control_table[row_idx])
+            pose_driver_kernel.encode_driver_feature(rest_driver_rots, s_rots[driver_idx], control_table[row_idx], axes)
         )
         target_rows.append(
             pose_driver_kernel.encode_driven_target(
@@ -2148,6 +2494,7 @@ def fit_pose_driver(  # noqa: PLR0913
             "wendland_exp": fitted.wendland_exp,
             "clamp_morphs": fitted.clamp_morphs,
             "sample_names": center_names,
+            "roll": roll,
         },
         {
             "centers": fitted.centers,
@@ -2249,7 +2596,8 @@ def eval_pose_driver(  # noqa: PLR0913
         raise ValueError(message)
     rest_t, rest_q = _sample_local_trs(skeleton, skeleton, "rest")
     translations, rotations = _driver_input(skeleton, pose, turns, space)
-    query_feat = pose_driver_kernel.encode_driver_feature(rest_q[driver_idx], rotations[driver_idx], control_vals)
+    axes = None if meta.get("roll", True) else _lengths(skeleton, driver_idx)
+    query_feat = pose_driver_kernel.encode_driver_feature(rest_q[driver_idx], rotations[driver_idx], control_vals, axes)
     raw_target = pose_driver_kernel.eval_rbf(fitted, query_feat)
     translations[driven_idx], rotations[driven_idx], pred_morphs = pose_driver_kernel.decode_driven_outputs(
         raw_target,

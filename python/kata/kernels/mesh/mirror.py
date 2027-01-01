@@ -100,6 +100,28 @@ def swap_sides(value: Any) -> Any:
     return value
 
 
+def turns_of_both_sides(turns: Mapping[str, Any]) -> dict[str, Any]:
+    """Turns about model axes with those of the other side too, mirrored at x = 0. A joint with turns keeps them.
+
+    Each is an axis, as a name or a vector, with degrees, or angles about x, y and z.
+    """
+    need_sides(turns)
+
+    def image(turn: Any) -> Any:
+        if not isinstance(turn, Mapping):
+            return turn
+        axis = turn.get("axis")
+        flips = ("y", "z", "degrees") if isinstance(axis, str) and axis != "x" else ("y", "z")
+        out = {key: -value if key in flips else value for key, value in turn.items()}
+        return (
+            out
+            if axis is None or isinstance(axis, str)
+            else out | {"axis": [-v if i else v for i, v in enumerate(axis)]}
+        )
+
+    return {swap_side_name(name): image(turn) for name, turn in turns.items()} | dict(turns)
+
+
 def need_sides(names: Iterable[str]) -> None:
     """Refuse names of which none says a side, for then there is nothing to mirror."""
     if all(swap_side_name(name) == name for name in names):

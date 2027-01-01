@@ -105,6 +105,12 @@
         ["clavicle.L", "clavicle.R"]
       ],
       "turn": {"axis": [0, 1, 0], "degrees": 180}
+    },
+    "limb_bends": {
+      "forearm.L": [0, 0, -1],
+      "forearm.R": [0, 0, -1],
+      "shin.L": [0, 0, 1],
+      "shin.R": [0, 0, 1]
     }
   },
   "rest": {

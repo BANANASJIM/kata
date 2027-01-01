@@ -342,9 +342,10 @@ def sheet(  # noqa: PLR0913
     """See a model from many sides in one picture, or compare several side by side, such as yours and a reference.
 
     `kata.sheet({"game": reference, "mine": character}).save("all.png")` is a whole comparison. Each model is a
-    `Character`, a mapping of slots, or one `Geometry`. Rows share cameras, scale and light by default. A picture whose
-    model, camera, look and size did not change is taken from the cache, in a later process too. Picking a cached
-    cell does not redraw it.
+    `Character`, a mapping of slots, or one `Geometry`. A `Character` shows every part it holds, also those it was made
+    from and, once it has a rig, the poses of its correctives: give the finished part, such as `c["body/skin"]`. Rows
+    share cameras, scale and light by default. A picture whose model, camera, look and size did not change is taken from
+    the cache, in a later process too. Picking a cached cell does not redraw it.
 
     `board = kata.sheet({"ref": ref, "mine": skin}, overlay=("ref", "mine"), tolerance_m=0.001)` adds a row
     made from the same part IDs. Red is reference alone, cyan result alone, white their shared outline.

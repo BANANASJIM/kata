@@ -22,7 +22,7 @@ use kata_lib::gltf;
 use kata_lib::vrm::VRM1 as VRM;
 use kata_model::{
     Attribute, Column, FirstPersonType, Level, MToon, Mapping, Mesh, Morph, OverrideType, PartTree, SemanticPath,
-    TextureRef, Values, bare_name, insert_column, smooth_vertex_normals,
+    TextureRef, Values, bare_name, insert_column, skin_columns, smooth_vertex_normals,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -375,6 +375,63 @@ fn map_normal_and_outline_attributes(
     Ok(())
 }
 
+/// Plain glTF cannot drive a joint, so skin left on a driven one would stay behind when its limb turns.
+fn give_up_drivers(tree: &mut PartTree, manifest: &mut Manifest) -> Result<(), Error> {
+    let drivers = std::mem::take(&mut tree.drivers);
+    let Some(skeleton) = tree.skeleton.as_ref().filter(|_| !drivers.is_empty()) else {
+        return Ok(());
+    };
+    let carriers = kata_kernel::driver::carriers(skeleton, &drivers).map_err(Error::Input)?;
+    let mut moved = BTreeSet::new();
+    for mesh in tree.parts.values_mut() {
+        let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
+            continue;
+        };
+        let rows = joints
+            .iter()
+            .zip(weights.iter())
+            .map(|(joints, weights)| {
+                let (mut to, mut shares) = (Vec::new(), Vec::new());
+                for (&joint, &weight) in joints.iter().zip(weights).filter(|&(_, &weight)| weight != 0.0) {
+                    if let Some(row) = carriers.get(&usize::from(joint)) {
+                        moved.insert(joint);
+                        for &(carrier, share) in row {
+                            to.push(u16::try_from(carrier).expect("a joint of this skeleton"));
+                            shares.push(weight * share);
+                        }
+                    } else {
+                        to.push(joint);
+                        shares.push(weight);
+                    }
+                }
+                merged_row(&to, &shares)
+            })
+            .collect();
+        let (joints, weights) = skin_columns(rows, 4);
+        (mesh.joints, mesh.weights) = (Some(joints), Some(weights));
+    }
+    for name in drivers.keys() {
+        let joint = skeleton.index(name).expect("checked with the carriers");
+        let skin = u16::try_from(joint).is_ok_and(|joint| moved.contains(&joint));
+        let to = carriers[&joint]
+            .iter()
+            .map(|&(carrier, share)| format!("{} {share:.2}", skeleton.names[carrier]))
+            .collect::<Vec<_>>()
+            .join(", ");
+        entry(
+            manifest,
+            Kind::Dropped,
+            format!("driver {name}"),
+            if skin {
+                format!("plain glTF stores joints without rotation constraints; its skin now follows {to}")
+            } else {
+                "plain glTF stores joints without rotation constraints".into()
+            },
+        );
+    }
+    Ok(())
+}
+
 /// Standard metallic-roughness GLB, in the authored rest pose.
 pub fn core(tree: &PartTree, shading_normals: ShadingNormalPolicy) -> Result<(Vec<u8>, Manifest), Error> {
     let mut manifest = Manifest::new();
@@ -382,14 +439,7 @@ pub fn core(tree: &PartTree, shading_normals: ShadingNormalPolicy) -> Result<(Ve
     drop_faceless_parts(&mut prepared, &mut manifest);
     map_normal_and_outline_attributes(&mut prepared, shading_normals, &mut manifest)?;
     let mut copy = strip(&prepared, &mut manifest);
-    for target in std::mem::take(&mut copy.drivers).keys() {
-        entry(
-            &mut manifest,
-            Kind::Dropped,
-            format!("driver {target}"),
-            "plain glTF stores joints without rotation constraints",
-        );
-    }
+    give_up_drivers(&mut copy, &mut manifest)?;
     for (name, mat) in &mut copy.materials {
         if mat.mtoon.take().is_some() {
             lost(tree, &mut manifest, name, CORE, "mtoon", "metallic-roughness");
