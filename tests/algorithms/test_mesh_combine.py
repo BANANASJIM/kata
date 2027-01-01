@@ -214,14 +214,25 @@ def test_combine_preserves_per_corner_uv_hard_normals_and_fills_partials() -> No
     assert "rest" in merged.point
     assert any("point['rest']" in w for w in report["warnings"])
 
-    # Partial normal and partial UV are synthesized / zero-filled with warnings.
     bare_right = kata.Geometry.polygons([[1, 0, 0], [2, 0, 0], [2, 1, 0], [1, 1, 0]], [[0, 1, 2, 3]], 4)
     mixed, mixed_rep = mesh.combine(weld_tolerance_m=1e-5, left=left, right=bare_right)
     assert mixed.corner["normal"].shape == (8, 3)
     np.testing.assert_allclose(mixed.corner["normal"][4:], np.tile([0.0, 0.0, 1.0], (4, 1)), atol=1e-5)
     np.testing.assert_array_equal(mixed.corner["uv"][4:], np.zeros((4, 2), dtype=np.float32))
     assert any("corner['normal']" in w for w in mixed_rep["warnings"])
-    assert any("corner['uv']" in w for w in mixed_rep["warnings"])
+    assert not any("corner['uv']" in w for w in mixed_rep["warnings"])
+
+
+def test_combine_keeps_all_uv_sets_without_warning_on_bare_parts() -> None:
+    head = _quad_tile(0, 0)
+    head = head.replace(corner={"uv1": head.corner["uv"] * 0.5})
+    body = _quad_tile(2, 0)
+    body = kata.Geometry(point=body.point, face=body.face, corner={k: v for k, v in body.corner.items() if k != "uv"})
+    joined, report = mesh.combine(head=head, body=body, order=["head", "body"])
+    assert report["warnings"] == []
+    for name in ("uv", "uv1"):
+        np.testing.assert_array_equal(joined.corner[name][:4], head.corner[name])
+        np.testing.assert_array_equal(joined.corner[name][4:], 0)
 
 
 def test_combine_unifies_morphs_materials_joints_and_validates_skin_bounds() -> None:

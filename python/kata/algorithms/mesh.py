@@ -977,6 +977,7 @@ def combine(  # noqa: PLR0913
     Edges of faceless curves keep their direction. `tag_parts` adds a region per input and records its name
     in `whole["part_tags"]` so strand selection can exclude these regions even after another combine.
     A part tag and an authored region cannot share a name, including tags inherited from earlier joins.
+    Missing UV sets are filled with zeros on parts without them.
     Other metadata is kept when the parts that supply it agree. Every part must supply identical `soft` settings.
     The report names conflicting or incomplete fields that were dropped. For a weld, `welded_rows` pairs each
     removed row in the concatenated inputs (in `parts` order) with its surviving output row.

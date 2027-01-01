@@ -268,6 +268,7 @@
   "attach hand": ["mesh.combine", "mesh.stitch_seam"],
   "attach head to body": ["mesh.combine", "mesh.stitch_seam"],
   "join head and body into one mesh": ["mesh.combine", "mesh.stitch_seam", "topology.bridge_loops"],
+  "combine a head with UVs and a body without UVs": ["mesh.combine"],
   "join meshes": ["mesh.combine"],
   "put hands and head onto the body": ["mesh.combine", "mesh.stitch_seam"],
   "cull occluded faces": ["mesh.cull_faces"],
