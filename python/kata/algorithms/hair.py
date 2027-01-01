@@ -944,3 +944,5 @@ def hair_sheet(  # noqa: PLR0913
     }
     mesh, report = native.hair_sheet(packing.lines(rails), spec)
     return packing.to_geometry(mesh, _surface_whole(rails)), report
+
+# probe
