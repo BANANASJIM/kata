@@ -319,3 +319,14 @@ def test_opposing_cuts_that_meet_after_offset_are_refused() -> None:
     )
     with pytest.raises(ValueError, match=r"self-contact.*21.*47"):
         garment.draft_from_body(body, panels={"a": [21], "b": [47]})
+
+
+def test_pinched_panel_names_the_original_point_and_incident_faces() -> None:
+    body = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]],
+        [[0, 1, 2], [0, 2, 3], [0, 3, 4]],
+        point_ids=[99, 10, 20, 30, 40],
+        face_ids=[6, 7, 12],
+    )
+    with pytest.raises(ValueError, match=r"panel 'back'.*non-manifold boundary vertex.*point ID 99.*faces \[6, 12\]"):
+        garment.draft_from_body(body, panels={"back": [12, 6]})

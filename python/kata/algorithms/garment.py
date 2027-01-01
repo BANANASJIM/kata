@@ -361,7 +361,13 @@ def _panel_faces(
             raise ValueError(message)
         labels[mask] = index
         polygons = [row.tolist() for row in selection.corner_points(body, np.flatnonzero(mask))]
-        loops = topology.polygon_boundary_loops(polygons)
+        try:
+            loops = topology.polygon_boundary_loops(polygons)
+        except topology.NonManifoldBoundaryError as exc:
+            point = body.point["id"][exc.vertex]
+            faces = body.face["id"][mask][[exc.vertex in face for face in polygons]]
+            message = f"panel {name!r} has a non-manifold boundary vertex at point ID {point}, faces {faces.tolist()}"
+            raise ValueError(message) from exc
         if len(loops) != 1:
             message = f"panel {name!r} has {len(loops)} boundary loops, cut seams to make each panel a single disk"
             raise ValueError(message)
@@ -446,6 +452,7 @@ def draft_from_body(  # noqa: PLR0913
 
     Draft fitted panels from face regions, stable face IDs, or face `Selector` expressions with SLIM rest patterns.
 
+    If the boundary pinches at a point, the error names the panel, body point ID and selected incident face IDs.
     Give each disk a name in `panels` (mapping each panel name to a region name, face ID sequence, or face
     `Selector`), or pass a single region (its name is kept), face ID list, or top-level face `Selector` (named
     `panel`). Winding sets the outward direction. Smooth a copy of the carrier and its normals for `smooth_iters`
