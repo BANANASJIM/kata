@@ -1,22 +1,25 @@
 //! Deterministic CPU SVG rasterization via `resvg`. All text is in one bundled font of printable ASCII, so that a
 //! picture is the same on every machine.
-use std::sync::{Arc, LazyLock};
-
 use resvg::{tiny_skia, usvg};
 
 const FONT: &[u8] = include_bytes!("../../../assets/fonts/DejaVuSansMono-Bold.ttf");
 
-static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
-    let mut fonts = usvg::fontdb::Database::new();
-    fonts.load_font_data(FONT.to_vec());
-    let family = fonts.faces().next().expect("the bundled font has a face").families[0]
-        .0
-        .clone();
-    fonts.set_sans_serif_family(&family);
-    fonts.set_serif_family(&family);
-    fonts.set_monospace_family(&family);
-    Arc::new(fonts)
-});
+/// Gives the bundled font to all text, whatever family, weight or style it asks for.
+struct BundledFont;
+
+impl usvg::FontResolver for BundledFont {
+    fn select_font(&self, _: &usvg::Font) -> Option<usvg::FontKey> {
+        Some(usvg::FontKey(0))
+    }
+
+    fn select_fallback(&self, _: char, _: &usvg::Font, _: &[usvg::FontKey]) -> Option<usvg::FontKey> {
+        None
+    }
+
+    fn load(&self, _: usvg::FontKey) -> Option<usvg::FontData> {
+        Some(usvg::FontData::new(FONT, 0))
+    }
+}
 
 #[allow(clippy::cast_possible_truncation)]
 fn axis_scale(target: u32, source: f32) -> f32 {
@@ -46,12 +49,12 @@ pub fn raster_svg(svg: &str, width: u32, height: u32, background: Option<[u8; 4]
     if width == 0 || height == 0 {
         return Err("width and height must be positive".to_owned());
     }
-    let options = usvg::Options {
-        fontdb: Arc::clone(&FONTS),
-        font_family: "monospace".to_owned(),
-        ..usvg::Options::default()
+    let resolvers = usvg::Resolvers {
+        font: &BundledFont,
+        ..usvg::Resolvers::default()
     };
-    let tree = usvg::Tree::from_str(svg, &options).map_err(|err| format!("svg parse error: {err}"))?;
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers)
+        .map_err(|err| format!("svg parse error: {err}"))?;
     if let Some(missing) = undrawable(tree.root()) {
         return Err(format!(
             "svg text has {missing:?}, which the bundled font of printable ASCII lacks; draw it as a path"
