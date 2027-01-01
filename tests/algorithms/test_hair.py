@@ -2110,7 +2110,9 @@ def test_hair_shared_slots_mirror_pairing_and_uv_slot_attr() -> None:
         verts = sorted({int(v) for e in rails.edge["point"][rails.edge[f"region/{reg}"]] for v in e})
         sheet_groups[verts] = gid
     rails_tagged = rails.replace(point={"curve_group": sheet_groups})
-    sh, _ = hair.hair_sheet(rails_tagged, uv_layout="shared_slots", uv_slots=4, uv_slot_attr="curve_group")
+    sh, _ = hair.hair_sheet(
+        rails_tagged, pairs=[(0, 1), (2, 3), (4, 5)], uv_layout="shared_slots", uv_slots=4, uv_slot_attr="curve_group"
+    )
     assert _region_u0_span(sh, "lock_a_l") == pytest.approx(_region_u0_span(sh, "lock_b_l"), abs=1e-5)
     assert abs(_region_u0_span(sh, "lock_a_l")[0] - _region_u0_span(sh, "lock_c_l")[0]) > 0.2
     assert texture.uv_inspect(sh, uv_set="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)

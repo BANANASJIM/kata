@@ -239,6 +239,10 @@ impl CardBuilder {
         self.smooth_grazing = graph.smooth_grazing;
     }
 
+    pub(crate) fn chisel_half_thickness(half_thickness: f64) -> f64 {
+        (half_thickness * hair_config().taper.chisel_height).max(1e-4)
+    }
+
     pub fn alloc_point(&mut self, pos: DVec3, curve_u: f64, morphs: &[[f32; 3]]) -> u64 {
         let id = self.points.len() as u64;
         self.points.push(pos);
@@ -816,7 +820,7 @@ impl CardBuilder {
                 // Narrow sharp chisel blade at tip, capped with all-quad closure on closed sections.
                 let taper_cfg = hair_config().taper;
                 let chisel_hw = (hw * taper_cfg.chisel_width).max(1e-4);
-                let chisel_hth = (hth * taper_cfg.chisel_height).max(1e-4);
+                let chisel_hth = Self::chisel_half_thickness(hth);
                 let tip_ring = self.emit_ring(
                     section, tip_center, s_tip, r_tip, chisel_hw, chisel_hth, v_tip, tip_morphs,
                 );

@@ -36,6 +36,8 @@ _MAX_GROOVES = json.loads(_HAIR_FILE.read_text(encoding="utf-8"))["grooves"]["ma
 _Grooves = Annotated[int, Range(ge=0, le=_MAX_GROOVES)]
 _Profile = float | Sequence[float]
 _FluteDepth = float | Sequence[_Profile] | Mapping[str | int, _Profile]
+_Rail = int | str
+_RailGroup = tuple[_Rail, _Rail] | tuple[_Rail, _Rail, _Rail]
 _Section = Literal["flat", "crescent", "diamond", "blade", "m_ridge", "wedge"]
 _Tip = Literal["welded_point", "quad_chisel", "blunt_cap"]
 _CutTip = Literal["feathered", "blunt"]
@@ -844,7 +846,7 @@ def hair_canopy(  # noqa: PLR0913
 def hair_sheet(  # noqa: PLR0913
     rails: Geometry,
     *,
-    pairs: Sequence[tuple[int, int] | tuple[int, int, int]] | None = None,
+    pairs: Sequence[_RailGroup] | None = None,
     section: _Section = "crescent",
     tip: _Tip = "welded_point",
     thickness_m: NonNegative | None = None,
@@ -862,17 +864,25 @@ def hair_sheet(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Loft two edge rails and an optional third crest rail for varying thickness and ridge position.
 
-    Pairs consecutive chains `(0, 1), (2, 3), ...` unless explicit 0-based `pairs` are provided.
+    Give `pairs` by guide name or zero-based chain index. A name must mark exactly one whole edge chain.
+    Without `pairs`, consecutive chains form pairs. Specify groups explicitly if the number of chains
+    could also describe triples (6, 12, ...).
     For a three-line lock pass `(left, right, crest)` with the same number of points on each rail.
     Points correspond by index, including when resampling. The crest projected into each cross-section
     sets its outer peak between the edges, replacing rail thickness and normal. Keep it on the same
     side throughout. The ends may meet. Use crescent, diamond or blade and omit `thickness_m`.
-    With `hair_guides`, unbranched chains follow sorted guide names.
+    With `hair_guides`, indices follow sorted guide names, not insertion order. All three lines must
+    run from root to tip. For an open end, use `blunt_cap` to follow the last crest. `welded_point`
+    ends at the rim midpoint and `quad_chisel` uses a narrow centered section. Morph deltas come from
+    the two edges only. A morph on the crest alone has no effect.
 
-    Shares
-    all `hair_cards` cross-sections (`"crescent"`, `"diamond"`, `"blade"`, `"m_ridge"`, `"wedge"`, `"flat"`,
+    For triples, `report["max_crest_deviation_m"]` measures the largest distance from a sampled crest
+    station to its output peak, including projection, thickness floors and tip shaping. If large, check
+    rail direction and point spacing. This compares corresponding stations, not nearest surface points.
+
+    Two rails support all `hair_cards` sections (`"crescent"`, `"diamond"`, `"blade"`, `"m_ridge"`, `"wedge"`, `"flat"`,
     `custom_section` + `custom_creases`), `root_flatness`, `uv_layout` (`"single_row"`, `"atlas_rows"`, or
-    `"shared_slots"`), `uv_density` (`"area"` or `"equal"`), and `uv_slots`, emits padded multi-row `uv1`
+    `"shared_slots"`), `uv_density` (`"area"` or `"equal"`), and `uv_slots`. The sheet emits padded multi-row `uv1`
     (outer `[0, 0.5]`, inner `[0.5, 1.0]`, zero overlap), uses per-point rail `curve_normal` for sheet
     orientation, tapers `root_thickness_floor` from root (`u = 0`) to zero at tip (`u = 1`), propagates
     `point["curve_root_uv"]` (when present on rails) and discrete integer curve attributes onto `face[...]`,
@@ -886,11 +896,26 @@ def hair_sheet(  # noqa: PLR0913
     >>> sheet, report = hair_sheet(r, section="diamond", tip="quad_chisel")
     >>> report["pairs"], {"uv", "uv1", "tangent", "flow"} <= sheet.corner.keys()
     (1, True)
+
+    >>> rails = hair_guides(guides={
+    ...     "left": {"points": [[-0.001, 0.1, 0], [-0.01, 0.05, 0], [0, 0, 0]]},
+    ...     "right": {"points": [[0.001, 0.1, 0], [0.01, 0.05, 0], [0, 0, 0]]},
+    ...     "crest": {"points": [[0, 0.1, 0], [0.004, 0.05, 0.006], [0, 0, 0]]},
+    ... })
+    >>> lock, report = hair_sheet(rails, pairs=[("left", "right", "crest")])
+    >>> report["max_crest_deviation_m"] < 0.001
+    True
     """
+    groups = None
+    if pairs is not None:
+        groups = []
+        for i, group in enumerate(pairs):
+            if not isinstance(group, Sequence) or isinstance(group, str):
+                message = f"pairs[{i}] is {group!r}, use pairs=[(left, right)] or pairs=[(left, right, crest)]"
+                raise TypeError(message)
+            groups.append([k if isinstance(k, str) else integer(k, f"pairs[{i}]", AT_LEAST_ZERO) for k in group])
     spec: dict[str, Any] = {
-        "pairs": None
-        if pairs is None
-        else [[integer(index, "pairs", AT_LEAST_ZERO) for index in pair] for pair in pairs],
+        "pairs": groups,
         "section": section,
         "custom_section": _parse_custom_section(custom_section),
         "custom_closed": custom_closed,

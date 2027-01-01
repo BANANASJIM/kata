@@ -327,12 +327,12 @@ pub fn bake_ao(
     Ok(ao)
 }
 
-/// A surface sample with no cover along its outward normal.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct MissedRay {
-    pub vertex: usize,
-    pub position: [f32; 3],
-    pub direction: [f32; 3],
+/// Parallel columns of missed rays in base sampling order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Uncovered {
+    pub vertex: Vec<u32>,
+    pub position: Vec<[f32; 3]>,
+    pub direction: Vec<[f32; 3]>,
 }
 
 /// Summary of read-only outward raycast coverage from a base surface onto covering geometry.
@@ -342,7 +342,8 @@ pub struct CoverageReport {
     pub covered_count: usize,
     pub uncovered_count: usize,
     pub uncovered_ratio: f64,
-    pub uncovered: Vec<MissedRay>,
+    #[serde(skip)]
+    pub uncovered: Uncovered,
     pub max_gap_pos: Option<[f32; 3]>,
     pub max_gap_distance_m: Option<f64>,
 }
@@ -427,7 +428,7 @@ pub fn coverage_raycast(
             covered_count: 0,
             uncovered_count: 0,
             uncovered_ratio: 0.0,
-            uncovered: Vec::new(),
+            uncovered: Uncovered::default(),
             max_gap_pos: None,
             max_gap_distance_m: None,
         });
@@ -465,14 +466,14 @@ pub fn coverage_raycast(
         covered_count,
         uncovered_count,
         uncovered_ratio,
-        uncovered: uncovered
-            .into_iter()
-            .map(|vertex| MissedRay {
-                vertex,
-                position: base_positions[vertex],
-                direction: normals[vertex],
-            })
-            .collect(),
+        uncovered: Uncovered {
+            vertex: uncovered
+                .iter()
+                .map(|&v| u32::try_from(v).expect("mesh vertex index fits u32"))
+                .collect(),
+            position: uncovered.iter().map(|&v| base_positions[v]).collect(),
+            direction: uncovered.iter().map(|&v| normals[v]).collect(),
+        },
         max_gap_pos,
         max_gap_distance_m,
     })

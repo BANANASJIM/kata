@@ -487,7 +487,14 @@ pub(super) fn kernel_coverage_raycast<'py>(
             )
         })
         .map_err(input)?;
-    to_python(py, &report)
+    let out = to_python(py, &report)?;
+    let missed = PyDict::new(py);
+    let rays = &report.uncovered;
+    missed.set_item("vertex", owned(py, &rays.vertex, &[rays.vertex.len()])?)?;
+    missed.set_item("position", vectors(py, &rays.position)?)?;
+    missed.set_item("direction", vectors(py, &rays.direction)?)?;
+    out.set_item("uncovered", missed)?;
+    Ok(out)
 }
 
 #[pyfunction]
