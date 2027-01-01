@@ -239,6 +239,10 @@ impl CardBuilder {
         self.smooth_grazing = graph.smooth_grazing;
     }
 
+    pub(crate) fn chisel_half_thickness(half_thickness: f64) -> f64 {
+        (half_thickness * hair_config().taper.chisel_height).max(1e-4)
+    }
+
     pub fn alloc_point(&mut self, pos: DVec3, curve_u: f64, morphs: &[[f32; 3]]) -> u64 {
         let id = self.points.len() as u64;
         self.points.push(pos);
@@ -414,6 +418,7 @@ impl CardBuilder {
         half_width: f64,
         half_thickness: f64,
         curve_u: f64,
+        crest_offset: f64,
         left_morphs: &[[f32; 3]],
         right_morphs: &[[f32; 3]],
         root_uv_pair: Option<([f32; 2], [f32; 2])>,
@@ -421,7 +426,8 @@ impl CardBuilder {
         let mut ids = Vec::with_capacity(section.vertices.len());
         let mut blended = vec![[0.0_f32; 3]; self.morph_names.len()];
         for pv in &section.vertices {
-            let p = center + binormal * (pv.x * half_width) + normal * (pv.y * half_thickness);
+            let across = crest_offset.mul_add(1.0 - pv.x.abs(), pv.x * half_width);
+            let p = center + binormal * across + normal * (pv.y * half_thickness);
             let t = to_f32(pv.u_s);
             if let Some((l_uv, r_uv)) = root_uv_pair {
                 self.active_root_uv = [
@@ -814,7 +820,7 @@ impl CardBuilder {
                 // Narrow sharp chisel blade at tip, capped with all-quad closure on closed sections.
                 let taper_cfg = hair_config().taper;
                 let chisel_hw = (hw * taper_cfg.chisel_width).max(1e-4);
-                let chisel_hth = (hth * taper_cfg.chisel_height).max(1e-4);
+                let chisel_hth = Self::chisel_half_thickness(hth);
                 let tip_ring = self.emit_ring(
                     section, tip_center, s_tip, r_tip, chisel_hw, chisel_hth, v_tip, tip_morphs,
                 );

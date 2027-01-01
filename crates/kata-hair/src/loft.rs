@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use glam::DVec3;
 use kata_lib::curve::rmf::{compute_polyline_rmf, polyline_tangents};
-use kata_lib::curve::{CurveGraph, to_f32};
+use kata_lib::curve::{Chain, CurveGraph, to_f32};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
@@ -22,12 +22,43 @@ use crate::uv::slots::{compute_uv_slots, resolve_shared_slot_keys};
 
 const MIN_LEN: f64 = 1e-9;
 
+/// Index in root order, or an edge region naming one complete chain.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Rail {
+    Index(usize),
+    Name(String),
+}
+
+impl Rail {
+    fn resolve(&self, graph: &CurveGraph, chains: &[Chain]) -> Result<usize, String> {
+        match self {
+            Self::Index(i) if *i < chains.len() => Ok(*i),
+            Self::Index(i) => Err(format!(
+                "rail {i} out of range for {} chains, use a zero-based index or a guide name",
+                chains.len()
+            )),
+            Self::Name(name) => {
+                let mask = graph
+                    .edge_regions
+                    .get(&format!("region/{name}"))
+                    .ok_or_else(|| format!("no rail named {name:?}, use a guide name without the region/ prefix"))?;
+                let size = mask.iter().filter(|&&held| held).count();
+                chains
+                    .iter()
+                    .position(|chain| chain.edge_indices.len() == size && chain.edge_indices.iter().all(|&e| mask[e]))
+                    .ok_or_else(|| format!("region {name:?} has {size} edges, name exactly one complete rail"))
+            }
+        }
+    }
+}
+
 /// Parameters for [`sheet`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SheetSpec {
     #[serde(default)]
-    pub pairs: Option<Vec<[usize; 2]>>,
+    pub pairs: Option<Vec<Vec<Rail>>>,
     #[serde(default = "default_section")]
     pub section: String,
     #[serde(default)]
@@ -62,6 +93,8 @@ pub struct SheetSpec {
 #[derive(Clone, Debug, Serialize)]
 pub struct SheetReport {
     pub pairs: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_crest_deviation_m: Option<f64>,
     pub section: String,
     pub tip: String,
     pub uv_layout: String,
@@ -79,12 +112,13 @@ fn sample_rail(
     root_uvs: Option<&[[f32; 2]]>,
     verts: &[usize],
     samples: usize,
+    by_index: bool,
 ) -> (Vec<DVec3>, Vec<f64>, Vec<DVec3>, Vec<Vec<[f32; 3]>>, Vec<[f32; 2]>) {
     let orig: Vec<DVec3> = verts.iter().map(|&v| graph.positions[v]).collect();
     let mut s = Vec::with_capacity(orig.len());
     s.push(0.0_f64);
     for pair in orig.windows(2) {
-        s.push(s[s.len() - 1] + pair[0].distance(pair[1]));
+        s.push(s[s.len() - 1] + if by_index { 1.0 } else { pair[0].distance(pair[1]) });
     }
     let total = s[s.len() - 1];
     let mut pts = Vec::with_capacity(samples);
@@ -144,6 +178,34 @@ fn sample_rail(
     (pts, thick_vals, nrms, morph_vals, uv_vals)
 }
 
+fn rail_indices(rails: &[Rail], graph: &CurveGraph, chains: &[Chain]) -> Result<Vec<usize>, String> {
+    if !matches!(rails.len(), 2 | 3) {
+        return Err(format!(
+            "got {} rails, give (left, right) or (left, right, crest)",
+            rails.len()
+        ));
+    }
+    let mut ids = Vec::new();
+    for rail in rails {
+        let id = rail.resolve(graph, chains)?;
+        if ids.contains(&id) {
+            return Err(format!("rail {id} occurs twice, use distinct edges and crest"));
+        }
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+fn crest_error(pair: usize, station: usize, spec: &SheetSpec, reason: &str) -> String {
+    let mut error = format!("pair {pair}, station {station}: {reason}");
+    if let Some(rails) = &spec.pairs
+        && rails[pair].iter().any(|r| matches!(r, Rail::Index(_)))
+    {
+        error.push_str(". Check rail order: hair_guides sorts names alphabetically. Pass (left_name, right_name, crest_name) directly");
+    }
+    error
+}
+
 /// Lofts paired left/right directed edge curves into anime hair sheets sharing the `hair_cards` section, tip, and UV core.
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss, clippy::similar_names)]
 pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), String> {
@@ -194,20 +256,46 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         .unbranched_chains()
         .map_err(|e| format!("hair_sheet requires unbranched rail chains: {e}"))?;
 
+    let mut crests = BTreeMap::new();
     let pairs: Vec<[usize; 2]> = if let Some(explicit) = &spec.pairs {
         if explicit.is_empty() {
             return Err("pairs must not be empty".into());
         }
-        for &[l, r] in explicit {
-            if l >= chains.len() || r >= chains.len() || l == r {
-                return Err(format!("invalid rail pair ({l}, {r}) for {} chains", chains.len()));
+        let mut edges = Vec::new();
+        for (index, rails) in explicit.iter().enumerate() {
+            let ids = rail_indices(rails, &graph, &chains).map_err(|reason| format!("pair {index}: {reason}"))?;
+            let (l, r) = (ids[0], ids[1]);
+            if let Some(&c) = ids.get(2) {
+                let sizes = [l, r, c].map(|k| chains[k].vertices.len());
+                if sizes[0] != sizes[2] || sizes[1] != sizes[2] {
+                    return Err(format!(
+                        "pair {index}: left, right and crest have {sizes:?} points, draw the same point count in root-to-tip order"
+                    ));
+                }
+                if let Some(value) = spec.thickness_m {
+                    return Err(format!(
+                        "pair {index}: thickness_m={value} conflicts with a crest, omit thickness_m to use the drawn height"
+                    ));
+                }
+                if spec.custom_section.is_some() || !matches!(spec.section.as_str(), "crescent" | "diamond" | "blade") {
+                    let section = if spec.custom_section.is_some() {
+                        "custom"
+                    } else {
+                        &spec.section
+                    };
+                    return Err(format!(
+                        "pair {index}: section {section:?} cannot follow a single crest, choose crescent, diamond or blade"
+                    ));
+                }
+                crests.insert(index, &chains[c]);
             }
+            edges.push([l, r]);
         }
-        explicit.clone()
+        edges
     } else {
-        if chains.len() < 2 || !chains.len().is_multiple_of(2) {
+        if chains.len() < 2 || !chains.len().is_multiple_of(2) || chains.len().is_multiple_of(3) {
             return Err(format!(
-                "without explicit pairs, hair_sheet requires an even number of rail chains >= 2; got {}",
+                "got {} chains without pairs, specify pairs=[(left, right), ...] or pairs=[(left, right, crest), ...] by name or index",
                 chains.len()
             ));
         }
@@ -236,14 +324,14 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
     let mut pair_weights = Vec::with_capacity(n_pairs);
     let mut pair_areas = Vec::with_capacity(n_pairs);
     let mut pair_aspects = Vec::with_capacity(n_pairs);
-    for &[li, ri] in &pairs {
+    for (pi, &[li, ri]) in pairs.iter().enumerate() {
         let left_chain = &chains[li];
         let right_chain = &chains[ri];
         let count = spec
             .samples
             .unwrap_or_else(|| left_chain.vertices.len().max(right_chain.vertices.len()).max(2));
-        let (l_pts, _, _, _, _) = sample_rail(&graph, None, &left_chain.vertices, count);
-        let (r_pts, _, _, _, _) = sample_rail(&graph, None, &right_chain.vertices, count);
+        let (l_pts, _, _, _, _) = sample_rail(&graph, None, &left_chain.vertices, count, crests.contains_key(&pi));
+        let (r_pts, _, _, _, _) = sample_rail(&graph, None, &right_chain.vertices, count, crests.contains_key(&pi));
         let centers: Vec<DVec3> = l_pts.iter().zip(&r_pts).map(|(a, b)| (*a + *b) * 0.5).collect();
         let widths: Vec<f64> = l_pts
             .iter()
@@ -330,6 +418,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         spec.uv_slots,
         shared_keys.as_deref(),
     );
+    let mut max_crest_deviation_m = None;
     let mut min_uv_width_u = f64::INFINITY;
     let mut min_uv1_width_u = f64::INFINITY;
 
@@ -339,12 +428,25 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         let count = spec
             .samples
             .unwrap_or_else(|| left_chain.vertices.len().max(right_chain.vertices.len()).max(2));
-        let (mut l_pts, mut l_th, mut l_nrm, mut l_morphs, mut l_uvs) =
-            sample_rail(&graph, root_uvs.as_deref(), &left_chain.vertices, count);
-        let (mut r_pts, mut r_th, mut r_nrm, mut r_morphs, mut r_uvs) =
-            sample_rail(&graph, root_uvs.as_deref(), &right_chain.vertices, count);
+        let (mut l_pts, mut l_th, mut l_nrm, mut l_morphs, mut l_uvs) = sample_rail(
+            &graph,
+            root_uvs.as_deref(),
+            &left_chain.vertices,
+            count,
+            crests.contains_key(&pi),
+        );
+        let (mut r_pts, mut r_th, mut r_nrm, mut r_morphs, mut r_uvs) = sample_rail(
+            &graph,
+            root_uvs.as_deref(),
+            &right_chain.vertices,
+            count,
+            crests.contains_key(&pi),
+        );
 
         let centers: Vec<DVec3> = l_pts.iter().zip(&r_pts).map(|(a, b)| (*a + *b) * 0.5).collect();
+        let crest = crests
+            .get(&pi)
+            .map(|chain| sample_rail(&graph, None, &chain.vertices, count, true).0);
         let tangents = polyline_tangents(&centers);
         let init_n = (l_nrm[0] + r_nrm[0]).try_normalize();
         let rmf = compute_polyline_rmf(&centers, init_n);
@@ -356,7 +458,9 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
             let span = r_pts[i] - l_pts[i];
             let s_i = span.try_normalize().unwrap_or(rmf[i].binormal);
             let r_i = tangents[i].cross(s_i).try_normalize().unwrap_or(rmf[i].normal);
-            let target_n = if graph.has_normals {
+            let target_n = if let Some(points) = &crest {
+                points[i] - centers[i]
+            } else if graph.has_normals {
                 let avg = l_nrm[i] + r_nrm[i];
                 let proj = avg - tangents[i] * avg.dot(tangents[i]);
                 proj.try_normalize().unwrap_or(rmf[i].normal)
@@ -404,6 +508,10 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         for (name, mask) in &graph.edge_regions {
             let hit = left_chain.edge_indices.iter().any(|&ei| mask[ei])
                 || right_chain.edge_indices.iter().any(|&ei| mask[ei]);
+            let hit = hit
+                || crests
+                    .get(&pi)
+                    .is_some_and(|chain| chain.edge_indices.iter().any(|&ei| mask[ei]));
             if hit && let Some(&idx) = region_idx.get(name) {
                 active_regions.push(idx);
             }
@@ -414,9 +522,12 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         let strip_groups: Vec<u32> = buckets.iter().map(|&b| group_ids[b as usize]).collect();
 
         let mut station_s = Vec::with_capacity(count);
+        let mut previous_collapsed = true;
         let mut station_r = Vec::with_capacity(count);
         let mut station_hw = Vec::with_capacity(count);
         let mut station_hth = Vec::with_capacity(count);
+        let mut offsets = vec![0.0; count];
+        let peak = section.vertices.iter().map(|v| v.y).fold(0.0, f64::max);
         for i in 0..count {
             let span = r_pts[i] - l_pts[i];
             let width = span.length();
@@ -430,18 +541,93 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
             };
             let fallback_s = fallback_n.cross(t).try_normalize().unwrap_or(rmf[i].binormal);
             // Keep the actual left-to-right chord direction so staggered rails land on exact authored endpoints.
-            let s_vec = span.try_normalize().unwrap_or(fallback_s);
+            let end = i == 0 || i + 1 == count;
+            // At a shared endpoint the float32 difference of the rims can point anywhere.
+            let tolerance = if end {
+                hair_config().endpoint_tolerance_m
+            } else {
+                MIN_LEN
+            };
+            let collapsed = width <= tolerance;
+            let chord = if crest.is_some() && end && collapsed {
+                let j = if i == 0 { 1 } else { i - 1 };
+                r_pts[j] - l_pts[j]
+            } else {
+                span
+            };
+            let s_vec = chord.try_normalize().unwrap_or(fallback_s);
             let r_vec = t.cross(s_vec).try_normalize().unwrap_or(fallback_n);
             let hw = (width * 0.5).max(1e-4);
             let u_i = (s_arc[i] / total_arc).clamp(0.0, 1.0);
-            let raw_th = spec.thickness_m.unwrap_or_else(|| f64::midpoint(l_th[i], r_th[i]))
-                * root_flat_factor(u_i, spec.root_flatness);
+            let thickness = if let Some(points) = &crest {
+                let delta = points[i] - centers[i];
+                let height = delta.dot(r_vec);
+                let offset = delta.dot(s_vec);
+                let error = |reason: String| crest_error(pi, i, spec, &reason);
+                if !end && collapsed {
+                    return Err(error(format!(
+                        "edges meet inside the lock (width {width:.3e} m), separate the rims or end the lock here"
+                    )));
+                }
+                if height < -tolerance {
+                    return Err(error(format!(
+                        "crest behind the section (height {height:.3e} m), move it to the outer side"
+                    )));
+                }
+                if !end && height <= tolerance {
+                    return Err(error(format!(
+                        "flat crest (height {height:.3e} m), lift it above the edge chord"
+                    )));
+                }
+                let outside = if end {
+                    offset.abs() > width.mul_add(0.5, tolerance)
+                } else {
+                    offset.abs() >= width * 0.5
+                };
+                if outside {
+                    return Err(error(format!(
+                        "crest outside the rims (offset {offset:.3e} m, width {width:.3e} m), move it between the edges"
+                    )));
+                }
+                if !previous_collapsed && !collapsed {
+                    // Compare both chords about the same segment. Station tangents include
+                    // turns on either side, which can look like a flip on a sparse helix.
+                    let segment = centers[i] - centers[i - 1];
+                    let before = segment.cross(r_pts[i - 1] - l_pts[i - 1]);
+                    let after = segment.cross(span);
+                    let cosine = before.normalize_or_zero().dot(after.normalize_or_zero());
+                    if cosine <= 0.0 {
+                        let turn = cosine.clamp(-1.0, 1.0).acos().to_degrees();
+                        return Err(error(format!(
+                            "section twists {turn:.1} degrees since station {}, check for swapped edges or add intermediate stations",
+                            i - 1
+                        )));
+                    }
+                }
+                previous_collapsed = collapsed;
+                offsets[i] = if collapsed { 0.0 } else { offset };
+                2.0 * height.max(0.0) / peak
+            } else {
+                spec.thickness_m.unwrap_or_else(|| f64::midpoint(l_th[i], r_th[i]))
+            };
+            let raw_th = thickness * root_flat_factor(u_i, spec.root_flatness);
             let root_floor = hw * spec.root_thickness_floor * (1.0 - u_i);
             let hth = if section.closed {
                 (raw_th * 0.5).max(root_floor).max(1e-4)
             } else {
                 raw_th * 0.5
             };
+            if let Some(points) = &crest {
+                let apex = match (i + 1 == count, tip_mode) {
+                    (true, TipMode::WeldedPoint) => centers[i],
+                    (true, TipMode::QuadChisel) => {
+                        centers[i] + r_vec * (peak * CardBuilder::chisel_half_thickness(hth))
+                    }
+                    _ => centers[i] + s_vec * offsets[i] + r_vec * (peak * hth),
+                };
+                let error = apex.distance(points[i]);
+                max_crest_deviation_m = Some(f64::max(max_crest_deviation_m.unwrap_or_default(), error));
+            }
             station_s.push(s_vec);
             station_r.push(r_vec);
             station_hw.push(hw);
@@ -468,6 +654,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                 station_hw[i],
                 station_hth[i],
                 s_arc[i] / total_arc,
+                offsets[i],
                 &l_morphs[i],
                 &r_morphs[i],
                 uv_pair,
@@ -579,6 +766,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
     let polygons = mesh.polygon_count();
     let report = SheetReport {
         pairs: n_pairs,
+        max_crest_deviation_m,
         section: section.name,
         tip: spec.tip.clone(),
         uv_layout: spec.uv_layout.clone(),

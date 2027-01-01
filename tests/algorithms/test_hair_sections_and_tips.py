@@ -604,3 +604,164 @@ def test_feathered_cuts_arched_wide_and_canopy_no_self_intersection(section: Any
     assert c_rep["diagnostics"]["nonmanifold_edges"] == 0
     _assert_clean_uvs(canopy_mesh, f"canopy_arch_feathered/{section}")
     _assert_no_self_intersections(canopy_mesh, f"canopy_arch_feathered/{section}")
+
+
+def test_sheet_crest_moves_across_the_lock_and_preserves_corresponding_edges() -> None:
+    left: list[list[float]] = [[0, 0.1, 0], [-0.01, 0.08, 0], [-0.02, 0.03, 0], [0, 0, 0]]
+    right = [[-x, y, z] for x, y, z in left]
+    crest = [[0, 0.1, 0], [-0.004, 0.08, 0.003], [0.007, 0.03, 0.008], [0, 0, 0]]
+    rails = hair.hair_guides(guides={"a": {"points": left}, "b": {"points": right}, "t": {"points": crest}})
+    for pair in ((0, 1, 2), (1, 0, 2)):
+        result, report = hair.hair_sheet(rails, pairs=[pair], samples=7)
+        assert report["pairs"] == 1
+        assert result.face["region/t"].all()
+        assert _signed_volume(result) > 0
+        for pt in [*left[1:], *right[1:], *crest[1:]]:
+            assert np.linalg.norm(result.point["position"] - pt, axis=1).min() < 1e-8
+
+
+def test_sheet_crest_rejects_a_local_flip() -> None:
+    rails = hair.hair_guides(
+        guides={
+            "a": {"points": [[-0.01, 0.1, 0], [-0.01, 0.05, 0], [0, 0, 0]]},
+            "b": {"points": [[0.01, 0.1, 0], [0.01, 0.05, 0], [0, 0, 0]]},
+            "t": {"points": [[0, 0.1, 0.01], [0, 0.05, -0.005], [0, 0, 0]]},
+        },
+    )
+    with pytest.raises(ValueError, match="pair 0, station 1"):
+        hair.hair_sheet(rails, pairs=[(0, 1, 2)])
+
+
+def test_sheet_mixes_a_pair_and_a_crest_and_checks_correspondence() -> None:
+    rails = hair.hair_guides(
+        guides={
+            "a": {"points": [[-0.01, 0.1, 0], [-0.01, 0.05, 0], [0, 0, 0]]},
+            "b": {"points": [[0.01, 0.1, 0], [0.01, 0.05, 0], [0, 0, 0]]},
+            "c": {"points": [[0, 0.1, 0.002], [0.003, 0.05, 0.005], [0, 0, 0]]},
+            "d": {"points": [[0.02, 0.1, 0], [0.03, 0, 0]]},
+            "e": {"points": [[0.04, 0.1, 0], [0.03, 0, 0]]},
+        },
+    )
+    for section in ("diamond", "blade"):
+        result, report = hair.hair_sheet(rails, pairs=[(3, 4), (0, 1, 2)], section=section)
+        assert report["pairs"] == 2
+        np.testing.assert_array_equal(result.face["region/a"], result.face["region/c"])
+        assert not np.any(result.face["region/d"] & result.face["region/c"])
+    with pytest.raises(ValueError, match="same point count"):
+        hair.hair_sheet(rails, pairs=[(0, 1, 3)])
+    with pytest.raises(ValueError, match="omit thickness_m"):
+        hair.hair_sheet(rails, pairs=[(0, 1, 2)], thickness_m=0.003)
+
+
+def _three_rails(left: object, right: object, crest: object) -> Geometry:
+    rails: Geometry = hair.hair_guides(
+        guides={"left": {"points": left}, "right": {"points": right}, "crest": {"points": crest}}
+    )
+    return rails
+
+
+def test_sheet_names_and_ambiguous_groups() -> None:
+    a = [[-0.01, 0.1, 0], [-0.01, 0.05, 0], [0, 0, 0]]
+    b = [[0.01, 0.1, 0], [0.01, 0.05, 0], [0, 0, 0]]
+    t = [[0, 0.1, 0.002], [0.004, 0.05, 0.006], [0, 0, 0]]
+    rails = _three_rails(a, b, t)
+    named, _ = hair.hair_sheet(rails, pairs=[("left", "right", "crest")])
+    numbered, _ = hair.hair_sheet(rails, pairs=[(1, 2, 0)])
+    np.testing.assert_array_equal(named.point["position"], numbered.point["position"])
+    with pytest.raises(ValueError, match=r"order.*sorts names"):
+        hair.hair_sheet(rails, pairs=[(0, 1, 2)])
+    with pytest.raises(ValueError, match=r"no rail named.*missing"):
+        hair.hair_sheet(rails, pairs=[("left", "right", "missing")])
+    with pytest.raises(ValueError, match="rail 1 occurs twice"):
+        hair.hair_sheet(rails, pairs=[("left", "right", 1)])
+    with pytest.raises(ValueError, match="rail 9 out of range"):
+        hair.hair_sheet(rails, pairs=[(1, 2, 9)])
+    two = hair.hair_guides(
+        guides={f"{key}{i}": {"points": points} for i in range(2) for key, points in (("a", a), ("b", b), ("t", t))}
+    )
+    with pytest.raises(ValueError, match=r"6 chains.*pairs"):
+        hair.hair_sheet(two)
+
+
+@pytest.mark.parametrize(
+    ("x", "z", "reason"), [(0.011, 0.002, "outside the rims"), (0, 0, "flat crest"), (0, -0.001, "behind the section")]
+)
+def test_sheet_explains_bad_crest(x: float, z: float, reason: str) -> None:
+    rails = _three_rails(
+        [[-0.01, 0.1, 0], [-0.01, 0.05, 0], [0, 0, 0]],
+        [[0.01, 0.1, 0], [0.01, 0.05, 0], [0, 0, 0]],
+        [[0, 0.1, 0.005], [x, 0.05, z], [0, 0, 0]],
+    )
+    with pytest.raises(ValueError, match=rf"pair 0, station 1: .*{reason}.* m"):
+        hair.hair_sheet(rails, pairs=[("left", "right", "crest")])
+
+
+def test_sheet_distinguishes_twist_and_pinched_rims() -> None:
+    a = [[-0.01, 0.1, 0], [-0.01, 0.05, 0], [0.01, 0, 0]]
+    b = [[0.01, 0.1, 0], [0.01, 0.05, 0], [-0.01, 0, 0]]
+    t = [[0, 0.1, 0.005], [0, 0.05, 0.005], [0, 0, -0.005]]
+    with pytest.raises(ValueError, match="station 2: section twists 180"):
+        hair.hair_sheet(_three_rails(a, b, t), pairs=[(1, 2, 0)])
+    a[1] = b[1] = [0, 0.05, 0]
+    with pytest.raises(ValueError, match="station 1: edges meet"):
+        hair.hair_sheet(_three_rails(a, b, t), pairs=[(1, 2, 0)])
+
+
+@pytest.mark.parametrize("per_turn", [3, 4])
+def test_sheet_transport_allows_sparse_curls(per_turn: int) -> None:
+    angle = np.linspace(0, 4 * np.pi, 2 * per_turn + 1)
+    radial = np.c_[np.cos(angle), 0 * angle, np.sin(angle)]
+    c = 0.02 * radial + np.c_[0 * angle, -0.024 * angle / np.pi, 0 * angle]
+    rails = _three_rails(c + np.array([0, 0.004, 0]), c - np.array([0, 0.004, 0]), c + radial * 0.003)
+    result, _ = hair.hair_sheet(rails, pairs=[(1, 2, 0)])
+    assert not len(mesh.intersecting_faces(result)["crossing"])
+
+
+def test_sheet_uses_the_crest_side_and_the_neighbouring_span_at_a_pinched_root() -> None:
+    # Default guide normals point along +Z. This crest points along +X instead.
+    rails = _three_rails(
+        [[0, 0.1, 0], [0, 0.05, 0.01], [0, 0, 0]],
+        [[0, 0.1, 0], [0, 0.05, -0.01], [0, 0, 0]],
+        [[0.002, 0.1, 0], [0.005, 0.05, 0], [0, 0, 0]],
+    )
+    result, _ = hair.hair_sheet(rails, pairs=[(1, 2, 0)])
+    for pt in [[0.002, 0.1, 0], [0.005, 0.05, 0]]:
+        assert np.linalg.norm(result.point["position"] - pt, axis=1).min() < 1e-8
+    flipped = _three_rails(
+        [[-0.01, 0.1, 0], [-0.01, 0.05, 0], [0, 0, 0]],
+        [[0.01, 0.1, 0], [0.01, 0.05, 0], [0, 0, 0]],
+        [[0, 0.1, -0.002], [0, 0.05, -0.005], [0, 0, 0]],
+    )
+    result, _ = hair.hair_sheet(flipped, pairs=[(1, 2, 0)])
+    assert result.point["position"][:, 2].min() == pytest.approx(-0.005)
+
+
+def test_sheet_rounded_endpoints_and_real_endpoint_errors() -> None:
+    y = np.float32(1.5)
+    high = np.nextafter(y, np.float32(2))
+    low = np.nextafter(y, np.float32(1))
+    a = [[-0.01, y, 0.1], [-0.01, y, 0.05], [0, high, 0]]
+    b = [[0.01, y, 0.1], [0.01, y, 0.05], [0, low, 0]]
+    t = [[0, high, 0.1], [0, y - 0.005, 0.05], [0, y, 0]]
+    hair.hair_sheet(_three_rails(a, b, t), pairs=[(1, 2, 0)])
+    t[0] = [0.01 + 1e-7, y, 0.1]
+    hair.hair_sheet(_three_rails(a, b, t), pairs=[(1, 2, 0)])
+    t[0] = [0.01 + 1e-5, y, 0.1]
+    with pytest.raises(ValueError, match="outside the rims"):
+        hair.hair_sheet(_three_rails(a, b, t), pairs=[(1, 2, 0)])
+    t[0] = [0, y + 0.0001, 0.1]
+    with pytest.raises(ValueError, match="behind the section"):
+        hair.hair_sheet(_three_rails(a, b, t), pairs=[(1, 2, 0)])
+
+
+def test_sheet_measures_crest_displacement_including_the_end() -> None:
+    a = [[-0.01, 0.1, 0], [-0.01, 0.05, 0], [-0.01, 0, 0]]
+    b = [[0.01, 0.1, 0], [0.01, 0.05, 0], [0.01, 0, 0]]
+    t = [[0, 0.1, 0.005], [0, 0.057, 0.005], [0, 0, 0.005]]
+    _, report = hair.hair_sheet(_three_rails(a, b, t), pairs=[(1, 2, 0)])
+    assert report["max_crest_deviation_m"] == pytest.approx(0.007, abs=1e-8)
+    t[1][1] = 0.05
+    for tip in ("blunt_cap", "welded_point", "quad_chisel"):
+        result, report = hair.hair_sheet(_three_rails(a, b, t), pairs=[(1, 2, 0)], tip=tip)
+        end = result.point["position"][result.point["position"][:, 1] == 0]
+        assert report["max_crest_deviation_m"] == pytest.approx(0.005 - end[:, 2].max(), abs=1e-8)

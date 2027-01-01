@@ -1,4 +1,5 @@
 {
+  "endpoint_tolerance_m": 0.000001,
   "sections": {
     "flat": {
       "closed": false,

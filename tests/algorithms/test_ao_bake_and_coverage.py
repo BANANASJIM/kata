@@ -180,6 +180,9 @@ def test_surface_coverage_raycast_full_partial_region_and_empty() -> None:
     # Full cover -> 0 uncovered.
     full_cover = _quad(0.02, -0.1, 1.1, -0.1, 1.1)
     rep_full = surface.coverage_raycast(base, [full_cover], max_distance_m=0.05)
+    empty = rep_full["uncovered"]
+    assert empty["vertex"].shape == (0,)
+    assert empty["position"].shape == empty["direction"].shape == (0, 3)
     assert rep_full["uncovered_count"] == 0
     assert rep_full["uncovered_ratio"] == 0.0
     assert rep_full["max_gap_pos"] is None
@@ -197,6 +200,12 @@ def test_surface_coverage_raycast_full_partial_region_and_empty() -> None:
     rep_left = surface.coverage_raycast(base, [partial_cover], region="left", max_distance_m=0.05)
     assert rep_left["total_count"] == 4
     assert rep_left["uncovered_count"] == 2
+    missed = rep_left["uncovered"]
+    assert missed["vertex"].dtype == np.uint32
+    assert missed["position"].dtype == missed["direction"].dtype == np.float32
+    np.testing.assert_array_equal(missed["vertex"], [1, 4])
+    np.testing.assert_array_equal(missed["position"], pts[[1, 4]])
+    np.testing.assert_array_equal(missed["direction"], [[0, 0, 1], [0, 0, 1]])
     assert rep_left["uncovered_ratio"] == pytest.approx(0.5)
     assert rep_left["max_gap_pos"][0] == pytest.approx(0.5, abs=1e-5)
 

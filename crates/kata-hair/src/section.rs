@@ -11,6 +11,7 @@ const HAIR_CONFIG_JSON: &str = include_str!("../../../assets/hair.json");
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HairConfig {
+    pub endpoint_tolerance_m: f64,
     pub sections: BTreeMap<String, SectionAsset>,
     pub grooves: GrooveConfig,
     pub taper: TaperConfig,
