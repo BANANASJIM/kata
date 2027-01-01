@@ -30,7 +30,7 @@ thiserror.workspace = true
 urlencoding.workspace = true
 ufbx = "0.11"
 fastnoise-lite = "1"
-resvg = { version = "0.45", default-features = false, features = ["text"] }
+resvg = { version = "0.51", default-features = false, features = ["text"] }
 
 [lints]
 workspace = true
