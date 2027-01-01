@@ -24,6 +24,7 @@ Read [architecture.md](architecture.md) before writing code. Style and the rules
 
 - The full check needs a GPU or a software Vulkan driver, and network access for the advisory database. `pixi run check-static` and `pixi run test-fast` need no GPU. Passing those two, on your machine or anywhere else, does not replace the full check.
 - GitHub Actions runs those two on every pull request and on `main`. Wait for it to pass. It leaves out the GPU, solver, external-tool and Rust unit tests, which only the full check runs.
+- If only documentation changed (`*.md`, `docs/`, `tools/site/`, templates), GitHub compiles nothing and runs no tests: only the format checks and the build of the site. Python in the README or in a skill is then not run either, so run it yourself if you changed it.
 - The style report at the end is advisory. Read it and fix what applies to your change.
 - A test goes in the folder under `tests/` named after the component it tests. Mark special needs with a marker from `pyproject.toml`. Build small meshes in the test. Game assets, and anything derived from them, are never committed.
 - In a worktree, run tests with `PYTEST_ADDOPTS=--basetemp=$PWD/.cache/pytest TMPDIR=$PWD/.cache/tmp`, and create both directories first. `/tmp` is shared. Keep both on a filesystem with symbolic links (not NTFS or FAT), because some tests make them.
