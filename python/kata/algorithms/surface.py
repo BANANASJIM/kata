@@ -35,6 +35,7 @@ from kata.geometry import curve_schema
 from kata.kernels import lift as lift_kernel
 from kata.kernels import native, strands
 from kata.kernels import normals as normals_kernel
+from kata.kernels.garment import borders
 from kata.kernels.mesh import hem
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import topology as mesh_topology
@@ -2449,6 +2450,7 @@ def surface_panels(  # noqa: PLR0913
     panels: Mapping[str, PanelSpec],
     *,
     seams: Sequence[Sequence[PanelBoundary]] = (),
+    check_seams_m: NonNegative | None = None,
     quads: bool = False,
     thickness: NonNegative = 0.0,
     flow_attribute: str | None = None,
@@ -2466,6 +2468,9 @@ def surface_panels(  # noqa: PLR0913
     use `np.asarray(chart["point_ids"], dtype=np.uint64)` to keep all bits. UVs stay separate.
     To write a direct report as JSON, call `.tolist()` on each ID array. Add thickness afterwards
     with `surface_shell`.
+    To find nearly coincident unsewn edges, set `check_seams_m` with `quads=True`. The report lists
+    `unsewn` runs whose corresponding endpoints are within that distance, with their maximum gap `max_m`
+    and paired panel edges `seam`. Inspect intentional slits before adding any of these runs to `seams`.
     Each seam pairs two boundaries. Give `range=[first, last]` on either side to sew only that run of points,
     including both ends. Top is the first row, left the first column. A descending range reverses the
     pairing of samples, not the face winding. Adjacent faces must traverse their shared edge in opposite
@@ -2495,14 +2500,22 @@ def surface_panels(  # noqa: PLR0913
         "region": region,
         "blend": blend,
     }
+    if check_seams_m is not None and not quads:
+        message = "check_seams_m needs quads=True to identify the panel edges"
+        raise ValueError(message)
     mesh, layout = native.surface_panels(spec, body=body_mesh, names=names)
+    report: dict[str, Any] = {"charts": layout}
     if quads:
         for chart in layout.values():
             start = chart.pop("start")
             rows, cols = chart["rows"], chart["columns"]
             chart["point_ids"] = mesh["point_ids"][start : start + rows * cols].reshape(rows, cols)
     whole: dict[str, Any] = {"joints": names} if mesh.get("joints") is not None else {}
-    return packing.to_geometry(mesh, whole), {"charts": layout}
+    g = packing.to_geometry(mesh, whole)
+    if check_seams_m is not None:
+        grids = {k: packing.id_rows(g.point["id"], v["point_ids"]) for k, v in layout.items()}
+        report["unsewn"] = borders.unsewn(grids, g.point["position"], check_seams_m)
+    return g, report
 
 
 @register(id="surface_offset")

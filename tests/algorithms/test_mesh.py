@@ -3848,3 +3848,18 @@ def test_mesh_domain_selectors_landmarks_extract_repetition_and_specs() -> None:
         "repetition_report",
     ):
         assert "Selector" in registered(algo_id).spec["schemas"], algo_id
+
+
+def test_crossing_locations_name_both_panels_and_sides_in_stable_face_order() -> None:
+    a = kata.Geometry.polygons([[0, 0, 0], [2, 0, -1], [2, 0, 1]], [0, 1, 2], face_ids=[2**63 + 1])
+    b = kata.Geometry.polygons([[0, 0, 0], [1, -1, 0], [1, 1, 0]], [0, 1, 2], face_ids=[33])
+    parts = {
+        "coat": a.replace(face={"region/cuff": [True], "region/lining": [True]}),
+        "tab": b.replace(face={"region/flap": [True]}),
+    }
+    hit = mesh.intersecting_pairs(parts, detail=True)["pairs"]["coat", "tab"]
+    assert hit["face_pairs"] == [[2**63 + 1, 33]]
+    (pair,) = hit["locations"]
+    assert pair[0] == {"regions": ["cuff", "lining"], "min_m": [0, 0, -1], "max_m": [2, 0, 1]}
+    assert pair[1]["regions"] == ["flap"]
+    assert mesh.intersecting_pairs(parts, detail=True, max_pairs=0)["pairs"]["coat", "tab"]["locations"] == []

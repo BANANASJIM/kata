@@ -287,6 +287,8 @@
   "intersections": ["mesh.intersecting_faces", "mesh.intersecting_pairs"],
   "did my edit introduce new clipping": ["mesh.intersecting_faces_diff"],
   "do any hair strands intersect the skin": ["mesh.intersecting_pairs", "mesh.intersecting_faces", "skin.strand_trial"],
+  "find nearly coincident unsewn panel edges": ["surface.surface_panels"],
+  "where do these clothing panels cross": ["mesh.intersecting_pairs"],
   "which of these parts collide with each other": ["mesh.intersecting_pairs", "mesh.intersecting_faces"],
   "where on the model is face 1234": ["mesh.locate"],
   "which place on the body do these face ids mean": ["mesh.locate"],
