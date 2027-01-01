@@ -209,7 +209,8 @@ def test_hair_covers_the_head_and_one_lock_changes_alone(tmp_path: Path) -> None
     assert len(moved)
     assert np.isin(moved, faces).all()
     crest = lines.read_lock(swept, "outer", "heart")["T"]
-    lifted = lines.revise_lock(swept, "fine", "crownLoop", T=lines.read_lock(c, "fine", "crownLoop")["T"] + [0, 2, 0])
+    loop = {side: np.add(line, [0, 2, 0]) for side, line in lines.read_lock(c, "fine", "crownLoop").items()}
+    lifted = lines.revise_lock(swept, "fine", "crownLoop", **loop)
     np.testing.assert_array_equal(lines.read_lock(lifted, "outer", "heart")["T"], crest)
     kata.save(lifted, tmp_path / "lifted.kata", cache="none")
     again = kata.open(tmp_path / "lifted.kata", kata.Library(BASE))

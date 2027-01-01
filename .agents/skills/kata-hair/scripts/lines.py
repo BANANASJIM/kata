@@ -143,7 +143,7 @@ def revise_lock(c: kata.Character, layer: str, name: str, **lines: Array) -> kat
     use, inner = _use(c, step), step.rpartition("/")[2]
     if use is None:
         return c.revise(step, guides=guides)
-    others = [change for change in use.changes if change.get("revise") != inner]
+    others = [c.store.resolve(change) for change in use.changes if change.get("revise") != inner]
     change = {"revise": inner, "parameters": {"guides": guides}}
     return c.replace(use.id, c.library.get(use.recipe, use.version), changes=[*others, change])
 
