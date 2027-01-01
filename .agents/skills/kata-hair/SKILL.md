@@ -18,12 +18,11 @@ pixi run --manifest-path "$KATA/pixi.toml" python "$KATA/.agents/skills/kata-hai
 - `out/whole.png` is the style: a high ponytail with two braids after Changli from Wuthering Waves, the recipe [`hair.start_changli`](../../../library/README.md).
 - `out/layers.png` shows it grow layer by layer.
 - `out/swept.png` shows it again after one lock of the fringe was swept aside, and `out/swept.kata` is that recipe.
-- `out/locks.png` shows three single locks drawn from nothing.
 - `out/checks.txt` lists locks that go into the head or touch nothing. Roots go into the head on purpose.
 
 ## Draw your own
 
-Open the style and change it lock by lock, or draw on a head of your own. Import [lines.py](scripts/lines.py) for both. [hair_demo.py](scripts/hair_demo.py) shows how: `drawn` makes locks, `turned_up` changes one.
+Open the style and change it lock by lock, or draw on a head of your own. Import [lines.py](scripts/lines.py) for both. `turned_up` in [hair_demo.py](scripts/hair_demo.py) changes a lock, and [draw.md](references/draw.md#one-lock) makes one from nothing.
 
 - **To draw**, read [draw.md](references/draw.md).
 - **To review**, read [review.md](references/review.md). Someone who did not draw it should do this, with the pictures first and the explanations later.

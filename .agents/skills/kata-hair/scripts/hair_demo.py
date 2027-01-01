@@ -11,7 +11,7 @@ from pathlib import Path
 
 import kata
 from kata.algorithms import surface
-from lines import apply_layer, inspect_locks, read_lock, revise_lock, shift, stroke
+from lines import inspect_locks, read_lock, revise_lock, shift
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "kata" / "scripts"))
 from common import BASE, geometry
@@ -42,20 +42,6 @@ def turned_up(c: kata.Character) -> kata.Character:
     return revise_lock(c, "outer", "heart", A=a, B=b, T=t)
 
 
-def drawn() -> dict[str, kata.Geometry]:
-    """Three single locks made from nothing: a fringe, a side lock and a curl."""
-    fringe = [(0, 164, 31), (3, 148, 57), (10, 112, 67), (8, 86, 64), (-3, 65, 58)]
-    side = [(45, 164, 40), (50, 135, 52), (54, 100, 56), (52, 70, 52), (44, 42, 46)]
-    curl = [(90, 164, 40), (82, 138, 52), (92, 112, 60), (106, 90, 52), (100, 66, 44), (86, 58, 50)]
-    locks = {
-        "fringe": stroke(fringe, width=24, height=7, out=(0, 0.7, 1), bias=[-0.3, -0.1, 0.3], roll=[0, 8, -10]),
-        "side": stroke(side, width=18, height=8, out=(0, 0.3, 1), bias=[0.5, 0, -0.4], roll=[0, 12, -25]),
-        "curl": stroke(curl, width=15, height=7, out=(0, 0.3, 1), bias=0.4, roll=[0, 25, 50]),
-    }
-    c = apply_layer(kata.Character(kata.Library(BASE)), "front", locks)
-    return {"locks": geometry(c, "hair/front")}
-
-
 def main(out: Path) -> None:
     """Save the recipe, the checks, and the pictures to judge it by."""
     out.mkdir(parents=True, exist_ok=True)
@@ -78,9 +64,6 @@ def main(out: Path) -> None:
     kata.save(swept, out / "swept.kata", cache="none")
     pair = {"before": worn(c, *LAYERS), "one lock moved": worn(swept, *LAYERS)}
     kata.sheet(pair, {k: HEAD[k] for k in ("front", "turn")}, look=LOOK, size=(460, 460)).save(out / "swept.png")
-    kata.sheet({"three locks": drawn()}, {"front": (0, 0), "turn": (40, 5)}, look=LOOK, size=(420, 420)).save(
-        out / "locks.png"
-    )
 
 
 if __name__ == "__main__":
