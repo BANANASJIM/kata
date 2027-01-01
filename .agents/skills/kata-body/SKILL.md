@@ -77,6 +77,24 @@ body, report = fit_body(
 - A hidden hand or foot: give `reference(..., limit=..., wrist=...)` without skin. The neutral one is put there.
 - `hand=("hand.kata", ref)` takes a hand that you fitted before.
 
+## Start closer to your character
+
+[kata-presets](https://github.com/BANANASJIM/kata-presets) has more hands, feet and whole bodies, as recipes in `library/hand.start_<name>`, `library/foot.start_<name>` and `library/body.start_<name>`. Its README shows them.
+
+```sh
+git lfs install  # needs Git LFS, https://git-lfs.com
+git clone https://github.com/BANANASJIM/kata-presets.git "$KATA/../kata-presets"
+```
+
+Put its folder after your own, and name the one with the closest pose:
+
+```python
+library = body_library("library", KATA.parent / "kata-presets/library")
+hand, report = fit_limb("hand.start_qin", ref, library)
+```
+
+The bodies are for opening and changing by hand. `fit_body` starts from `body.neutral`.
+
 ## Change it later
 
 ```python

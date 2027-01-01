@@ -70,6 +70,24 @@ An agent cannot point at a corner of an eye. So Kata can write a number on every
 
 ![A plain head, the same head as a wire mesh, and a close view of an eye with numbered points](docs/images/looks.webp)
 
+### Start from something that looks right
+
+You do not have to begin with nothing. [kata-presets](https://github.com/BANANASJIM/kata-presets) holds recipes for heads, hands, feet, bodies, hair and clothes that you can open and reshape. Clone it beside Kata. You need [Git LFS](https://git-lfs.com) for that:
+
+```sh
+git lfs install
+git clone https://github.com/BANANASJIM/kata-presets.git ../kata-presets
+```
+
+Then give Kata its folder `library`, and ask for a recipe by name. Your own folder comes first, because new things are saved there:
+
+```python
+library = kata.Library("library", "../kata-presets/library")
+head = kata.Character(library).use(library.get("head.start_nelly"), id="start")
+```
+
+Each name is also a folder: this recipe is in `library/head.start_nelly`. The README over there shows all of them.
+
 ### Add eyes, lashes and color
 
 Even the painting inside the eye is written in code.
@@ -115,7 +133,7 @@ Kata is not a replacement for Blender. Render the final picture there, or in a g
 
 - **Works today:** Shaping heads with curves, hair, eyes, clothes, soft bodies, skeletons, materials. Opens glTF, VRM, FBX, PMX and OpenUSD. Saves glTF, VRM 1.0, OpenUSD and MaterialX.
 - **Not there yet:** A finished character. We aim for the quality of a shipped game and have not reached it.
-- **Good to know:** A smooth neutral body with hands and feet comes with Kata. The heads in these pictures do not, so for a face with eyes and lips you bring your own start head.
+- **Good to know:** A smooth neutral body with hands and feet comes with Kata. The heads in these pictures are in [kata-presets](https://github.com/BANANASJIM/kata-presets), without hair and eyes.
 - **Will change:** Names and the save format, often and without warning. There is no package to install yet. If you build on Kata, stay on one commit.
 - **Not tested:** macOS and Windows. VRM files pass the format's checker, but we have not tried them in many apps.
 - **Not planned:** Animation, a window with buttons, realistic people.
