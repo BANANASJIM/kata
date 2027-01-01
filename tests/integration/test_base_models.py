@@ -11,7 +11,7 @@ import kata
 
 ROOT = Path(__file__).parents[2]
 LIBRARY = ROOT / "library"
-CAGES = {"head": "start/cage", "hand": "start/cage", "foot": "foot/cage.L", "body": "body/cage"}
+CAGES = {"head": "start/cage", "hand": "start/cage", "foot": "foot/cage.L", "body": "body/cage", "hair": "hair/inner"}
 RECIPES = kata.Library(LIBRARY).ids(form="recipe")
 
 
@@ -54,5 +54,5 @@ def test_the_example_in_the_readme_raises_the_eyelids(tmp_path: Path, monkeypatc
     exec(re.findall(r"```python\n(.*?)```", section, re.DOTALL)[0], ran)  # noqa: S102
     assert (tmp_path / "face.png").exists()
     library = kata.Library(LIBRARY)
-    before = positions(kata.Character(library).use(library.get("head.start"), id="start"), "start/cage")
+    before = positions(kata.Character(library).use(library.get("head.start_nelly"), id="start"), "start/cage")
     assert 0.002 < (positions(ran["head"], "start/cage") - before)[:, 1].max() < 0.01

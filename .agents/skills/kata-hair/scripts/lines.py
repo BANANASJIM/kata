@@ -15,6 +15,7 @@ from numpy.typing import ArrayLike as Places
 
 import kata
 from kata.algorithms import hair, mesh
+from kata.core.recipe import Use
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "kata" / "scripts"))
 from common import distances, known, unit
@@ -110,27 +111,41 @@ def apply_layer(c: kata.Character, name: str, locks: Layer, section: str = "cres
     return c.apply(hair.hair_sheet, f"hair/{name}", id=f"{name}_loft", rails=rails, pairs=pairs, section=section)
 
 
-def _guides(c: kata.Character, layer: str) -> dict[str, Any]:
-    drawn = {s.id.removesuffix("_draw"): s for s in c.steps if s.id.endswith("_draw")}
-    guides: dict[str, Any] = c.store.resolve(drawn[known(layer, drawn, "layer")].parameters["guides"])
-    return guides
+def _use(c: kata.Character, step: str) -> Use | None:
+    """The recipe that a step belongs to, if it is not one of the character itself."""
+    return next((e for e in c.recipe.entries if isinstance(e, Use) and step.startswith(f"{e.id}/")), None)
+
+
+def _guides(c: kata.Character, layer: str) -> tuple[str, dict[str, Any]]:
+    """The step that draws a layer, and its lines. It may be a step of a recipe that `c` uses."""
+    drawn = {s.id.rpartition("/")[2].removesuffix("_draw"): s for s in c.steps if s.id.endswith("_draw")}
+    step = drawn[known(layer, drawn, "layer")]
+    use = _use(c, step.id)
+    shared = c.library.get(use.recipe, use.version).content if use else {}
+    arrays = c.library.get(shared["arrays"]["asset"]).content.arrays if "arrays" in shared else {}
+    return step.id, c.store.resolve(step.parameters["guides"], extra=arrays)
 
 
 def read_lock(c: kata.Character, layer: str, name: str) -> dict[str, Array]:
     """The lines A, B and T of one lock, also of an opened recipe."""
-    guides = _guides(c, layer)
+    _, guides = _guides(c, layer)
     known(name, {k.rpartition("/")[0] for k in guides}, f"lock in {layer}")
     return {side: np.asarray(guides[f"{name}/{side}"]["points"]) * 1000 for side in "ABT"}
 
 
 def revise_lock(c: kata.Character, layer: str, name: str, **lines: Array) -> kata.Character:
     """Change A, B or T of one lock, or several of them, and leave all others."""
-    guides = _guides(c, layer)
+    step, guides = _guides(c, layer)
     known(name, {k.rpartition("/")[0] for k in guides}, f"lock in {layer}")
     for side, points in lines.items():
         known(side, "ABT", "line")
         guides[f"{name}/{side}"]["points"] = (np.asarray(points) / 1000).tolist()
-    return c.revise(f"{layer}_draw", guides=guides)
+    use, inner = _use(c, step), step.rpartition("/")[2]
+    if use is None:
+        return c.revise(step, guides=guides)
+    others = [change for change in use.changes if change.get("revise") != inner]
+    change = {"revise": inner, "parameters": {"guides": guides}}
+    return c.replace(use.id, c.library.get(use.recipe, use.version), changes=[*others, change])
 
 
 # ---- change a lock

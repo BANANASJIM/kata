@@ -27,7 +27,7 @@ THREE = {"front": (0, 0), "45": (45, 0), "side": (90, 0)}
 VIEWS = {**THREE, "back 45": (135, 0), "below": (30, -35), "above": (30, 35)}
 
 
-def start(library: kata.Library, name: str = "head.start") -> kata.Character:
+def start(library: kata.Library, name: str = "head.start_nelly") -> kata.Character:
     """A character with a start head of a library: the cage in CAGE, the smooth head in SKIN.
 
     What the start itself warns of is known and left out here; `Character.earlier_warnings` has it.
@@ -56,7 +56,7 @@ def move_curves(curves: Mapping[str, Any], move: Move) -> Curves:
     return out
 
 
-def reshape(character: kata.Character, move: Move, name: str = "head.start") -> kata.Character:
+def reshape(character: kata.Character, move: Move, name: str = "head.start_nelly") -> kata.Character:
     """The start head `name` with all its lines moved by `move`. Begins from the start each time, never adds up."""
     shared = character.library.get(name)
     pull = next(entry for entry in shared.content["entries"] if entry.get("algorithm") == "subd_fit")

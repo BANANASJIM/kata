@@ -144,29 +144,40 @@ def hero(folder: Path) -> None:
 
 
 def base(_: Path) -> None:
-    """What comes with Kata: the head with its lines, hand, foot and bodies, each group at a scale of its own."""
+    """What comes with Kata: heads above, a hand, a foot and bodies below, and the hair beside them."""
     library = kata.Library(ROOT / "library")
 
     def made(name: str) -> kata.Character:
         return kata.Character(library).use(library.get(name), id="start")
 
-    height = 560
-    drawn = [tinted(made("head.start")["start/cage"], (400, height), START_TINT, np.array([255, 130, 60]))]
+    upper = [
+        tinted(made(f"head.start_{name}")["start/cage"], (533, 440), START_TINT, np.array([255, 130, 60]))
+        for name in ("nelly", "haniel", "changli")
+    ]
+    hair = made("hair.start_changli")
+    worn = {slot: hair[slot] for slot in ("head/skin", "hair/inner", "hair/middle", "hair/outer", "hair/fine")}
+    view = {"target": [0.07, -0.39, -0.235], "height_m": 1.28, "azimuth_deg": SIDE}
+    style = shot(worn, (480, 960), view, shader="clay", normals="shape", cull="back")
+
+    lower = []
     limbs = {
         ("hand.start", "start/cage"): {"target": [0, 0.065, 0], "azimuth_deg": 30},
         ("foot.start", "foot/cage.L"): {"target": [0, 0.055, 0.075], "azimuth_deg": 50, "elevation_deg": 15},
     }
     for (name, slot), view in limbs.items():
         smooth, _ = surface.subd_evaluate(made(name)[slot], level=2)
-        drawn.append(shot({"skin": smooth}, (270, height), view | {"height_m": 0.44}, shader="clay", cull="back"))
+        lower.append(shot({"skin": smooth}, (275, 520), view | {"height_m": 0.42}, shader="clay", cull="back"))
     for name in ("body.start", "body.start_zhuang", "body.start_feixiao"):
-        view = {"target": [0, 0.745, 0], "height_m": 1.75, "azimuth_deg": 25}
-        drawn.append(shot({"skin": made(name)["body/skin"]}, (350, height), view, shader="clay", cull="back"))
-    canvas = Image.new("RGB", (sum(image.width for image in drawn), height), PAPER)
-    left = 0
-    for image in drawn:
-        canvas.paste(image, (left, 0))
-        left += image.width
+        view = {"target": [0, 0.745, 0], "height_m": 1.7, "azimuth_deg": 25}
+        lower.append(shot({"skin": made(name)["body/skin"]}, (350, 520), view, shader="clay", cull="back"))
+
+    canvas = Image.new("RGB", (1600 + style.width, style.height), PAPER)
+    canvas.paste(style, (1600, 0))
+    for top, images in ((0, upper), (440, lower)):
+        left = 0
+        for image in images:
+            canvas.paste(image, (left, top))
+            left += image.width
     save(canvas, "base")
 
 

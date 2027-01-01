@@ -5,7 +5,7 @@ description: Shape the head and face of an anime character with Kata by pulling 
 
 # Make a head
 
-Start from a head that already looks right, pull it onto your reference, then move single places. Kata comes with such a head, [`head.start`](../../../library/README.md): bare, the same on both sides, with eye openings, lips, nose and ears.
+Start from a head that already looks right, pull it onto your reference, then move single places. Kata comes with three: [`head.start_nelly`, `head.start_haniel` and `head.start_changli`](../../../library/README.md). They are bare, the same on both sides, and have eye openings, lips, nose and ears. Nelly is the one that is used if you name none.
 
 ## Run this first
 
@@ -15,9 +15,9 @@ It needs no files of yours. Let `KATA` be the folder of your clone. Run it in an
 pixi run --manifest-path "$KATA/pixi.toml" python "$KATA/.agents/skills/kata-head/scripts/head_demo.py" out
 ```
 
-It takes about a minute. Open `out/match.png`: the base head, the reference, your head, and the outlines of the last two on each other. `out/chin.png` shows one place changed afterwards. `out/head.kata` is the recipe, which holds only curves.
+It takes about a minute. Open `out/match.png`: the head of Nelly, the head of Changli as the goal, the result, and the outlines of the last two on each other. `out/chin.png` shows one place changed afterwards. `out/head.kata` is the recipe, which holds only curves.
 
-The reference is the base head with other proportions, made by code. So this shows that the method works, not how well it does on your character. Kata prints `StepWarning`s on the way, most of them about the closed lips and the lining of the mouth. In your own work look at the place a warning names.
+Nelly keeps the folds of her ears, because those of Changli are plain and stand at another angle. `free=("ear.L", "ear_back.L")` does that. Pulled along, they would leave a dent above the ear. Kata prints warnings on the way, most of them about the closed lips and the lining of the mouth. In your own work look at the place a warning names.
 
 ## Pull it onto your own reference
 
@@ -48,12 +48,12 @@ kata.sheet({"ref": ref, "mine": head[SKIN]}, THREE, overlay=("ref", "mine")).sav
 - Pieces are chosen as `{part: pieces}`: numbers of `list_pieces`, "s0" and so on if you asked for `seams`, or `None` for the whole part.
 - **Take** all skin of the face, both sides of the ears, and the neck. **Leave out** lashes, brows, eyeballs, the cup behind the lids, teeth and the lining of the mouth. The eyes and the mouth have to be holes: `match` goes by their rims.
 - Put the face first, because the nose and chin are looked for there. Anything more than 45 mm below the chin is dropped.
-- Small differences go away, another kind of head does not. If the base head is too far off, take a [closer one](#start-closer-to-your-character).
+- Small differences go away, another kind of head does not. Choose the start by the shape of the face and the skull: `match(ref, library, "head.start_haniel")` is round and young with large eyes, `"head.start_changli"` small and grown-up with narrow eyes. [There are more](#start-closer-to-your-character).
 - A collar in place of a neck: `match(..., free=("neck",))`. Eye openings that are not clean: draw both lids and give them as `lids`. See [one line after the reference](references/shape.md#one-line-after-the-reference).
 
 ## Start closer to your character
 
-Six heads after game characters are in [kata-presets](https://github.com/BANANASJIM/kata-presets), as recipes in `library/head.start_<name>`. Its README shows them and tells what each is good for. They need none of its large files:
+Three more heads are in [kata-presets](https://github.com/BANANASJIM/kata-presets), as recipes in `library/head.start_<name>`. Its README shows them and tells what each is good for. They need none of its large files:
 
 ```sh
 GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/BANANASJIM/kata-presets.git "$KATA/../kata-presets"
@@ -61,10 +61,10 @@ GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/BANANASJIM/kata-presets.git "
 
 ```python
 library = kata.Library(KATA / "library", KATA.parent / "kata-presets/library")
-head = match(ref, library, "head.start_nelly")
+head = match(ref, library, "head.start_ashley")
 ```
 
-A start head is a recipe asset that fills the slot `start/cage`, with one `subd_fit` step at the top. Its lines need the names that `head_match.py` uses. Without a reference, `reshape(start(library), move)` from `head_kit` gives the base head with its lines moved.
+A start head is a recipe asset that fills the slot `start/cage`, with one `subd_fit` step at the top. Its lines need the names that `head_match.py` uses. Without a reference, `reshape(start(library), move)` from `head_kit` gives the head of Nelly with its lines moved.
 
 ## With a head of your own
 

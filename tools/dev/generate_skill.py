@@ -251,7 +251,7 @@ def render_skill() -> str:
         ),
         (
             "| Start from a ready head, hand, foot or body | `library = kata.Library('library')`, the folder in the "
-            "root of the repository -> `kata.Character(library).use(library.get('head.start'), id='start')` -> "
+            "root of the repository -> `kata.Character(library).use(library.get('head.start_nelly'), id='start')` -> "
             "`surface.subd_curves(c['start/cage'], ['eye_upper.L'])` reads a line, `surface.subd_fit` with the changed "
             "line pulls the cage. `library.ids(form='recipe')` lists what there is |"
         ),

@@ -52,18 +52,18 @@ To make a part after a reference of your own, point your agent at the skill for 
 
 ## Start from a base model
 
-Nobody has to begin with an empty file. A head, a hand, a foot and three bodies are in the folder [library](library/README.md), and the four skills above start from them.
+Nobody has to begin with an empty file. Three heads, a hand, a foot, three bodies and a hairstyle are in the folder [library](library/README.md), and the four skills above start from them.
 
-![A grey head with orange lines, a hand, a foot and three bodies, all without hair or clothes](docs/images/base.webp)
+![Three bare heads, one of them again with a ponytail and braids, a hand, a foot and three plain bodies](docs/images/base.webp)
 
-Open the head and raise its upper eyelids. Put this in `face.py` and run it like `braid.py`:
+Open the first head, Nelly, and raise her upper eyelids. Put this in `face.py` and run it like `braid.py`:
 
 ```python
 import kata
 from kata.algorithms import surface
 
 library = kata.Library("library")
-head = kata.Character(library).use(library.get("head.start"), id="start")
+head = kata.Character(library).use(library.get("head.start_nelly"), id="start")
 
 lid = surface.subd_curves(head["start/cage"], ["eye_upper.L"])["curves"]
 places = list(lid["eye_upper.L"]["curve"]["controls"].values())
@@ -76,16 +76,16 @@ skin, _ = surface.subd_evaluate(head["start/cage"], level=3)
 kata.render({"head": skin}, look={"shader": "clay", "cull": "back"}).save("face.png")
 ```
 
-Kata warns about places where lips and lids lie on each other. That is fine on this head.
+Kata warns about places where lips and lids lie on each other. That is fine on these heads.
 
-**For more to start from**, go to [kata-presets](https://github.com/BANANASJIM/kata-presets). It holds recipes for heads, hands, feet, bodies, hair and clothes, and its README shows all of them. Clone it beside Kata. You need [Git LFS](https://git-lfs.com) for that:
+**For more to start from**, go to [kata-presets](https://github.com/BANANASJIM/kata-presets). It has more heads, hands, feet and bodies, and clothes, and its README shows all of them. Clone it beside Kata. You need [Git LFS](https://git-lfs.com) for that:
 
 ```sh
 git lfs install
 git clone https://github.com/BANANASJIM/kata-presets.git ../kata-presets
 ```
 
-Then give Kata both folders, `kata.Library("library", "../kata-presets/library")`, and ask for a recipe by name, such as `head.start_nelly`.
+Then give Kata both folders, `kata.Library("library", "../kata-presets/library")`, and ask for a recipe by name, such as `head.start_ashley`.
 
 ## What it can do
 
@@ -154,7 +154,7 @@ Kata is not a replacement for Blender. Render the final picture there, or in a g
 
 - **Works today:** Shaping heads with curves, hair, eyes, clothes, soft bodies, skeletons, materials. Opens glTF, VRM, FBX, PMX and OpenUSD. Saves glTF, VRM 1.0, OpenUSD and MaterialX.
 - **Not there yet:** A finished character. We aim for the quality of a shipped game and have not reached it.
-- **Good to know:** The grey head at the top comes with Kata. The six colored ones are in [kata-presets](https://github.com/BANANASJIM/kata-presets). No head has eyeballs or hair yet when you open it.
+- **Good to know:** Of the six heads at the top, the coral, the blue and the pink one come with Kata. The others are in [kata-presets](https://github.com/BANANASJIM/kata-presets). None has eyeballs yet.
 - **Will change:** Names and the save format, often and without warning. There is no package to install yet. If you build on Kata, stay on one commit.
 - **Not tested:** macOS and Windows. VRM files pass the format's checker, but we have not tried them in many apps.
 - **Not planned:** Animation, a window with buttons, realistic people.

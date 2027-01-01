@@ -41,7 +41,7 @@ def furthest_mm(mine: kata.Geometry, ref: kata.Geometry) -> float:
         ("kata-body/scripts/body_demo.py", ["foot"], ["foot.png", "foot.kata"]),
         ("kata-body/scripts/body_demo.py", ["body"], ["body.png", "body.kata"]),
         ("kata-garment/scripts/cloth_demo.py", [], ["skirt.png", "pleat.png", "worn.png", "skirt.json"]),
-        ("kata-hair/scripts/hair_demo.py", [], ["layers.png", "swept.png", "bob.kata", "swept.kata"]),
+        ("kata-hair/scripts/hair_demo.py", [], ["whole.png", "layers.png", "swept.png", "locks.png", "swept.kata"]),
     ],
 )
 def test_the_example_runs_in_an_empty_folder(tmp_path: Path, script: str, kinds: list[str], made: list[str]) -> None:
@@ -56,9 +56,10 @@ def test_the_example_runs_in_an_empty_folder(tmp_path: Path, script: str, kinds:
 def test_a_face_follows_the_reference_and_keeps_only_its_own_curves() -> None:
     library = kata.Library(BASE)
     ref, head, chin = head_demo.make(library)
-    mine, base = (geometry(c, head_kit.SKIN) for c in (head, head_kit.start(library)))
-    assert furthest_mm(head_demo.outside(mine), ref) < 0.5
-    assert furthest_mm(head_demo.outside(base), ref) > 3, "the base head was there already"
+    ears = [f"{name}.{side}" for name in ("ear", "ear_back") for side in "LR"]
+    mine, nelly = (head_demo.outside(geometry(c, head_kit.SKIN), *ears) for c in (head, head_kit.start(library)))
+    assert furthest_mm(mine, ref) < 0.5
+    assert furthest_mm(nelly, ref) > 5, "the head was there already"
     step = next(e for e in chin.recipe.entries if e.id == "match")
     curves = step.parameters["settings"]["curves"].values()
     places = np.array([p for line in curves for p in line["curve"]["controls"].values()])
@@ -196,27 +197,42 @@ def test_the_slit_in_the_skill_is_open_and_clean() -> None:
     assert hem[0] != hem[1]
 
 
-def test_hair_covers_the_head_and_one_lock_changes_alone() -> None:
-    c, _ = hair_demo.make()
+def test_hair_covers_the_head_and_one_lock_changes_alone(tmp_path: Path) -> None:
+    c = hair_demo.opened()
     worn = hair_demo.worn(c, *hair_demo.LAYERS)
     bare = surface.coverage_raycast(worn.pop("skin"), worn, region="cranium", max_distance_m=0.3)
-    assert bare["uncovered_count"] < 0.03 * bare["total_count"]
-    crest = lines.read_lock(c, "outer", "fringe2")["T"]
-    crest[len(crest) // 2] += [0, 0, 1]
-    lifted = lines.revise_lock(c, "outer", "fringe2", T=crest)
-    before, after = geometry(c, "hair/outer"), geometry(lifted, "hair/outer")
+    assert bare["uncovered_count"] == 0
+    swept = hair_demo.turned_up(c)
+    before, after = geometry(c, "hair/outer"), geometry(swept, "hair/outer")
     moved = np.flatnonzero((before.point["position"] != after.point["position"]).any(1))
-    faces = before.corner["point"][np.repeat(before.face["region/fringe2/T"], before.face["size"])]
+    faces = before.corner["point"][np.repeat(before.face["region/heart/T"], before.face["size"])]
     assert len(moved)
     assert np.isin(moved, faces).all()
+    crest = lines.read_lock(swept, "outer", "heart")["T"]
+    lifted = lines.revise_lock(swept, "fine", "crownLoop", T=lines.read_lock(c, "fine", "crownLoop")["T"] + [0, 2, 0])
+    np.testing.assert_array_equal(lines.read_lock(lifted, "outer", "heart")["T"], crest)
+    kata.save(lifted, tmp_path / "lifted.kata", cache="none")
+    again = kata.open(tmp_path / "lifted.kata", kata.Library(BASE))
+    np.testing.assert_allclose(lines.read_lock(again, "outer", "heart")["T"], crest)
+
+
+def test_a_lock_of_your_own_lies_on_the_scalp() -> None:
+    head = geometry(head_kit.start(kata.Library(BASE)), head_kit.SKIN)
+    scalp = lines.Scalp(head, (0, 120, -25), [(0, 40), (90, 0), (180, -40)])
+    path = [scalp.on(azimuth, elevation, -3) for azimuth, elevation in scalp.hairline(7)]
+    lock = scalp.clear(lines.stroke(path, 10, 3, path[0] - scalp.center), 2)
+    above = skin.closest_points(head, np.vstack(lock[:2]) / 1000)["signed_distance"] * 1000
+    assert above.min() > 1
+    c = lines.apply_layer(kata.Character(kata.Library(BASE)), "rim", {"rim": lock})
+    np.testing.assert_allclose(lines.read_lock(c, "rim", "rim")["A"], lock[0])
 
 
 def test_a_wrong_name_is_answered_with_the_right_ones() -> None:
-    c, _ = hair_demo.make()
+    c = hair_demo.opened()
     with pytest.raises(ValueError, match=r"No layer 'otter'\. There are outer"):
-        lines.read_lock(c, "otter", "fringe2")
-    with pytest.raises(ValueError, match=r"No lock in outer 'fring2'\. There are fringe2"):
-        lines.read_lock(c, "outer", "fring2")
+        lines.read_lock(c, "otter", "heart")
+    with pytest.raises(ValueError, match=r"No lock in outer 'hart'\. There are heart"):
+        lines.read_lock(c, "outer", "hart")
     model = {
         "part/skin": head_demo.someone_else(kata.Library(BASE)),
         "joints": {"hand.L": [0, 0, 0], "index1.L": [0, 1, 0]},
