@@ -1,5 +1,7 @@
 # Why Kata works the way it does
 
+<!-- probe -->
+
 Kata is a Python library for building anime-style humanoid characters. The one calling it is an agent that writes code. This page explains the ideas behind it. [data-model.md](data-model.md) explains the terms and the recompute rule, [architecture.md](architecture.md) how the code is divided, and [CONTRIBUTING.md](CONTRIBUTING.md) how to land a change.
 
 ## The problem
