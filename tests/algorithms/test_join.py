@@ -207,6 +207,10 @@ def test_stitch_leaves_nearby_openings_independent(separation: int) -> None:
     alone, _ = mesh.combine(stitch="base", base=base, a=one)
     both, report = mesh.combine(stitch="base", base=base, a=one, b=two)
     assert report["welded_points"] == 8
+    for part, cap_mesh in (("a", one), ("b", two)):
+        fitted = mesh.extract_faces(both, part=part)[0]
+        np.testing.assert_array_equal(fitted.point["position"][:4, :2], cap_mesh.point["position"][:4, :2])
+    assert all(not seam["sharp_turns"] for seam in report["seams"])
     left = mesh.extract_faces(alone, part="a")[0]
     right = mesh.extract_faces(both, part="a")[0]
     np.testing.assert_array_equal(left.point["position"], right.point["position"])

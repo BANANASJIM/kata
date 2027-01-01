@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -39,13 +40,15 @@ def band(faces: list[list[int]], loop: list[int], openings: list[list[int]] | No
         nearby = bfs_transition_rings(faces, sorted(others), _TRANSITION_RINGS + 1)
         distance = {v: i for i, ring in enumerate(nearby.rings) for v in ring}
         active = set(loop)
+        ways = Counter(u for parents in rows.prev_neighbors.values() for u in parents)
         fixed = []
         for i, ring in enumerate(rows.rings[1:], 1):
             inside = []
             for v in ring:
                 parents = [u for u in rows.prev_neighbors[v] if u in active]
                 if not parents or v in others:
-                    del rows.prev_neighbors[v]
+                    # A rim point with another way out stays a branch.
+                    rows.prev_neighbors[v] = [u for u in parents if ways[u] > 1]
                     continue
                 rows.prev_neighbors[v] = parents
                 if i == len(rows.rings) - 1 or distance.get(v, i + 2) <= i + 1:
