@@ -30,6 +30,13 @@ pub enum Rail {
     Name(String),
 }
 
+fn named_chain(chains: &[Chain], mask: &[bool]) -> Option<usize> {
+    let size = mask.iter().filter(|&&held| held).count();
+    chains
+        .iter()
+        .position(|chain| chain.edge_indices.len() == size && chain.edge_indices.iter().all(|&e| mask[e]))
+}
+
 impl Rail {
     fn resolve(&self, graph: &CurveGraph, chains: &[Chain]) -> Result<usize, String> {
         match self {
@@ -39,18 +46,31 @@ impl Rail {
                 chains.len()
             )),
             Self::Name(name) => {
-                let mask = graph
-                    .edge_regions
-                    .get(&format!("region/{name}"))
-                    .ok_or_else(|| format!("no rail named {name:?}, use a guide name without the region/ prefix"))?;
-                let size = mask.iter().filter(|&&held| held).count();
-                chains
-                    .iter()
-                    .position(|chain| chain.edge_indices.len() == size && chain.edge_indices.iter().all(|&e| mask[e]))
-                    .ok_or_else(|| format!("region {name:?} has {size} edges, name exactly one complete rail"))
+                let mask = graph.edge_regions.get(&format!("region/{name}")).ok_or_else(|| {
+                    let mut available: Vec<_> = graph
+                        .edge_regions
+                        .iter()
+                        .filter(|(_, mask)| named_chain(chains, mask).is_some())
+                        .filter_map(|(key, _)| key.strip_prefix("region/"))
+                        .collect();
+                    // A head of hair has hundreds of rails: name those that start alike.
+                    let alike = |other: &str| name.bytes().zip(other.bytes()).take_while(|(a, b)| a == b).count();
+                    available.sort_by_key(|other| (std::cmp::Reverse(alike(other)), *other));
+                    format!(
+                        "no rail named {name:?}, use a guide name without the region/ prefix. Closest of {} rails: {:?}",
+                        available.len(),
+                        &available[..available.len().min(6)]
+                    )
+                })?;
+                named_chain(chains, mask).ok_or_else(|| format!("region {name:?} must name exactly one complete rail"))
             }
         }
     }
+}
+
+struct Crest<'a> {
+    chain: &'a Chain,
+    stations: Vec<usize>,
 }
 
 /// Parameters for [`sheet`].
@@ -112,13 +132,20 @@ fn sample_rail(
     root_uvs: Option<&[[f32; 2]]>,
     verts: &[usize],
     samples: usize,
-    by_index: bool,
+    stations: Option<&[usize]>,
 ) -> (Vec<DVec3>, Vec<f64>, Vec<DVec3>, Vec<Vec<[f32; 3]>>, Vec<[f32; 2]>) {
-    let orig: Vec<DVec3> = verts.iter().map(|&v| graph.positions[v]).collect();
+    let vertex = |i: usize| verts[stations.map_or(i, |rows| rows[i])];
+    let len = stations.map_or(verts.len(), <[usize]>::len);
+    let orig: Vec<DVec3> = (0..len).map(|i| graph.positions[vertex(i)]).collect();
     let mut s = Vec::with_capacity(orig.len());
     s.push(0.0_f64);
     for pair in orig.windows(2) {
-        s.push(s[s.len() - 1] + if by_index { 1.0 } else { pair[0].distance(pair[1]) });
+        let step = if stations.is_some() {
+            1.0
+        } else {
+            pair[0].distance(pair[1])
+        };
+        s.push(s[s.len() - 1] + step);
     }
     let total = s[s.len() - 1];
     let mut pts = Vec::with_capacity(samples);
@@ -140,8 +167,8 @@ fn sample_rail(
         } else {
             0.0
         };
-        let va = verts[cur];
-        let vb = verts[cur + 1];
+        let va = vertex(cur);
+        let vb = vertex(cur + 1);
         pts.push(orig[cur].lerp(orig[cur + 1], alpha));
         let th = f64::mul_add(
             f64::from(graph.thicknesses[vb] - graph.thicknesses[va]),
@@ -287,7 +314,22 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                         "pair {index}: section {section:?} cannot follow a single crest, choose crescent, diamond or blade"
                     ));
                 }
-                crests.insert(index, &chains[c]);
+                // A shared repeated row has no sweep direction. Remove it once for all
+                // three rails before sampling, preserving rows where just one edge pauses.
+                let mut stations: Vec<usize> = (0..sizes[0]).collect();
+                stations.dedup_by_key(|&mut i| [l, r, c].map(|k| graph.positions[chains[k].vertices[i]]));
+                if stations.len() < 2 {
+                    return Err(format!(
+                        "pair {index}: draw at least two distinct stations from root to tip"
+                    ));
+                }
+                crests.insert(
+                    index,
+                    Crest {
+                        chain: &chains[c],
+                        stations,
+                    },
+                );
             }
             edges.push([l, r]);
         }
@@ -321,17 +363,26 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
     let buckets = section.strip_smooth_buckets();
     let n_pairs = pairs.len();
 
+    let sampling = |pi: usize| {
+        let [l, r] = pairs[pi];
+        let rows = crests.get(&pi).map(|crest| crest.stations.as_slice());
+        let count = spec.samples.unwrap_or_else(|| {
+            rows.map_or_else(
+                || chains[l].vertices.len().max(chains[r].vertices.len()),
+                <[usize]>::len,
+            )
+        });
+        (count, rows)
+    };
     let mut pair_weights = Vec::with_capacity(n_pairs);
     let mut pair_areas = Vec::with_capacity(n_pairs);
     let mut pair_aspects = Vec::with_capacity(n_pairs);
     for (pi, &[li, ri]) in pairs.iter().enumerate() {
         let left_chain = &chains[li];
         let right_chain = &chains[ri];
-        let count = spec
-            .samples
-            .unwrap_or_else(|| left_chain.vertices.len().max(right_chain.vertices.len()).max(2));
-        let (l_pts, _, _, _, _) = sample_rail(&graph, None, &left_chain.vertices, count, crests.contains_key(&pi));
-        let (r_pts, _, _, _, _) = sample_rail(&graph, None, &right_chain.vertices, count, crests.contains_key(&pi));
+        let (count, stations) = sampling(pi);
+        let (l_pts, _, _, _, _) = sample_rail(&graph, None, &left_chain.vertices, count, stations);
+        let (r_pts, _, _, _, _) = sample_rail(&graph, None, &right_chain.vertices, count, stations);
         let centers: Vec<DVec3> = l_pts.iter().zip(&r_pts).map(|(a, b)| (*a + *b) * 0.5).collect();
         let widths: Vec<f64> = l_pts
             .iter()
@@ -425,28 +476,16 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
     for (pi, (&[li, ri], slot)) in pairs.iter().zip(&uv_slots).enumerate() {
         let left_chain = &chains[li];
         let right_chain = &chains[ri];
-        let count = spec
-            .samples
-            .unwrap_or_else(|| left_chain.vertices.len().max(right_chain.vertices.len()).max(2));
-        let (mut l_pts, mut l_th, mut l_nrm, mut l_morphs, mut l_uvs) = sample_rail(
-            &graph,
-            root_uvs.as_deref(),
-            &left_chain.vertices,
-            count,
-            crests.contains_key(&pi),
-        );
-        let (mut r_pts, mut r_th, mut r_nrm, mut r_morphs, mut r_uvs) = sample_rail(
-            &graph,
-            root_uvs.as_deref(),
-            &right_chain.vertices,
-            count,
-            crests.contains_key(&pi),
-        );
+        let (count, stations) = sampling(pi);
+        let (mut l_pts, mut l_th, mut l_nrm, mut l_morphs, mut l_uvs) =
+            sample_rail(&graph, root_uvs.as_deref(), &left_chain.vertices, count, stations);
+        let (mut r_pts, mut r_th, mut r_nrm, mut r_morphs, mut r_uvs) =
+            sample_rail(&graph, root_uvs.as_deref(), &right_chain.vertices, count, stations);
 
         let centers: Vec<DVec3> = l_pts.iter().zip(&r_pts).map(|(a, b)| (*a + *b) * 0.5).collect();
         let crest = crests
             .get(&pi)
-            .map(|chain| sample_rail(&graph, None, &chain.vertices, count, true).0);
+            .map(|crest| sample_rail(&graph, None, &crest.chain.vertices, count, stations).0);
         let tangents = polyline_tangents(&centers);
         let init_n = (l_nrm[0] + r_nrm[0]).try_normalize();
         let rmf = compute_polyline_rmf(&centers, init_n);
@@ -511,7 +550,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
             let hit = hit
                 || crests
                     .get(&pi)
-                    .is_some_and(|chain| chain.edge_indices.iter().any(|&ei| mask[ei]));
+                    .is_some_and(|crest| crest.chain.edge_indices.iter().any(|&ei| mask[ei]));
             if hit && let Some(&idx) = region_idx.get(name) {
                 active_regions.push(idx);
             }

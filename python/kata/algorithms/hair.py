@@ -846,7 +846,7 @@ def hair_canopy(  # noqa: PLR0913
 def hair_sheet(  # noqa: PLR0913
     rails: Geometry,
     *,
-    pairs: Sequence[_RailGroup] | None = None,
+    pairs: Sequence[_RailGroup | NDArray[Any]] | NDArray[Any] | None = None,
     section: _Section = "crescent",
     tip: _Tip = "welded_point",
     thickness_m: NonNegative | None = None,
@@ -868,7 +868,9 @@ def hair_sheet(  # noqa: PLR0913
     Without `pairs`, consecutive chains form pairs. Specify groups explicitly if the number of chains
     could also describe triples (6, 12, ...).
     For a three-line lock pass `(left, right, crest)` with the same number of points on each rail.
-    Points correspond by index, including when resampling. The crest projected into each cross-section
+    A NumPy array may supply the groups or individual rows. Consecutive stations repeated on all three
+    rails count once. The remaining points correspond by index, including when resampling.
+    The crest projected into each cross-section
     sets its outer peak between the edges, replacing rail thickness and normal. Keep it on the same
     side throughout. The ends may meet. Use crescent, diamond or blade and omit `thickness_m`.
     With `hair_guides`, indices follow sorted guide names, not insertion order. All three lines must
@@ -909,7 +911,8 @@ def hair_sheet(  # noqa: PLR0913
     groups = None
     if pairs is not None:
         groups = []
-        for i, group in enumerate(pairs):
+        for i, row in enumerate(pairs):
+            group = row.tolist() if isinstance(row, np.ndarray) else row
             if not isinstance(group, Sequence) or isinstance(group, str):
                 message = f"pairs[{i}] is {group!r}, use pairs=[(left, right)] or pairs=[(left, right, crest)]"
                 raise TypeError(message)

@@ -670,7 +670,7 @@ def test_sheet_names_and_ambiguous_groups() -> None:
     np.testing.assert_array_equal(named.point["position"], numbered.point["position"])
     with pytest.raises(ValueError, match=r"order.*sorts names"):
         hair.hair_sheet(rails, pairs=[(0, 1, 2)])
-    with pytest.raises(ValueError, match=r"no rail named.*missing"):
+    with pytest.raises(ValueError, match=r"no rail named.*missing.*crest.*left.*right"):
         hair.hair_sheet(rails, pairs=[("left", "right", "missing")])
     with pytest.raises(ValueError, match="rail 1 occurs twice"):
         hair.hair_sheet(rails, pairs=[("left", "right", 1)])
@@ -765,3 +765,48 @@ def test_sheet_measures_crest_displacement_including_the_end() -> None:
         result, report = hair.hair_sheet(_three_rails(a, b, t), pairs=[(1, 2, 0)], tip=tip)
         end = result.point["position"][result.point["position"][:, 1] == 0]
         assert report["max_crest_deviation_m"] == pytest.approx(0.005 - end[:, 2].max(), abs=1e-8)
+
+
+@pytest.mark.parametrize("samples", [None, 11])
+def test_sheet_merges_only_shared_repeated_stations(samples: int | None) -> None:
+    a = np.array([[-0.01, 0.1, 0], [-0.01, 0.05, 0], [0, 0, 0]])
+    b = a * [-1, 1, 1]
+    t = np.array([[0, 0.1, 0.002], [0.004, 0.05, 0.006], [0, 0, 0]])
+    pairs = [(1, 2, 0)]
+    clean, _ = hair.hair_sheet(_three_rails(a, b, t), pairs=pairs, samples=samples)
+    repeated = _three_rails(*(line[[0, 0, 1, 1, 1, 2, 2]] for line in (a, b, t)))
+    result, _ = hair.hair_sheet(repeated, pairs=pairs, samples=samples)
+    for domain, key in (("point", "position"), ("corner", "point"), ("corner", "uv1")):
+        np.testing.assert_array_equal(getattr(result, domain)[key], getattr(clean, domain)[key])
+    with pytest.raises(ValueError, match="distinct stations"):
+        hair.hair_sheet(_three_rails(*(line[[0, 0]] for line in (a, b, t))), pairs=pairs)
+
+
+@pytest.mark.parametrize("indices", [(1, 2), (1, 2, 0)])
+def test_sheet_accepts_numpy_pairs(indices: tuple[int, ...]) -> None:
+    rails = _three_rails([[-0.01, 0.1, 0], [0, 0, 0]], [[0.01, 0.1, 0], [0, 0, 0]], [[0, 0.1, 0.004], [0, 0, 0]])
+    expected, _ = hair.hair_sheet(rails, pairs=[indices])
+    rows = np.array([indices], dtype=np.int32)
+    for pairs in (rows, list(rows)):
+        result, _ = hair.hair_sheet(rails, pairs=pairs)
+        np.testing.assert_array_equal(result.point["position"], expected.point["position"])
+
+
+def test_crest_alone_pausing_does_not_remove_an_edge_station() -> None:
+    a = np.array([[-0.01, 0.1, 0], [-0.02, 0.06, 0], [-0.01, 0.04, 0], [0, 0, 0]])
+    b = a * [-1, 1, 1]
+    t = [[0, 0.1, 0.002], [0, 0.06, 0.006], [0, 0.06, 0.006], [0, 0, 0]]
+    result, _ = hair.hair_sheet(_three_rails(a, b, t), pairs=[("left", "right", "crest")])
+    for pt in a[1:3]:
+        assert np.linalg.norm(result.point["position"] - pt, axis=1).min() < 1e-8
+
+
+def test_sheet_names_only_the_closest_of_many_rails() -> None:
+    guides = {
+        f"lock{i:02}/{side}": {"points": [[x, 0.1, i], [x, 0, i]]}
+        for i in range(40)
+        for side, x in (("A", 0), ("B", 1))
+    }
+    with pytest.raises(ValueError, match=r"Closest of 80 rails: \[\"lock31/A\", \"lock31/B\"") as error:
+        hair.hair_sheet(hair.hair_guides(guides=guides), pairs=[("lock31/A", "lock31/b")])
+    assert len(str(error.value)) < 300
