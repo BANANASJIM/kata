@@ -286,7 +286,7 @@ export function createViewer(canvas) {
       dress();
     },
     reframe() {
-      if (!current) return;
+      if (!current || current.box.isEmpty()) return;
       section = current.box;
       frame(section);
       dress();
