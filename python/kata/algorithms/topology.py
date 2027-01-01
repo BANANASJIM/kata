@@ -1452,39 +1452,41 @@ def _controls(cage: Geometry) -> dict[str, Any]:
     return packing.from_geometry(stripped)
 
 
-def _mirror_crease_targets(
-    cage: Geometry, edge_list: list[list[int]], corner_rows: list[int]
-) -> tuple[list[list[int]], list[int]]:
-    vert_map, _ = _x_symmetry_maps(cage)
-    cage_ids = cage.point["id"].tolist()
-    id_to_row = {int(pid): idx for idx, pid in enumerate(cage_ids)}
-    seen_edges = {frozenset(edge) for edge in edge_list}
-    expanded_edges = list(edge_list)
-    for a_id, b_id in edge_list:
-        m_pair = [int(cage_ids[vert_map[id_to_row[a_id]]]), int(cage_ids[vert_map[id_to_row[b_id]]])]
-        if frozenset(m_pair) not in seen_edges:
-            seen_edges.add(frozenset(m_pair))
-            expanded_edges.append(m_pair)
-    corner_set = set(corner_rows)
-    expanded_corners = list(corner_rows)
-    for row in corner_rows:
-        m_row = vert_map[row]
-        if m_row not in corner_set:
-            corner_set.add(m_row)
-            expanded_corners.append(m_row)
-    return expanded_edges, expanded_corners
+def _crease_targets(
+    cage: Geometry, groups: Iterable[tuple[Edges, float]], corners: list[int], *, mirror: bool
+) -> tuple[dict[frozenset[int], float], list[int]]:
+    strengths: dict[frozenset[int], float] = {}
+    for line, value in groups:
+        pairs = checked_int_array(selection.edge_ids(cage, line), np.dtype(np.uint64), name="edges")
+        for a, b in pairs.tolist():
+            key = frozenset((a, b))
+            strengths[key] = max(strengths.get(key, 0.0), value)
+    if mirror:
+        vert_map, _ = _x_symmetry_maps(cage)
+        ids = cage.point["id"].tolist()
+        reflected = {pid: ids[vert_map[i]] for i, pid in enumerate(ids)}
+        for key, value in list(strengths.items()):
+            other = frozenset(reflected[i] for i in key)
+            strengths[other] = max(strengths.get(other, 0.0), value)
+        corners = sorted(set(corners).union(vert_map[i] for i in corners))
+    return strengths, corners
 
 
 @register(id="crease", point_sources=points_from("cage"))
 def crease(
     cage: Geometry,
     *,
-    sharpness: Annotated[int | float, Range(ge=0, le=3)],
+    sharpness: Annotated[int | float | Mapping[str, int | float], Range(ge=0, le=3)],
     edges: Edges = (),
     vertices: str | Sequence[Point] = (),
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Keep edges or corners sharp under subdivision, or make them smooth again with a sharpness of 0.
+    """Keep an edge or corner sharp after subdivision, or make it soft again.
+
+    Pass `sharpness={"hem": 1, "collar": 3}` alone to set several named lines in one edit.
+    Where lines overlap the sharpest value wins, independent of their order.
+
+    Keep edges or corners sharp under subdivision, or make them smooth again with a sharpness of 0.
 
     `edges` is a named line, several, or pairs of stable point IDs; `vertices` are landmarks, lines or point IDs. A
     sharpness goes from 0 to 3: 1 leaves a tight round edge, and 3, the most, a hard one. Set `mirror=True` on an
@@ -1495,31 +1497,36 @@ def crease(
     >>> crease(g,sharpness=1,vertices=[0])[0].point["corner_sharpness"].tolist()
     [1.0, 0.0, 0.0]
     """
-    pairs = checked_int_array(selection.edge_ids(cage, edges), np.dtype(np.uint64), name="edges")
-    corner_rows = _rows(cage, vertices)
-    if not len(pairs) and not len(vertices):
+    groups: Iterable[tuple[Edges, float]]
+    if isinstance(sharpness, Mapping):
+        if len(edges) or len(vertices):
+            msg = "give either a sharpness mapping or edges and vertices with one sharpness"
+            raise ValueError(msg)
+        groups = sharpness.items()
+        corner_value = 0.0
+    else:
+        groups = [(edges, sharpness)]
+        corner_value = sharpness
+    strengths, corner_rows = _crease_targets(cage, groups, _rows(cage, vertices), mirror=mirror)
+    if not strengths and not corner_rows:
         msg = "select crease edges or corners"
         raise ValueError(msg)
-    result, report = _edit(cage, "crease", sharpness=sharpness, mirror=bool(mirror))
-    edge_list = pairs.tolist()
-    if mirror:
-        edge_list, corner_rows = _mirror_crease_targets(cage, edge_list, corner_rows)
-    if edge_list:
+    result, report = _edit(cage, "crease", sharpness=corner_value, mirror=mirror)
+    if strengths:
         cage_edges = result.point["id"][result.edge["point"]]
         lookup = {frozenset(map(int, pair)): i for i, pair in enumerate(cage_edges)}
         values = result.edge.get("crease", np.zeros(len(cage_edges))).copy()
-        for edge in edge_list:
-            key = frozenset(edge)
+        for key, value in strengths.items():
             if key not in lookup:
-                msg = f"missing cage edge {edge}"
+                msg = f"missing cage edge {sorted(key)}"
                 raise ValueError(msg)
-            values[lookup[key]] = sharpness
+            values[lookup[key]] = value
         result = result.replace(edge={"crease": values})
     if corner_rows:
         corners = result.point.get("corner_sharpness", np.zeros(len(result.point["id"]))).copy()
-        corners[corner_rows] = sharpness
+        corners[corner_rows] = corner_value
         result = result.replace(point={"corner_sharpness": corners})
-    report.update(edges=len(edge_list), vertices=len(corner_rows), sharpness=sharpness)
+    report.update(edges=len(strengths), vertices=len(corner_rows), sharpness=sharpness)
     return result, report
 
 
