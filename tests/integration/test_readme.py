@@ -1,4 +1,5 @@
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ ROOT = Path(__file__).parents[2]
 def test_the_python_in_the_readme_runs_and_does_what_it_says(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     blocks = re.findall(r"```python\n(.*?)```", (ROOT / "README.md").read_text(encoding="utf-8"), re.DOTALL)
     assert blocks
-    (tmp_path / "library").symlink_to(ROOT / "library")  # the examples run from the root of the clone
+    shutil.copytree(ROOT / "library", tmp_path / "library")  # the examples run from the root of the clone
     monkeypatch.chdir(tmp_path)
     ran: dict[str, Any] = {}
     for block in blocks:

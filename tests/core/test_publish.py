@@ -17,6 +17,15 @@ import kata
 from tests.core import toy
 
 
+def _symlink(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+        pytest.skip("Creating file symlinks needs Windows Developer Mode or the symlink privilege (WinError 1314)")
+
+
 @pytest.fixture
 def entry(tmp_path: Path) -> dict[str, Any]:
     source = tmp_path / "src"
@@ -92,7 +101,7 @@ def test_published_helper_tampering_is_refused_even_with_cache(
         file.with_name("other.py").write_text("")
     else:
         file.unlink()
-        file.symlink_to(tmp_path / "src/offset.py")
+        _symlink(file, tmp_path / "src/offset.py")
     with pytest.raises(kata.Refused, match=r"sha256|symlink"):
         lib.get("read")
     with pytest.raises(kata.Refused, match=r"sha256|symlink"):
@@ -120,7 +129,8 @@ def test_publish_rejects_invalid_modules(tmp_path: Path, entry: dict[str, Any], 
     source = tmp_path / "src"
     outside = tmp_path / "outside.py"
     outside.touch()
-    (source / "link.py").symlink_to(outside)
+    if "link.py" in modules:
+        _symlink(source / "link.py", outside)
     (source / "nested").mkdir()
     for file in ("bad-name.py", "__init__.py", "class.py", "notes.txt", "nested/file.py"):
         (source / file).touch()
