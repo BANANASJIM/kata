@@ -116,7 +116,6 @@ def _readme(site: Site) -> Nav:
     title, tagline = parts[""].split("\n\n")[:2]
     intro = parts.pop("")[len(title) :]
     first, later = parts.pop("Try it"), parts.pop("Change your mind later")
-    credit = parts.pop("Credits")
     del parts["Read more, or join in"]  # The navigation does this.
     install = first[: first.index("```\n\n") + len("```")]
     home = [
@@ -129,7 +128,6 @@ def _readme(site: Site) -> Nav:
         "\n[Credits](site:credits.md): whose heads, characters and code these are",
     ]
     start = f"# Getting started\n\n{first}\n\n## Change your mind later\n\n{later}"
-    site.add("credits.md", f"# Credits\n\n{credit}", "README.md")
     site.add("index.md", "---\nhide: [navigation, toc]\n---\n\n" + "\n".join(home), "README.md")
     site.add("getting-started.md", start, "README.md")
     return [{"Home": "index.md"}, {"Getting started": "getting-started.md"}]
@@ -158,15 +156,15 @@ def _guides(site: Site) -> Nav:
 
 
 def _docs(site: Site) -> tuple[Nav, Nav]:
-    """What is under `docs/`. A page that is not about working on Kata is a concept."""
-    project = ["docs/architecture.md", "docs/CONTRIBUTING.md"]
+    """What is under `docs/`, and the credits. A page that is not about Kata as a project is a concept."""
+    project = ["docs/architecture.md", "docs/CONTRIBUTING.md", "CREDITS.md"]
     found = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs").rglob("*.md"))
     concepts = ["docs/overview.md", *(path for path in found if path not in {"docs/overview.md", *project})]
 
     def add(path: str) -> str:
         return site.add(path.removeprefix("docs/").lower(), _read(path), path)
 
-    return [add(path) for path in concepts], [*(add(path) for path in project), "credits.md"]
+    return [add(path) for path in concepts], [add(path) for path in project]
 
 
 def _core(site: Site, table: str, source: str) -> Nav:
