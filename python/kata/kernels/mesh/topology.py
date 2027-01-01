@@ -232,6 +232,12 @@ def count_directed_edges(
     return edge_counts, directed
 
 
+class NonManifoldBoundaryError(ValueError):
+    def __init__(self, vertex: int) -> None:
+        self.vertex = vertex
+        super().__init__(f"non-manifold boundary vertex {vertex} with multiple outgoing boundary edges")
+
+
 def directed_boundary_edges(faces: Sequence[Sequence[int]]) -> dict[int, int]:
     """Map each manifold boundary vertex to its unique outgoing boundary neighbor."""
     edge_counts, directed = count_directed_edges(faces)
@@ -243,8 +249,7 @@ def directed_boundary_edges(faces: Sequence[Sequence[int]]) -> dict[int, int]:
         key = (u, v) if u < v else (v, u)
         if edge_counts[key] == 1:
             if u in outgoing:
-                message = "non-manifold boundary vertex with multiple outgoing boundary edges"
-                raise ValueError(message)
+                raise NonManifoldBoundaryError(u)
             outgoing[u] = v
     return outgoing
 

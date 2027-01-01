@@ -185,3 +185,30 @@ def test_rolled_hem_rejects_points_that_are_not_finite() -> None:
     position[5] = np.nan
     with pytest.raises(ValueError, match="finite"):
         surface.surface_shell(g.replace(point={"position": position}), thickness_m=0.001, roll_m=0.001)
+
+
+def test_near_unsewn_edges_exclude_a_sewn_run_and_honor_reversal() -> None:
+    a = [[[x, y, 0] for x in (-1, 0)] for y in range(4)]
+    b = [[[x, y, 0] for x in (1, 0.000002 if y > 1 else 0)] for y in reversed(range(4))]
+    panels = {"a": {"rows": a}, "b": {"rows": b}}
+    seam = [{"panel": "a", "edge": "right", "range": [0, 1]}, {"panel": "b", "edge": "right", "range": [3, 2]}]
+    g, report = surface.surface_panels(panels, seams=[seam], quads=True, check_seams_m=3e-6)
+    assert len(g.point["id"]) == 14
+    (gap,) = report["unsewn"]
+    assert gap["seam"] == [seam[0] | {"range": [1, 3]}, seam[1] | {"range": [2, 0]}]
+    assert gap["max_m"] == pytest.approx(2e-6)
+    assert surface.surface_panels(panels, seams=[seam], quads=True, check_seams_m=1e-6)[1]["unsewn"] == []
+
+
+def test_dense_open_borders_report_only_mutual_nearest_edges() -> None:
+    def strip(x: float) -> dict[str, list[list[list[float]]]]:
+        return {"rows": [[[u, y * 0.0002, 0.0] for u in (x, x + 0.01)] for y in range(6)]}
+
+    panels = {"a": strip(0.0), "b": strip(0.0101)}
+    _, report = surface.surface_panels(panels, quads=True, check_seams_m=0.0005)
+    (match,) = report["unsewn"]
+    assert match["max_m"] == pytest.approx(0.0001, abs=1e-9)
+    assert match["seam"] == [
+        {"panel": "a", "edge": "right", "range": [0, 5]},
+        {"panel": "b", "edge": "left", "range": [0, 5]},
+    ]

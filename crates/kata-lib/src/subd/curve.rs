@@ -343,12 +343,12 @@ fn gathered(points: &[[f64; 3]], chord: &[f64], spans: usize, closed: bool) -> V
 
 /// Rounds of fitting and moving the parameters.
 const SETTLING: usize = 4;
-/// More controls than this name no places any more.
-const MOST_CONTROLS: usize = 50;
 /// Steps a line is cut into at least, to see what a curve does between the points given.
 const STEPS: u32 = 200;
 /// Places a curve has to keep to for each control.
-const HELD: usize = 4;
+const HELD: u32 = 4;
+/// Keep noisy, densely sampled paths editable and bound the number of solves.
+const MOST_CONTROLS: usize = 100;
 
 /// A curve fitted to points, with the parameter of each and the distances left between them.
 #[derive(Serialize)]
@@ -366,7 +366,7 @@ pub struct Fitted {
 /// The points with more between them on a smooth line through them, and the row of each point given. Knots go by the
 /// root of the distance, which keeps such a line from looping between uneven points (Yuksel et al., "On the
 /// Parameterization of Catmull-Rom Curves", 2009).
-fn filled(points: &[[f64; 3]], chord: &[f64], closed: bool) -> (Vec<[f64; 3]>, Vec<usize>) {
+fn filled(points: &[[f64; 3]], chord: &[f64], closed: bool, minimum: u32) -> (Vec<[f64; 3]>, Vec<usize>) {
     let count = points.len();
     let steps = count - usize::from(!closed);
     let lap = if closed { 2 } else { 0 };
@@ -382,7 +382,7 @@ fn filled(points: &[[f64; 3]], chord: &[f64], closed: bool) -> (Vec<[f64; 3]>, V
         given.push(line.len());
         line.push(points[i]);
         let end = chord.get(i + 1).copied().unwrap_or(1.);
-        let parts = (1..=STEPS)
+        let parts = (minimum..=STEPS)
             .find(|&k| (end - chord[i]) * f64::from(STEPS) <= f64::from(k))
             .unwrap_or(STEPS);
         let (a, b) = (knots[i + lap], knots[i + lap + 1]);
@@ -405,7 +405,7 @@ fn filled(points: &[[f64; 3]], chord: &[f64], closed: bool) -> (Vec<[f64; 3]>, V
 pub fn through(points: &[[f64; 3]]) -> Result<Curve, String> {
     let closed = points.len() > 3 && points.first() == points.last();
     let points = &points[..points.len() - usize::from(closed)];
-    let (line, given) = filled(points, &chord(points, closed)?, closed);
+    let (line, given) = filled(points, &chord(points, closed)?, closed, 1);
     let mut order = Vec::with_capacity(line.len());
     for (i, &row) in given.iter().enumerate() {
         let end = given.get(i + 1).copied().unwrap_or(line.len());
@@ -480,17 +480,58 @@ pub fn fit_within(
     if !(tolerance.is_finite() && tolerance > 0.) {
         return Err("tolerance_m must be positive".into());
     }
-    let (line, rows) = filled(given, &chord(given, closed)?, closed);
-    let tangents = paced(tangents, &line)?;
-    let points = line.as_slice();
+    let distances = chord(given, closed)?;
+    let (line, rows) = filled(given, &distances, closed, 1);
+    let mut best = fit_samples(&line, &rows, name, closed, tangents, tolerance)?;
+    if best.max_m > tolerance {
+        let (dense, indices) = filled(given, &distances, closed, HELD);
+        if dense.len() > line.len() {
+            let retry = fit_samples(&dense, &indices, name, closed, tangents, tolerance)?;
+            if retry.max_m < best.max_m {
+                best = retry;
+            }
+        }
+    }
+    best.warnings = Some(Vec::new());
+    if best.max_m > tolerance {
+        best.warnings = Some(vec![format!(
+            "{} controls leave the curve {:.2} mm off near point {}, more than tolerance_m allows; cut the line there into two curves, or raise tolerance_m",
+            best.curve.order.len(),
+            best.max_m * 1e3,
+            best.worst
+        )]);
+    }
+    Ok(best)
+}
+
+fn fit_samples(
+    points: &[[f64; 3]],
+    rows: &[usize],
+    name: &str,
+    closed: bool,
+    tangents: Option<[[f64; 3]; 2]>,
+    tolerance: f64,
+) -> Result<Fitted, String> {
+    let tangents = paced(tangents, points)?;
     let chord = chord(points, closed)?;
     let least = 2 + usize::from(closed);
     let mut best: Option<Fitted> = None;
-    for count in least..=MOST_CONTROLS.min(points.len() / HELD).max(least) {
+    // Index spacing keeps short, sharply turning spans at the ends of long pleats represented.
+    let mut uniform = Vec::with_capacity(points.len());
+    let spans = rows.len() - usize::from(!closed);
+    for i in 0..spans {
+        let steps = rows.get(i + 1).copied().unwrap_or(points.len()) - rows[i];
+        uniform.extend((0..steps).map(|j| (i as f64 + j as f64 / steps as f64) / spans as f64));
+    }
+    if !closed {
+        uniform.push(1.);
+    }
+    for count in least..=(points.len() / HELD as usize).clamp(least, MOST_CONTROLS) {
         let names: Vec<_> = (0..count).map(|i| format!("{name}.{i}")).collect();
         for mut t in [
             chord.clone(),
             gathered(points, &chord, count - usize::from(!closed), closed),
+            uniform.clone(),
         ] {
             for round in 0..SETTLING {
                 // Given for the parameter that goes by length.
@@ -521,15 +562,6 @@ pub fn fit_within(
     let mut best = best.ok_or("too few curve points")?;
     best.t = rows.iter().map(|&row| best.t[row]).collect();
     best.worst = rows.partition_point(|&row| row <= best.worst) - 1;
-    best.warnings = Some(Vec::new());
-    if best.max_m > tolerance {
-        best.warnings = Some(vec![format!(
-            "{} controls leave the curve {:.2} mm off near point {}, more than tolerance_m allows; cut the line there into two curves, or raise tolerance_m",
-            best.curve.order.len(),
-            best.max_m * 1e3,
-            best.worst
-        )]);
-    }
     Ok(best)
 }
 

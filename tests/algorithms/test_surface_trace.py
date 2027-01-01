@@ -653,11 +653,40 @@ def test_curve_fit_stays_with_the_line_between_uneven_points() -> None:
     assert fit["warnings"] == []
 
 
+def test_curve_fit_keeps_a_compact_fit_on_an_unevenly_sampled_bend() -> None:
+    t = np.sort(np.random.default_rng(5).random(80))
+    t[0], t[-1] = 0, 1
+    points = np.column_stack((0.3 * t, 0.02 * np.sin(10 * t), np.zeros_like(t)))
+    fit = surface.curve_fit(points, "bend")
+    assert fit["warnings"] == []
+    assert len(fit["curve"]["order"]) < len(points) // 2
+
+
+def test_curve_fit_resolves_a_short_turn_before_long_spans() -> None:
+    t = np.linspace(0, 1, 20)
+    points = np.column_stack((0.3 * t**3, 0.002 * np.sin(12 * t), 0.02 * t))
+    points[0, 1] = 0.004
+    fit = surface.curve_fit(points, "bend", tolerance_m=0.00005)
+    assert fit["warnings"] == []
+    assert fit["max_m"] <= 0.00005
+
+
+def test_curve_fit_allows_a_long_pleat_more_than_fifty_controls() -> None:
+    t = np.linspace(0, 1, 161)
+    points = np.column_stack((0.6 * t, 0.01 * np.sin(85 * t), np.zeros_like(t)))
+    fit = surface.curve_fit(points, "pleat", tolerance_m=0.000115)
+    assert fit["warnings"] == []
+    assert len(fit["curve"]["order"]) > 50
+    assert fit["max_m"] <= 0.000115
+    samples = surface.curve_sample(fit["curve"], t=fit["t"])["samples"]
+    np.testing.assert_allclose([sample["point"] for sample in samples], points, atol=0.000115)
+
+
 def test_curve_fit_says_when_no_sensible_number_of_controls_is_enough() -> None:
     noise = np.random.default_rng(3).normal(size=(200, 3)) * 5e-4
     points = np.stack([np.linspace(0, 0.1, 200), np.zeros(200), np.zeros(200)], axis=1) + noise
     fit = surface.curve_fit(points, "a")
-    assert len(fit["curve"]["order"]) <= 50
+    assert len(fit["curve"]["order"]) <= 100
     assert fit["max_m"] > 1.5e-4
     (warning,) = fit["warnings"]
     assert "more than tolerance_m allows" in warning

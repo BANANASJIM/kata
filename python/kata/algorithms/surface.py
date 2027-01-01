@@ -35,6 +35,7 @@ from kata.geometry import curve_schema
 from kata.kernels import lift as lift_kernel
 from kata.kernels import native, strands
 from kata.kernels import normals as normals_kernel
+from kata.kernels.garment import borders
 from kata.kernels.mesh import hem
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import topology as mesh_topology
@@ -94,7 +95,7 @@ def curve_fit(
     tangents: _Tangents | None = None,
     tolerance_m: Positive | None = None,
 ) -> dict[str, Any]:
-    """Turn a row of 3D points, or many named rows in one call, into smooth curves with a few controls.
+    """Fit smooth curves to one or many rows of 3D points within a tolerance, even on long pleats.
 
     For several lines, give `points={name: row}`. Each name supplies the control prefix unless you give
     `controls={name: prefix_or_names}`. Results are keyed by the same names. Give them straight to
@@ -105,8 +106,10 @@ def curve_fit(
     Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit.
 
     Give one name for all `controls` to get as few as keep the curve within `tolerance_m` (0.00015) of the points and
-    of a smooth line through them, closer together where it turns: "a" gives "a.0", "a.1", ... Where 50 are too few,
-    `warnings` says so. A list of names gives that many, evenly spaced, and looks at the points only.
+    of a smooth line through them. "a" gives "a.0", "a.1", ... The search tries up to 100 controls, spacing them
+    by length, turn and input order. If needed, it samples short spans more densely.
+    Check `warnings` for a tolerance it could not reach.
+    A list of names gives that many, evenly spaced, and looks at the points only.
     An open curve passes its `controls`, but a closed one stays inside them, so a ring written as its controls comes out
     smaller. Fit places here, or give them to `subd_fit` as `points`.
     `tangents` are the directions in which an open curve leaves its first point and arrives at its last, of any length.
@@ -2431,11 +2434,27 @@ class BandSpec(TypedDict):
 
 
 class PanelSpec(TypedDict, total=False):
+    lines: Sequence[Sequence[str]]
     rows: Sequence[Sequence[Vec3]] | None
     band: BandSpec | None
     columns: Annotated[int, Range(ge=2, le=np.iinfo(np.uint16).max)] | None
     uvs: Sequence[_Vec2] | None
     normals: Sequence[Vec3] | None
+
+
+def _panel_rows(name: str, panel: PanelSpec, anchors: Mapping[str, Vec3] | None) -> PanelSpec:
+    if "lines" not in panel:
+        return panel
+    if anchors is None or panel.get("rows") is not None or panel.get("band") is not None:
+        message = f"panel {name!r} needs anchors alone with lines"
+        raise ValueError(message)
+    out = panel.copy()
+    try:
+        out["rows"] = [[anchors[key] for key in row] for row in zip(*out.pop("lines"), strict=True)]
+    except KeyError as exc:
+        message = f"panel {name!r} references unknown anchor {exc}"
+        raise ValueError(message) from exc
+    return out
 
 
 class PanelBoundary(TypedDict, total=False):
@@ -2449,6 +2468,8 @@ def surface_panels(  # noqa: PLR0913
     panels: Mapping[str, PanelSpec],
     *,
     seams: Sequence[Sequence[PanelBoundary]] = (),
+    check_seams_m: NonNegative | None = None,
+    anchors: Mapping[str, Vec3] | None = None,
     quads: bool = False,
     thickness: NonNegative = 0.0,
     flow_attribute: str | None = None,
@@ -2466,6 +2487,10 @@ def surface_panels(  # noqa: PLR0913
     use `np.asarray(chart["point_ids"], dtype=np.uint64)` to keep all bits. UVs stay separate.
     To write a direct report as JSON, call `.tolist()` on each ID array. Add thickness afterwards
     with `surface_shell`.
+    To find nearly coincident unsewn edges, set `check_seams_m` with `quads=True`. The report lists
+    `unsewn` runs of mutually nearest open edges with both endpoints within that distance. Each run gives
+    its maximum gap `max_m` and paired panel edges `seam`. Inspect intentional slits before adding a run to
+    `seams`. An empty list can miss gaps with unequal sample counts or staggered points along the borders.
     Each seam pairs two boundaries. Give `range=[first, last]` on either side to sew only that run of points,
     including both ends. Top is the first row, left the first column. A descending range reverses the
     pairing of samples, not the face winding. Adjacent faces must traverse their shared edge in opposite
@@ -2473,7 +2498,8 @@ def surface_panels(  # noqa: PLR0913
     seam and swap left with right, or reverse the row order for a horizontal seam and swap top with bottom.
     A quad seam needs at least two samples. Runs can meet at a corner but cannot reuse an edge.
 
-    Each panel supplies `rows` or a body-projected `band`, with optional `columns`, `uvs` and `normals`.
+    Supply `rows`, a body-projected `band`, or vertical `lines` of names in `anchors` as returned by
+    `garment.panel_curves`. Each line gives one column of the grid. Optional fields are `columns`, `uvs` and `normals`.
     Optional `body` transfers skin weights (remapped to `skeleton.names` when `skeleton` is given) and
     `blend` mixes weights toward named joints. Returns the geometry and `{"charts": layout}`.
 
@@ -2487,7 +2513,7 @@ def surface_panels(  # noqa: PLR0913
     )
     body_mesh = None if body is None else _remap_body_skin(body, names)
     spec: dict[str, Any] = {
-        "panels": panels,
+        "panels": {key: _panel_rows(key, panel, anchors) for key, panel in panels.items()},
         "seams": seams,
         "quads": quads,
         "thickness": thickness,
@@ -2495,14 +2521,22 @@ def surface_panels(  # noqa: PLR0913
         "region": region,
         "blend": blend,
     }
+    if check_seams_m is not None and not quads:
+        message = "check_seams_m needs quads=True to identify the panel edges"
+        raise ValueError(message)
     mesh, layout = native.surface_panels(spec, body=body_mesh, names=names)
+    report: dict[str, Any] = {"charts": layout}
     if quads:
         for chart in layout.values():
             start = chart.pop("start")
             rows, cols = chart["rows"], chart["columns"]
             chart["point_ids"] = mesh["point_ids"][start : start + rows * cols].reshape(rows, cols)
     whole: dict[str, Any] = {"joints": names} if mesh.get("joints") is not None else {}
-    return packing.to_geometry(mesh, whole), {"charts": layout}
+    g = packing.to_geometry(mesh, whole)
+    if check_seams_m is not None:
+        grids = {k: packing.id_rows(g.point["id"], v["point_ids"]) for k, v in layout.items()}
+        report["unsewn"] = borders.unsewn(grids, g.point["position"], check_seams_m)
+    return g, report
 
 
 @register(id="surface_offset")

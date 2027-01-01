@@ -303,6 +303,21 @@ def intersecting_faces(
     return inspection.intersections(a, b, touch=touch)
 
 
+def _face_places(g: Geometry, ids: Sequence[int]) -> list[dict[str, Any]]:
+    rows = packing.id_rows(g.face["id"], np.asarray(ids, dtype=np.uint64))
+    places = []
+    for row, corners in zip(rows, selection.corner_points(g, rows), strict=True):
+        xyz = g.point["position"][corners]
+        places.append(
+            {
+                "regions": mesh_locate.region_names(g.face, np.array([row])),
+                "min_m": xyz.min(axis=0).tolist(),
+                "max_m": xyz.max(axis=0).tolist(),
+            }
+        )
+    return places
+
+
 @query(id="intersecting_pairs")
 def intersecting_pairs(  # noqa: PLR0913
     geometries: Mapping[str, Geometry],
@@ -313,7 +328,7 @@ def intersecting_pairs(  # noqa: PLR0913
     detail: bool = False,
     max_pairs: NonNegativeInt = 32,
 ) -> dict[str, Any]:
-    """Find which of many parts of a character intersect each other, in one call.
+    """Find which parts intersect each other and where panels cross, in one call.
 
     Batched triangle intersection checks across named geometries, building each BVH once in parallel.
 
@@ -322,7 +337,9 @@ def intersecting_pairs(  # noqa: PLR0913
     with at least one crossing or touching hit, with `crossing` and `touching` pairs of stable face IDs as from
     `intersecting_faces`. Set `detail=True` to include `units` (`"m"`), `tolerance_m`, and per-pair
     `classification` (`"crossing"` or `"touching"`), `min_distance_m`, `max_penetration_m`, and sample
-    deepest-first `face_pairs` / `triangle_pairs` capped at `max_pairs`.
+    deepest-first `face_pairs` / `triangle_pairs` capped at `max_pairs`. Each entry in `locations` corresponds
+    to a sampled face pair. The two records give the regions (including panel and shell side) and bounds
+    (`min_m`, `max_m`) of each face, in the same order as its IDs.
 
     >>> from kata.core.value import Geometry
     >>> a = Geometry.polygons([[0, 0, 0], [2, 0, -1], [2, 0, 1]], [0, 1, 2])
@@ -357,7 +374,7 @@ def intersecting_pairs(  # noqa: PLR0913
         raw_hits = native.intersecting_pairs(mesh_inputs, pair_indices, touch=touch)
         return mesh_queries.aggregate_pair_hits(names, raw_hits, tri_face_ids, len(pair_indices))
     detailed_hits, tolerance_m = native.intersecting_pairs_detailed(mesh_inputs, pair_indices, touch=touch)
-    return mesh_queries.aggregate_detailed_pair_hits(
+    report = mesh_queries.aggregate_detailed_pair_hits(
         names,
         detailed_hits,
         tri_face_ids,
@@ -365,6 +382,12 @@ def intersecting_pairs(  # noqa: PLR0913
         tolerance_m=tolerance_m,
         max_pairs=max_pairs,
     )
+    for (a, b), hit in report["pairs"].items():
+        faces = hit["face_pairs"]
+        left = _face_places(geometries[a], [pair[0] for pair in faces])
+        right = _face_places(geometries[b], [pair[1] for pair in faces])
+        hit["locations"] = list(zip(left, right, strict=True))
+    return report
 
 
 @query(id="ray_hits")
@@ -977,6 +1000,7 @@ def combine(  # noqa: PLR0913
     Edges of faceless curves keep their direction. `tag_parts` adds a region per input and records its name
     in `whole["part_tags"]` so strand selection can exclude these regions even after another combine.
     A part tag and an authored region cannot share a name, including tags inherited from earlier joins.
+    Missing UV sets are filled with zeros on parts without them.
     Other metadata is kept when the parts that supply it agree. Every part must supply identical `soft` settings.
     The report names conflicting or incomplete fields that were dropped. For a weld, `welded_rows` pairs each
     removed row in the concatenated inputs (in `parts` order) with its surviving output row.

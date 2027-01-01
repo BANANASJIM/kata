@@ -2144,17 +2144,20 @@ def test_subd_curves_partial_fit_coincident_limit_endpoints_do_not_close_an_open
 
 
 def test_subd_curves_spends_only_half_the_tolerance_and_warns_only_beyond_it() -> None:
-    def wave(period: float, tolerance: float) -> dict[str, Any]:
-        n = 54
+    def wave(period: float, tolerance: float, n: int = 54) -> dict[str, Any]:
         height = 0.003 * np.cos(np.arange(n) * 2 * np.pi / period)
         cage = surface.subd_cage([[[0.01 * x, 0.01 * y, z] for x, z in enumerate(height)] for y in range(3)])
         cage, _ = mesh.tag_region(cage, "wave", line=cage.point["id"][n : 2 * n].tolist())
         return surface.subd_curves(cage, ["wave"], tolerance_m=tolerance)
 
     assert len(wave(4, 0.0005)["curves"]["wave"]["curve"]["order"]) < 50
-    # A capped fit misses by 0.51 mm, between the fitting budget and the caller's tolerance.
-    assert wave(2.5, 0.0008)["warnings"] == []
-    assert "bends too much" in wave(2.5, 0.0004)["warnings"][0]
+    # The short wave now fits with more than 50 controls. Twice as many bends still exhaust the budget.
+    short = wave(2.5, 0.0004)
+    assert 50 < len(short["curves"]["wave"]["curve"]["order"]) <= 100
+    assert short["warnings"] == []
+    # The longer wave misses by 0.66 mm, between the fitting budget and the caller's tolerance.
+    assert wave(2.5, 0.0008, n=108)["warnings"] == []
+    assert "bends too much" in wave(2.5, 0.0004, n=108)["warnings"][0]
 
 
 def test_reading_paths_together_keeps_the_individual_drawings_and_warning_order() -> None:

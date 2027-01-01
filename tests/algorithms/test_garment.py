@@ -8,7 +8,7 @@ import pytest
 
 import kata
 from kata import Data, Geometry
-from kata.algorithms import garment, mesh, shape, simulate, skin
+from kata.algorithms import garment, mesh, shape, simulate, skin, surface
 from kata.core import packing
 from kata.core.algorithm import registered
 from kata.kernels import native
@@ -581,3 +581,63 @@ def test_garment_selectors_prefix_normalization_and_spec() -> None:
 
     for algo_id in ("garment_prepare_soft", "garment_fold", "draft_from_body"):
         assert "Selector" in registered(algo_id).spec["schemas"], algo_id
+
+
+def test_edit_draped_columns_without_splitting_shared_edges() -> None:
+
+    g, info = garment.garment_assemble(pattern=PAIR)
+    p = g.point["position"].copy()
+    p[:, 2] = p[:, 0] * 0.25
+    drawing = garment.panel_curves(g.replace(point={"position": p}), info)
+    a, b = (drawing["panels"][key]["lines"] for key in ("a", "b"))
+    assert a[-1] == b[0]
+    assert drawing["anchors"][a[-1][0]] == [1, 1, 0.25]
+    drawing["anchors"][a[-1][0]][2] += 0.1
+    out, result = surface.surface_panels(**drawing)
+    assert len(out.point["id"]) == 6
+    left, right = (result["charts"][key]["point_ids"] for key in ("a", "b"))
+    np.testing.assert_array_equal(left[:, -1], right[:, 0])
+    rows = packing.id_rows(out.point["id"], left[:, -1])
+    np.testing.assert_allclose(out.point["position"][rows, 2], [0.35, 0.25])
+
+
+def test_panel_curves_do_not_treat_split_seams_as_welded() -> None:
+    g, report = garment.garment_assemble(pattern=PAIR, weld_seams=False)
+    with pytest.raises(ValueError, match="weld_seams"):
+        garment.panel_curves(g, report)
+
+
+def test_panel_curves_keep_the_unsewn_end_of_a_reversed_seam_open() -> None:
+    left = [[[x, y, 0] for x in (0, 1)] for y in (3, 2, 1, 0)]
+    right = [[[x, y, 0] for x in (2, 1)] for y in (0, 1, 2, 3)]
+    pattern = {
+        "panels": {"a": {"rows": left, "rest": [1, 3]}, "b": {"rows": right, "rest": [1, 3]}},
+        "interfaces": {
+            "a": {"edges": [{"panel": "a", "edge": "right", "range": [0, 2]}]},
+            "b": {"edges": [{"panel": "b", "edge": "right", "range": [3, 1]}]},
+        },
+        "seams": {"side": ["a", "b"]},
+    }
+    g, report = garment.garment_assemble(pattern=pattern)
+    drawing = garment.panel_curves(g, report)
+    _, layout = surface.surface_panels(**drawing)
+    a, b = (layout["charts"][name]["point_ids"][:, -1] for name in ("a", "b"))
+    np.testing.assert_array_equal(a[:3], b[:0:-1])
+    assert a[-1] != b[0]
+
+
+def test_panel_curves_orient_shirt_panels_across_both_side_seams() -> None:
+    panels = {
+        name: {"rows": [[[-1, y, 0], [0, y, z], [1, y, 0]] for y in (1, 0)], "rest": [2, 1]}
+        for name, z in (("front", 0.3), ("back", -0.3))
+    }
+    interfaces = {
+        name + edge: {"edges": [{"panel": name, "edge": edge}]} for name in panels for edge in ("left", "right")
+    }
+    seams = {edge: [name + edge for name in panels] for edge in ("left", "right")}
+    g, info = garment.garment_assemble(pattern={"panels": panels, "interfaces": interfaces, "seams": seams})
+    drawing = garment.panel_curves(g, info)
+    out, result = surface.surface_panels(**drawing)
+    assert len(out.point["id"]) == len(g.point["id"])
+    front, back = (result["charts"][key]["point_ids"] for key in ("front", "back"))
+    np.testing.assert_array_equal(front[:, [0, -1]], back[:, [-1, 0]])

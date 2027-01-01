@@ -193,7 +193,9 @@ def render_skill() -> str:
             "| Drape a garment | Write `garment.garment_prepare_soft` to "
             "`{'geometry': 'film', 'body': 'cloth_cfg'}` -> "
             "`simulate.soft_solve(..., cloth='film', bodies={'cloth': kata.Live('cloth_cfg')})` "
-            "so changes to the cut, fabric and gravity reach the solve -> `shape.place` |"
+            "so changes to the cut, fabric and gravity reach the solve -> `shape.place`. "
+            "For welded grids, `drawing = garment.panel_curves(placed, assembly_report)` reads back editable "
+            "lines for `surface.surface_panels(**drawing)` with one anchor per shared point. |"
         ),
         (
             "| Move a soft boundary | Use `c.apply(simulate.soft_state, 'start', wall=kata.Live('wall/rest'))`, "
@@ -222,6 +224,14 @@ def render_skill() -> str:
             "`surface.subd_evaluate`. With a reference, draw only the lines that matter, give it as `target` outside "
             "the recipe, look at `subd_measure`, and `surface.subd_curves` finds the other lines. To change a line "
             "later, add a `subd_fit` step with that curve alone and `reach_m` |"
+        ),
+        (
+            "| Assemble a character | Collect the steps for all its parts and run `c = c.apply_steps(steps)` once. "
+            "For each garment append `(surface.surface_panels, slot, dict(id=cut, **drawing))` and then "
+            "`(surface.subd_evaluate, outer, dict(cage=kata.Live(slot), level=1))`, using distinct names. "
+            "Later use `c.revise(cut, anchors=anchors)` to edit one cut. Check the finished parts with "
+            "`mesh.intersecting_pairs(parts, detail=True)` and the declared contacts with "
+            "`skin.attachment_gaps(parts, links, tolerance_m=gap)` |"
         ),
         (
             "| Fit hands, feet and a head already in place | "
