@@ -49,7 +49,7 @@
       "shading_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true, "transform": "normal", "sided": true},
       "flow": {"type": "float32", "width": 2, "transfer": "linear_in_island"},
       "tangent": {"type": "float32", "transfer": "linear", "unit": "xyz", "transform": "tangent"},
-      "uv": {"type": "float32", "width": 2, "transfer": "linear_in_island", "default": 0.0},
+      "uv": {"type": "float32", "width": 2, "transfer": "linear_in_island"},
       "color": {"type": "float32", "transfer": "linear", "fill": 1.0}
     },
     "face": {
