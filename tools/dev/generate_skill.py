@@ -166,6 +166,15 @@ def render_skill() -> str:
         'kata.spec("standard")  # the part slots, joints, expressions and landmarks a finished character uses',
         "```",
         "",
+        "## Making a Part After a Reference",
+        "",
+        (
+            "These skills beside this one each begin with an example that runs without any files: "
+            "[head](../kata-head/SKILL.md), [body, hands and feet](../kata-body/SKILL.md), "
+            "[clothes](../kata-garment/SKILL.md), [hair](../kata-hair/SKILL.md). "
+            "[Comparing with a reference](references/compare.md) tells how to judge the result."
+        ),
+        "",
         "## Common Chains",
         "",
         "| Workflow | Chain |",
@@ -239,6 +248,11 @@ def render_skill() -> str:
             "**{'hand.L': hand, 'foot.L': foot})` fits and welds the closest open rings of equal size. "
             "`report['warnings']` names a part left too far from its opening and any sharp turn. After shaping "
             "or subdivision, `mesh.extract_faces(g, part='hand.R')` returns the hand with its own point and face IDs |"
+        ),
+        (
+            "| Add many parts at once | "
+            "`c.apply_steps([(source.load, 'clothes/coat', {'id': 'coat', 'value': coat}), ...])` works everything out "
+            "once. `apply` does so after every step: 30 steps took 159 seconds one by one and about 7 in one call |"
         ),
         (
             "| Put pieces together and export | "

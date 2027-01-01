@@ -1,0 +1,94 @@
+"""Draft a pleated skirt by hand, bring it near a reference, rebuild it from its curves, and move one pleat.
+
+    python cloth_demo.py out
+
+Needs no files: the reference is a skirt made by code, as bare triangles. With a model of your own, put the outside of
+one garment in its place, look at it from all sides, and write your own numbers into `LEVELS`, `FOLDS` and `HEM`.
+"""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+import kata
+from cloth import Recipe, Rules, approach, build, encode, panels
+
+# The draft, as one would read it off a picture with a grid: metres, degrees from the front
+LEVELS = [  # from waist to hem: share of the way down, half width, half depth, depth of the folds
+    (0.0, 0.096, 0.080, 0.000),
+    (0.35, 0.122, 0.103, 0.002),
+    (0.7, 0.155, 0.130, 0.006),
+    (1.0, 0.180, 0.150, 0.010),
+]
+WAIST = 1.05
+HEM = [(0, 0.79), (90, 0.77), (180, 0.75)]  # height of the hem at the front, the side and the back
+FOLDS = [0, 42, 80, 120, 162]  # where the cloth stands out, the same on both sides
+COLUMNS = 37  # of each half
+ROWS = 15
+PLEAT = 26  # the front column on a fold, moved in the second picture
+VIEWS = {"front": (0, 0), "turn": (50, 12), "back": (180, 0), "hem": (20, -50)}
+LOOK = {"shader": "clay", "cull": "none"}  # the reference is a single sheet, so show both its sides
+
+
+def someone_else() -> kata.Geometry:
+    """A flared skirt with nine pleats, longer at the back."""
+    around = 144
+    turn = np.arange(around) * 2 * np.pi / around
+    down = np.linspace(0, 1, 30)[:, None]
+    wide = 0.095 + 0.085 * down + 0.011 * np.cos(9 * turn) * down**1.5
+    height = 1.05 - 0.26 * down - 0.02 * down * (1 - np.cos(turn))
+    rows = np.stack([wide * np.sin(turn), height + 0 * turn, 0.84 * wide * np.cos(turn)], -1)
+    i = np.arange(len(rows) * around).reshape(-1, around)
+    a, b, c, d = i[:-1], i[1:], np.roll(i, -1, 1)[1:], np.roll(i, -1, 1)[:-1]
+    faces = np.stack([a, b, c, a, c, d], -1)
+    return kata.Geometry.polygons(rows.reshape(-1, 3), faces.ravel(), 3)
+
+
+def half(angles: np.ndarray) -> np.ndarray:
+    """The rows of one panel from the numbers above. This alone is already a skirt, without any reference."""
+    down = np.linspace(0, 1, ROWS)[:, None]
+    wide, deep, fold = (np.interp(down, *np.array(LEVELS).T[[0, k]]) for k in (1, 2, 3))
+    side = np.degrees(np.abs((angles + np.pi) % (2 * np.pi) - np.pi))
+    wave = np.cos(np.pi * np.interp(side, FOLDS, 2 * np.arange(len(FOLDS))))
+    height = WAIST + down * (np.interp(side, *np.array(HEM).T) - WAIST)
+    return np.stack([(wide + fold * wave) * np.sin(angles), height, (deep + fold * wave) * np.cos(angles)], -1)
+
+
+def follow(ref: kata.Geometry) -> Recipe:
+    """The draft sewn at both sides, brought near the reference, and read back from its own surface."""
+    angles = np.linspace(-np.pi / 2, np.pi / 2, COLUMNS)
+    rules: Rules = {
+        "front": {"reverse": True, "stitch": [["pleat", 1.5, ["c", PLEAT]]]},
+        "back": {"sew": [[["c", j], "front", ["c", j]] for j in (0, -1)]},
+    }
+    g, ids = panels({"front": half(angles), "back": half(np.pi - angles)}, rules)
+    g = approach(g, ref)
+    return {"panels": encode(g, ids, rules, names={PLEAT: "pleat"}), "thickness_mm": 0.8, "trim": {"roll_mm": 1.0}}
+
+
+def main(out: Path) -> None:
+    """Save the recipe before and after, and the two pictures to judge them by."""
+    out.mkdir(parents=True, exist_ok=True)
+    ref = someone_else()
+    recipe = follow(ref)
+    (out / "skirt.json").write_text(json.dumps(recipe))
+    first = build(json.loads((out / "skirt.json").read_text()))
+    board = kata.sheet({"ref": ref, "mine": first}, VIEWS, overlay=("ref", "mine"), size=(360, 320), look=LOOK)
+    board.save(out / "skirt.png")
+    gap = board.report.value["overlay"]["whole"]["forward"]
+    print(f"95% of the surface lies within {gap['p95_m'] * 1000:.2f} mm, the cloth itself is 0.8 mm thick")
+
+    curve = recipe["panels"]["front"]["lines"]["pleat"]["curve"]
+    hem = curve["controls"][curve["order"][-1]]
+    hem[0], hem[2] = hem[0] + 0.010, hem[2] + 0.012
+    (out / "pleat.json").write_text(json.dumps(recipe))
+    pair = {"first": first, "pleat": build(recipe)}
+    kata.sheet(pair, VIEWS, overlay=("first", "pleat"), size=(360, 320)).save(out / "pleat.png")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("out", type=Path)
+    main(parser.parse_args().out)

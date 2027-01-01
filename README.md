@@ -45,6 +45,8 @@ Three points became a braid. Move one and run it again.
 
 > Read .agents/skills/kata/SKILL.md, then make me a fishtail braid that swings to the left. Look at your renders and keep going until it looks good.
 
+To make a part after a reference of your own, point your agent at the skill for a [head](.agents/skills/kata-head/SKILL.md), a [body, hand or foot](.agents/skills/kata-body/SKILL.md), [clothes](.agents/skills/kata-garment/SKILL.md) or [hair](.agents/skills/kata-hair/SKILL.md). Each begins with an example that runs as it is.
+
 ## What it can do
 
 ### Change one thing, and the rest stays put
@@ -112,7 +114,7 @@ Kata is not a replacement for Blender. Render the final picture there, or in a g
 
 - **Works today:** Shaping heads with curves, hair, eyes, clothes, soft bodies, skeletons, materials. Opens glTF, VRM, FBX, PMX and OpenUSD. Saves glTF, VRM 1.0, OpenUSD and MaterialX.
 - **Not there yet:** A finished character. We aim for the quality of a shipped game and have not reached it.
-- **Good to know:** The heads in these pictures do not come with Kata. For now you bring your own model or start from curves, as above.
+- **Good to know:** A smooth neutral body with hands and feet comes with Kata. The heads in these pictures do not, so for a face with eyes and lips you bring your own start head.
 - **Will change:** Names and the save format, often and without warning. There is no package to install yet. If you build on Kata, stay on one commit.
 - **Not tested:** macOS and Windows. VRM files pass the format's checker, but we have not tried them in many apps.
 - **Not planned:** Animation, a window with buttons, realistic people.
@@ -146,6 +148,10 @@ Did something come out wrong? [Open an issue](https://github.com/BANANASJIM/kata
 The painted eyes are from an older study of Munin from Silver Palace.
 
 Neverness to Everness is by Hotta Studio, Silver Palace by Elementa, Arknights: Endfield by Hypergryph, Azur Promilia by Manjuu and Wuthering Waves by Kuro Games. The characters are theirs, and none of these companies is connected to Kata. No game model or texture is in this repository. One game model appears in a picture, for comparison.
+
+**The neutral body.** The body, hand and foot in the kata-body skill come from Body Female - Realistic by Dan Ulrich, in the [Human Base Meshes](https://download.blender.org/demo/asset-bundles/human-base-meshes/) of Blender Studio ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)).
+
+**The way hair is drawn.** The kata-hair skill follows [three-line-hair](https://github.com/YILING0013/three-line-hair) by YILING0013 (MIT).
 
 **The code.** Kata stands on [Stark](https://github.com/InteractiveComputerGraphics/stark) for soft bodies, [geometry-central](https://github.com/nmwsharp/geometry-central) for work on surfaces, [Dem Bones](https://github.com/electronicarts/dem-bones) for skinning and [wgpu](https://wgpu.rs) for drawing. The projects in `third_party/` keep their own licenses.
 
