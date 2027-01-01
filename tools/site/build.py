@@ -25,7 +25,8 @@ SKILLS = ".agents/skills"
 PICTURES = {".png", ".svg", ".webp"}
 MERMAID = "node_modules/mermaid/dist/mermaid.min.js"
 
-FENCE = re.compile(r"(^```.*?^```$)", re.MULTILINE | re.DOTALL)
+FENCE = re.compile(r"(^ *```.*?^ *```$)", re.MULTILINE | re.DOTALL)
+ANY_CODE = re.compile(r"(^ *```.*?^ *```$|`[^`\n]+`)", re.MULTILINE | re.DOTALL)
 LINK = re.compile(r"(?<=\]\()(?!https?:|#)([^)#\s]+)")
 FILE_LINK = re.compile(r"\[[\w./-]+\.md\]\(([^)#\s]+)\)")
 CODE = re.compile(r"(?<![\[`])`([\w.]+)(\([^`]*\))?`(?!`)")
@@ -85,15 +86,16 @@ class Site:
             lines = [line if line.startswith("#") else CODE.sub(tool, line) for line in part.split("\n")]
             return _open_lists("\n".join(lines))
 
-        text = _outside_code(text, lambda part: LINK.sub(link, FILE_LINK.sub(titled, part)))
-        text = _outside_code(text, prose)
+        text = _between(ANY_CODE, text, lambda part: LINK.sub(link, FILE_LINK.sub(titled, part)))
+        text = _between(FENCE, text, prose)
         if "```mermaid" in text:
             text += f'\n<script src="{posixpath.relpath("mermaid.min.js", up or ".")}"></script>\n'
         return text
 
 
-def _outside_code(text: str, change: Callable[[str], str]) -> str:
-    return "".join(part if part.startswith("```") else change(part) for part in FENCE.split(text))
+def _between(code: re.Pattern[str], text: str, change: Callable[[str], str]) -> str:
+    """Change the text outside of code: `split` puts what the one group of `code` matched at the odd places."""
+    return "".join(part if i % 2 else change(part) for i, part in enumerate(code.split(text)))
 
 
 def _open_lists(text: str) -> str:
