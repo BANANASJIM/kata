@@ -1975,6 +1975,9 @@ def subd_curves(
     `subd_fit(head, settings={"curves": {name: changed}, "reach_m": 0.02})`.
 
     Without `start` it reads all requested lines, for instance to draw a morph of a finished cage.
+    That checks the lines alone. Pulling them from a different pose can change the direction of a short finger
+    or toe even when every line fits. For replay, give the starting cage and the settings of the intended pull,
+    keep the added lines and check the resulting skin with `kata.sheet` using `overlay` and `segments`.
     See also: `subd_fit`, `curve_fit`, `topology.trace_loop`.
 
     >>> from kata.algorithms.surface import subd_cage, subd_fit
