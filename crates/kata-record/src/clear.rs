@@ -126,6 +126,24 @@ fn name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
+/// Windows can deny access while another cleaner's deletion is pending.
+/// Keep the error unless we can confirm that the file actually disappeared.
+#[cfg(windows)]
+fn disappeared(path: &Path, error: &io::Error) -> bool {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    if !matches!(error.raw_os_error(), Some(ACCESS_DENIED | SHARING_VIOLATION)) {
+        return false;
+    }
+    for delay in [1, 2, 4, 8] {
+        thread::sleep(Duration::from_millis(delay));
+        if matches!(path.try_exists(), Ok(false)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The data files a manifest names, or none once another process has removed it.
 fn named(manifest: &Path) -> io::Result<Vec<String>> {
     #[derive(Deserialize)]
@@ -139,6 +157,8 @@ fn named(manifest: &Path) -> io::Result<Vec<String>> {
     }
     let text = match fs::read(manifest) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        #[cfg(windows)]
+        Err(error) if disappeared(manifest, &error) => return Ok(Vec::new()),
         text => text?,
     };
     let manifest: Manifest = serde_json::from_slice(&text)?;
@@ -160,6 +180,8 @@ fn remove(path: &Path) -> io::Result<Option<u64>> {
     });
     match removed {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        #[cfg(windows)]
+        Err(error) if disappeared(path, &error) => Ok(None),
         removed => removed,
     }
 }
@@ -251,6 +273,21 @@ mod tests {
         model(&session, &shot).expect("written");
         clear(root.path(), 0, 0).expect("cleared");
         assert!(manifest(&session, &shot.version).exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_sharing_violation_on_a_live_manifest_is_not_a_deletion() -> std::io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("held.gltf");
+        fs::write(&path, r#"{"buffers":[{"uri":"held.bin"}]}"#)?;
+        let held = File::options().read(true).share_mode(0).open(&path)?;
+        assert_eq!(super::named(&path).expect_err("still held").raw_os_error(), Some(32));
+        drop(held);
+        assert_eq!(super::named(&path)?, ["held.bin"]);
+        Ok(())
     }
 
     #[test]
