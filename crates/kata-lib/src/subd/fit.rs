@@ -2000,7 +2000,7 @@ impl Goal<'_> {
                 course.history.push(told);
                 course.stopped = stopped;
             }
-            if self.seams.is_empty() {
+            if last.is_none() && !self.near_seam(&x) {
                 break;
             }
             let through = self.came_through(level, &sites, &x)?;

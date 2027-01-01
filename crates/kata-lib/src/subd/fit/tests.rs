@@ -1899,3 +1899,18 @@ fn a_distance_just_below_a_round_one_reads_like_it() {
     }
     assert_eq!(report::about(0.097), "about 100 mm");
 }
+
+#[test]
+fn only_crossings_within_reach_need_a_finer_surface() {
+    let cage = Cage::new(&grid_mesh(3, 1.)).expect("grid");
+    let settings = Settings {
+        points: vec![(0, [0.; 3])],
+        ..Settings::default()
+    };
+    let mut goal = Goal::new(&cage, None, &settings).expect("grid goal");
+    let line = |z| [DVec3::new(-5., 1., z), DVec3::new(5., 1., z)];
+    goal.seams = vec![line(2.)];
+    assert!(!goal.near_seam(&cage.positions));
+    goal.seams.push(line(0.5));
+    assert!(goal.near_seam(&cage.positions));
+}
