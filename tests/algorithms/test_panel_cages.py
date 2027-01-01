@@ -1,8 +1,11 @@
 """From flat panels to a subdivided garment."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
+import kata
 from kata.algorithms import mesh, surface
 from kata.core import packing
 
@@ -15,7 +18,8 @@ def test_open_slit_and_shared_uv_seam() -> None:
         seams=[[{"panel": "a", "edge": "right", "range": (0, 1)}, {"panel": "b", "edge": "right", "range": (2, 1)}]],
         quads=True,
     )
-    a, b = [np.array(report["charts"][name]["point_ids"], dtype=np.uint64) for name in ("a", "b")]
+    a, b = [report["charts"][name]["point_ids"] for name in ("a", "b")]
+    assert a.dtype == b.dtype == np.uint64
     assert len(g.point["id"]) == 10
     assert a[2, 1] != b[0, 1]
     np.testing.assert_array_equal(a[:2, 1], b[:0:-1, 1])
@@ -72,3 +76,17 @@ def test_shell_keeps_a_panel_name(name: str) -> None:
     assert shell.face["region/" + name].all()
     assert shell.face["region/shell." + name].sum() == (4 if name == "rim" else 1)
     assert report["limit"]["front"]["min_mm"] > 0
+
+
+def test_panel_point_ids_survive_receipts(tmp_path: Path) -> None:
+    panels = {"front": {"rows": [[[x, y, 0.0] for x in (0.0, 1.0)] for y in (0.0, 1.0, 2.0)]}}
+    g, report = surface.surface_panels(panels, quads=True)
+    ids = np.array(report["charts"]["front"]["point_ids"])
+    assert ids.dtype == np.uint64
+    np.testing.assert_array_equal(g.point["id"], ids.ravel())
+    mesh.tag_region(g, "edge", line=ids[:, 0].tolist())
+    lib = kata.Library(tmp_path / "library")
+    c = kata.Character(lib).apply(surface.surface_panels, "panel", id="sew", panels=panels, quads=True)
+    kata.save(c, tmp_path / "test.kata")
+    reopened = kata.open(tmp_path / "test.kata", lib)
+    assert reopened.reports["sew"]["charts"]["front"]["point_ids"] == ids.tolist()

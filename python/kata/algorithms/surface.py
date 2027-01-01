@@ -2410,7 +2410,9 @@ def surface_panels(  # noqa: PLR0913
     Sew named 3D panels into one surface with face regions, UV islands and optional inward lining.
 
     Use `quads=True` to keep the grid for subdivision. Only sewn edges share points. Each chart gives
-    a grid of stable `point_ids` in row order. UVs stay separate. Add thickness afterwards with `surface_shell`.
+    a grid of stable `point_ids` in row order. Direct calls return a uint64 array. For a saved step,
+    use `np.asarray(chart["point_ids"], dtype=np.uint64)` to keep all bits. UVs stay separate.
+    Add thickness afterwards with `surface_shell`.
     Each seam pairs two boundaries. Give `range=[first, last]` on either side to sew only that run of points,
     including both ends. Reverse the range to reverse direction. Top is the first row, left the first column.
 
@@ -2441,7 +2443,7 @@ def surface_panels(  # noqa: PLR0913
         for chart in layout.values():
             start = chart.pop("start")
             rows, cols = chart["rows"], chart["columns"]
-            chart["point_ids"] = mesh["point_ids"][start : start + rows * cols].reshape(rows, cols).tolist()
+            chart["point_ids"] = mesh["point_ids"][start : start + rows * cols].reshape(rows, cols)
     whole: dict[str, Any] = {"joints": names} if mesh.get("joints") is not None else {}
     return packing.to_geometry(mesh, whole), {"charts": layout}
 

@@ -191,7 +191,7 @@ def _shared(a: Arrays, b: Arrays, name: str) -> bool:
     return isinstance(a, _Columns) and isinstance(b, _Columns) and a.slots[name] is b.slots[name]
 
 
-def _freeze_mapping(item: Mapping[Any, Any], path: str, *, finite: bool = True) -> Mapping[str, Any]:
+def _freeze_mapping(item: Mapping[Any, Any], path: str, *, report: bool = False) -> Mapping[str, Any]:
     if not isinstance(item, Mapping):
         message = f"{path}: expected a mapping with str keys, got {type(item).__name__}"
         raise TypeError(message)
@@ -200,24 +200,27 @@ def _freeze_mapping(item: Mapping[Any, Any], path: str, *, finite: bool = True) 
         if not isinstance(key, str):
             message = f"{path}[{_short_repr(key, _REPR_ITEM_LIMIT)}]: plain data keys must be str"
             raise TypeError(message)
-        frozen[key] = _freeze_plain(val, path=f"{path}.{key}", finite=finite)
+        frozen[key] = _freeze_plain(val, path=f"{path}.{key}", report=report)
     return MappingProxyType(frozen)
 
 
-def _freeze_plain(item: Any, *, path: str = "$", finite: bool = True) -> Any:
+def _freeze_plain(item: Any, *, path: str = "$", report: bool = False) -> Any:
+    # Direct calls can expose typed arrays. Receipts store their values as JSON numbers.
+    if report and isinstance(item, np.ndarray):
+        item = item.tolist()
     if isinstance(item, np.generic):
         item = plain_scalar(item, path=path)
     if item is None or isinstance(item, (bool, int, str)):
         return item
     if isinstance(item, float):
-        if finite and not math.isfinite(item):
+        if not report and not math.isfinite(item):
             message = f"{path}: plain data requires finite numbers, got {item}"
             raise ValueError(message)
         return item
     if isinstance(item, Mapping):
-        return _freeze_mapping(item, path, finite=finite)
+        return _freeze_mapping(item, path, report=report)
     if isinstance(item, (list, tuple)):
-        return tuple(_freeze_plain(val, path=f"{path}[{i}]", finite=finite) for i, val in enumerate(item))
+        return tuple(_freeze_plain(val, path=f"{path}[{i}]", report=report) for i, val in enumerate(item))
     if isinstance(item, np.ndarray):
         message = f"{path}: NumPy arrays are not allowed in plain data; store them in Data.arrays or use .tolist()"
     else:
@@ -251,7 +254,7 @@ def public_report(report: Mapping[str, Any]) -> dict[str, Any]:
 
 def freeze_report(report: Any) -> Any:
     # Non-finite diagnostics are readable in memory. Saving or freezing a step requires finite JSON.
-    return _freeze_plain(report, path="report", finite=False)
+    return _freeze_plain(report, path="report", report=True)
 
 
 def _thaw_plain(item: Any) -> Any:
