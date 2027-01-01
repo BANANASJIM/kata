@@ -1,0 +1,14 @@
+{
+ "id": "hand.neutral",
+ "version": 1,
+ "kind": "geometry",
+ "form": "value",
+ "sha256": "5cbc1778ddef53773ba0a77cb5ebcaa0a1aaef975d26728ee3b2949def0b4397",
+ "source": "Body Female - Realistic by Dan Ulrich, Human Base Meshes 1.4.1, Blender Studio, CC0. https://download.blender.org/demo/asset-bundles/human-base-meshes/ Changed: left hand cut off; new quads with named lines; new nails; fingers about a fifth thinner, palm and wrist narrower; fingers closer together and slightly bent.",
+ "author": "Kata, from the CC0 mesh by Dan Ulrich",
+ "license": "CC0-1.0",
+ "public": true,
+ "uses": [],
+ "extra": {},
+ "archive_sha256": "f46e081b1e961e070bf833bf4d22c75e2f7eb6e5c4a9e4784b28eea00c09eb19"
+}

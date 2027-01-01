@@ -23,7 +23,7 @@ include = ["assets/search_words.json", "assets/hair.json"]
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-src = ["python", "tests", "board"]
+src = ["python", "tests", "board", ".agents/skills/*/scripts"]
 extend-exclude = ["third_party"]
 
 [tool.ruff.lint]
@@ -37,12 +37,14 @@ ignorelist = ["id", "license", "open"]
 "tests/**" = ["S101", "PLR2004"]
 "tests/io/__init__.py" = ["A005"]
 "python/kata/**" = ["ANN401"]
+# Scripts to run and copy: they print what they found, and their numbers are measures of the shape they make.
+".agents/skills/**" = ["INP001", "T201", "PLR2004"]
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["python", "tests", "board/kata_board"]
-mypy_path = "python:board"
+files = ["python", "tests", "board/kata_board", ".agents/skills"]
+mypy_path = "python:board:.agents/skills/kata/scripts:.agents/skills/kata-head/scripts:.agents/skills/kata-body/scripts:.agents/skills/kata-garment/scripts:.agents/skills/kata-hair/scripts"
 
 [[tool.mypy.overrides]]
 module = ["MaterialX", "MaterialX.*", "pxr", "pxr.*", "gmsh"]
@@ -50,7 +52,14 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["board"]
+pythonpath = [
+    "board",
+    ".agents/skills/kata/scripts",
+    ".agents/skills/kata-head/scripts",
+    ".agents/skills/kata-body/scripts",
+    ".agents/skills/kata-garment/scripts",
+    ".agents/skills/kata-hair/scripts",
+]
 addopts = "--strict-markers -m 'not local_resource'"
 timeout = 300
 markers = [
