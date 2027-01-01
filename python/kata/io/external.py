@@ -361,7 +361,7 @@ def _read_usd(file: str | Path) -> tuple[dict[str, Value], dict[str, list[str]]]
 
 
 def read(file: str | Path, *, mmd_unit_meters: float | None = None) -> tuple[dict[str, Value], dict[str, list[str]]]:
-    """Read an external file (OpenUSD, glTF/GLB, VRM, FBX, PMX) into `{name: Value}` and a loss report.
+    """Import a model file (OpenUSD, glTF/GLB, VRM, FBX, PMX) with bones, materials and textures, as `{name: Value}`.
 
     Keys are prefixed by kind: `part/<path>` (Geometry), `skeleton` (Skeleton), `material/<name>` (Data),
     `image/<name>` (Image), plus `mapping`, `drivers`, `spring_bones` and VRM 1.0 `first_person`, `meta` and

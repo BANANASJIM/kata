@@ -121,7 +121,7 @@ class _Entry:
 @_frozen_fields("parameters", "sequences", "note")
 @dataclass(frozen=True, eq=False)
 class Step(_Entry):
-    """One call of an algorithm.
+    """One recipe step: an algorithm, what it reads and its parameters, and the slots it writes.
 
     `writes` maps each output name to a slot. Data inputs are read three ways, each by parameter name:
     `previous` is a written slot as it was just before this step; `at` is [slot, step id], the slot as it was
@@ -217,7 +217,9 @@ class Step(_Entry):
 @_frozen_fields("parameters", "changes")
 @dataclass(frozen=True, eq=False)
 class Use(_Entry):
-    """A shared recipe brought in whole: one version of a recipe asset, expanded into steps before evaluating.
+    """Reuse a preset with changes: a shared recipe as one entry, with steps removed, replaced, added or revised.
+
+    It is one version of a recipe asset, expanded into steps before evaluating.
 
     `outer` points the shared recipe's outer slots at paths out here; its other slots get `prefix`. The materials and
     images that a loaded or a kept value names follow them.
@@ -444,7 +446,7 @@ def format_json(data: Mapping[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class Recipe:
-    """The ordered sequence of steps and shared-recipe uses that defines a character build.
+    """The list of build steps that makes a character, with the uses of shared recipes, in order.
 
     `attributes` and `protocol` are the versions of the attribute table and the delivery protocol it was written for.
     """
@@ -496,7 +498,7 @@ class Recipe:
         )
 
     def replace(self, id: str, item: Entry) -> Recipe:
-        """The recipe with entry `id` replaced in place by `item`."""
+        """Swap one entry of a recipe for another, in place."""
         index = self._index(id)
         if item.id != id and any(other.id == item.id for i, other in enumerate(self.entries) if i != index):
             message = f"the recipe already has an entry {item.id!r}; give this one another id"
@@ -504,7 +506,7 @@ class Recipe:
         return replace(self, entries=(*self.entries[:index], item, *self.entries[index + 1 :]))
 
     def insert(self, item: Entry, *, before: str | None = None, after: str | None = None) -> Recipe:
-        """The recipe with `item` inserted immediately `before` or `after` an existing entry."""
+        """Put a step into a recipe immediately `before` or `after` an existing entry."""
         if before is None and after is None:
             message = "insert requires either 'before' or 'after'; use append to add at the end"
             raise Refused(message)

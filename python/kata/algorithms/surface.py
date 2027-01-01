@@ -1,4 +1,4 @@
-"""Curve queries, surface construction and subdivision cages."""
+"""Build surfaces from rows, sections, sweeps or panels; fit cages and curves to a reference; cut and measure."""
 
 import itertools
 import math
@@ -94,7 +94,7 @@ def curve_fit(
     tangents: _Tangents | None = None,
     tolerance_m: Positive | None = None,
 ) -> dict[str, Any]:
-    """Turn a row of 3D points into a smooth curve with a few controls. Omit the repeated end of a closed one.
+    """Turn a row of 3D points, or many named rows in one call, into smooth curves with a few controls.
 
     For several lines, give `points={name: row}`. Each name supplies the control prefix unless you give
     `controls={name: prefix_or_names}`. Results are keyed by the same names. Give them straight to
@@ -178,7 +178,7 @@ def _shares(
 def round_facets(
     geometry: Geometry, *, angle_deg: Annotated[float, Range(ge=0, le=180)] = 60.0
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Turn a low-poly surface into the smooth shape its shading suggests, as many small triangles.
+    """Turn a low-poly model into the smooth shape its shading suggests, to look at it and measure it as a reference.
 
     For looking at a reference and measuring it: a game model is flat faces that only look round, and a line measured
     on it as it is picks up the flats and corners. A query and no step, since a reference has no place in a recipe.
@@ -299,7 +299,7 @@ def curve_trace(  # noqa: PLR0913
     reach_m: Positive | None = None,
     tolerance_m: Positive | None = None,
 ) -> dict[str, Any]:
-    """Draw a smooth named curve on a surface through a few picked points, and say how well it lies there.
+    """Draw a smooth curve or line on a surface through a few picked points, and say how well it lies there.
 
     Look at a `kata.render` of the surface with `look={"grid": True}` and take places on it with `Picture.points_at`,
     more of them where the line bends: with `edge=True` for a rim or an outline, which needs no `follow`. On a
@@ -485,7 +485,9 @@ def curve_lift(  # noqa: PLR0913
     mirror: bool = False,
     tolerance_m: Positive | None = None,
 ) -> dict[str, Any]:
-    """Lift 2D polylines from one or more calibrated views into a named 3D cubic curve with geometric diagnostics.
+    """Turn lines drawn on reference images, from the front or several views, into a 3D curve.
+
+    Lift 2D polylines from one or more calibrated views into a named 3D cubic curve with geometric diagnostics.
 
     Each entry in `views` is a mapping with `"camera"` (a camera dict or `Data`) and either `"mm"` (`(right, up)`
     millimetres on the camera's `look_at` plane) or `"px"` + `"size": (width, height)`, plus optional `"weight"` and
@@ -604,7 +606,7 @@ def curve_sample(
     s_m: Sequence[NonNegative] | Mapping[str, Sequence[NonNegative]] | None = None,
     tolerance_m: Positive | None = None,
 ) -> dict[str, Any]:
-    """Get points along a curve: evenly spaced, or at given fractions or distances.
+    """Get points along one or many curves: evenly spaced, or at given fractions or distances.
 
     Pass one `curve_fit` result directly to sample at its original parameters.
     For several lines, give `curve={name: curve}` and either shared settings or a mapping by name
@@ -679,7 +681,9 @@ def curve_sample(
 def surface_basis(
     u: Sequence[Finite] | int, v: Sequence[Finite], points: Sequence[_Vec2], *, support: _Support | None = None
 ) -> list[list[tuple[int, float]]]:
-    """Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count.
+    """Get the spline weights of each control point at UV positions, for a surface of your own formula.
+
+    Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count.
 
     A periodic grid needs at least three poles around the ring. Optional support
     [u_full, u_end, v_start, v_full, v_fade, v_end] tapers an open grid to zero.
@@ -702,7 +706,9 @@ class ReliefSpec(TypedDict, total=False):
 def surface_relief(
     features: Mapping[str, ReliefSpec | Mapping[str, Any]], points: Sequence[_Vec2]
 ) -> dict[str, list[float]]:
-    """Evaluate named point [u,v,width,height] and curve ridge weights at chart coordinates.
+    """Get height values for bumps and ridges placed in UV space, to displace a surface with.
+
+    Evaluate named point [u,v,width,height] and curve ridge weights at chart coordinates.
 
     A point accepts mirror=True across u=0. A ridge takes a planar XYZ curve and positive sigma.
 
@@ -737,7 +743,7 @@ def surface_section(
     radius_m: Positive | None = None,
     connected: bool = False,
 ) -> dict[str, Any]:
-    """Cut a surface with a plane, optionally keeping only the nearest outline or those within a radius.
+    """Cut a mesh with a plane to get its outline at a height (cross-section), all of it or only the nearest loop.
 
     Give the plane's `origin` and `normal`, optionally a face `region` and `rays` from the origin.
     `outlines` lists polylines with ordered `points`, `closed` and `length_m`, nearest to the XYZ point `near`
@@ -792,7 +798,9 @@ def surface_rings(geometry: Geometry, along: _Points) -> dict[str, Any]:
 
 @register(id="subd_cage")
 def subd_cage(rows: Sequence[Sequence[Vec3]], *, closed: bool = False) -> Geometry:
-    """Build a quad cage from rows of XYZ points, optionally joining the last column to the first.
+    """Make a quad mesh or cage from rows of points, open or closed to a tube.
+
+    Build a quad cage from rows of XYZ points, optionally joining the last column to the first.
 
     >>> cage = subd_cage([[[0,0,0],[1,0,0]], [[0,1,0],[1,1,0]]])
     >>> cage.face["size"].tolist()
@@ -1060,7 +1068,7 @@ def _sheet_geometry(builder: _SheetBuilder, uv_pad: float) -> tuple[Geometry, di
 def sheet_build(
     sheet: SheetNode, *, uv_pad: Annotated[float, Range(ge=0, lt=0.5)] = 0.005
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Build a branching quad sheet from a JSON tree of named rows or swept sections.
+    """Build a sheet of quads that divides into branches, as a coat back with two tails, a collar or split hair.
 
     Nodes provide a unique `name` and either left-to-right XYZ `rows` or `sections` with
     `center`, `tangent`, `spans` (left and right in metres), and optional `side`, `bow` and
@@ -1106,7 +1114,9 @@ def _limit_sources(
 def subd_evaluate(
     cage: Geometry, *, level: PositiveInt = _SUBD_LEVEL, derivatives: bool = False
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Sample the subdivision limit, optionally with its Jacobian.
+    """Subdivide a cage to see or use its smooth surface (Catmull-Clark limit).
+
+    Sample the subdivision limit, optionally with its Jacobian.
 
     The view faces follow the cage faces in order, `size * 4 ** (level - 1)` of them for each. Smooth polygon-native
     angle-weighted `corner["normal"]` vectors are computed directly on the evaluated quad surface (welded across UV
@@ -1449,7 +1459,9 @@ class SubdCurveSpec(CurveOptions, total=False):
 
 @register(id="curve_set")
 def curve_set(curves: Mapping[str, GuideCurve], *, anchors: Mapping[str, Vec3] | None = None) -> Data:
-    """Build named curves for `subd_fit`, `subd_measure` and `sculpt.stroke`, sharing positions by anchor name.
+    """Define named guide curves for `subd_fit`, `subd_measure` and `stroke`, with shared points where they meet.
+
+    Build named curves for `subd_fit`, `subd_measure` and `sculpt.stroke`, sharing positions by anchor name.
 
     Each entry has `points` or a fitted `curve` with `order` and `controls`, plus optional constraints as in
     `subd_fit`. Replace a point or control position with a name in `anchors`. The recipe stores the references.
@@ -1558,7 +1570,7 @@ def subd_fit(  # noqa: PLR0913
     boundary_locks: Mapping[str, Literal["planar", "rigid", "fixed"]] | None = None,
     respect_stiffness: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Fit a subdivision cage to curves, points or a target surface.
+    """Fit or wrap a clean quad mesh onto a scan or reference model, or pull it to lines that you draw.
 
     Start from a cage that already looks right: the result keeps its shape between the curves, wrinkles included.
 
@@ -1905,7 +1917,9 @@ def subd_measure(  # noqa: PLR0913
     level: PositiveInt = _SUBD_LEVEL,
     at: int | str | ArrayLike | SubdProbeSpec | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compare a cage with curves, point goals or a target, or use `at` to find the controls behind a bump.
+    """Measure how far a cage is from its curves or its reference, or find which controls cause a bump (`at`).
+
+    Compare a cage with curves, point goals or a target, or use `at` to find the controls behind a bump.
 
     Give `curves` the same curve set or named edge geometry as `subd_fit`, e.g. `curves=c["guides"]`.
     Give the cage that went into `subd_fit` as `start`, so that each curve is compared with the line that was pulled to
@@ -2016,7 +2030,9 @@ def subd_curves(
     settings: SubdFitSettings | Mapping[str, Any] | None = None,
     tolerance_m: Positive | Mapping[str, Positive] | None = None,
 ) -> dict[str, Any]:
-    """Read point ID paths or edge regions as curves for `subd_fit`. With `start`, find the lines that recover the cage.
+    """Extract edge lines of a mesh as curves, to edit them or to keep a fit without its reference (see `subd_fit`).
+
+    Read point ID paths or edge regions as curves for `subd_fit`. With `start`, find the lines that recover the cage.
 
     This takes a reference out of a recipe. Draw the lines that matter, let `subd_fit` lay the rest on the reference,
     and keep what it found as curves:
@@ -2118,7 +2134,10 @@ def _kept_chains(cage: Geometry, keep: Any, rows: Callable[[Iterable[int]], list
 def subd_fair(
     cage: Geometry, *, settings: SubdFairSettings, level: PositiveInt = _SUBD_LEVEL, respect_stiffness: bool = True
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Smooth selected cage vertices within a movement limit, with optional mirrored moves and protected chains.
+    """Smooth chosen points of a subdivision cage, by no more than a limit, with lines that stay and mirrored sides.
+
+    For a cage whose smooth surface has dents, as between the lines of `subd_fit`: it judges that surface and moves the
+    controls. `shape.fair` smooths the points of any mesh as they are, without lines to keep.
 
     By default, `point["stiffness"]` reduces the proposed step before fold checks and pins controls at 1.
     Set `respect_stiffness=False` to ignore it.
@@ -2178,7 +2197,9 @@ def surface_loft_grid(  # noqa: PLR0913
     rows: Sequence[Finite],
     support: _Support | None = None,
 ) -> Geometry:
-    """Sample a tensor product grid of XYZ poles using surface_basis stations. Omit the seam for periodic u.
+    """Get a regular grid of points from a few control points, as for a smooth sheet.
+
+    Sample a tensor product grid of XYZ poles using surface_basis stations. Omit the seam for periodic u.
 
     >>> poles = [[[0,0,0],[1,0,0]], [[0,1,0],[1,1,0]]]
     >>> cage = surface_loft_grid([0,1], [0,1], poles, columns=[0,0.5,1], rows=[0,1])
@@ -2290,7 +2311,9 @@ def surface_loft(  # noqa: PLR0913
     space: Literal["cage", "limit"] = "cage",
     fairness: FairnessSpec | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Loft named sections at v stations with optional guides at u stations. Use cage or limit space.
+    """Build a tube or body from sections, such as a tongue, teeth, a horn, a sleeve or a skirt.
+
+    Loft named sections at v stations with optional guides at u stations. Use cage or limit space.
 
     For any body drawn by its sections, such as a tongue, a tooth or a row of teeth, a horn, a sleeve or a skirt.
 
@@ -2364,7 +2387,9 @@ def surface_sweep(  # noqa: PLR0913
     space: Literal["cage", "limit"] = "cage",
     fairness: FairnessSpec | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Transport a named profile along a rail. Law rows give station, two scales and twist in degrees.
+    """Make a tube, band or other profile along a curve, as for a belt, piping, a horn or a tail.
+
+    Transport a named profile along a rail. Law rows give station, two scales and twist in degrees.
 
     across sets the initial profile direction in the rail normal plane. Columns sample the profile
     and rows sample the rail. Row `v=0` edges are tagged as `edge["region/<profile>"]` and preserved
@@ -2432,7 +2457,7 @@ def surface_panels(  # noqa: PLR0913
     blend: Mapping[str, Any] | None = None,
     skeleton: Skeleton | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Build clothes from panels placed in 3D: sewn into one mesh with regions, UVs and a lining.
+    """Build clothes from panels placed in 3D, sewn along their edges, as quads or with UVs and a lining.
 
     Sew named 3D panels into one surface with face regions, UV islands and optional inward lining.
 
@@ -2482,7 +2507,9 @@ def surface_panels(  # noqa: PLR0913
 
 @register(id="surface_offset")
 def surface_offset(cage: Geometry, *, distance_m: Finite, scale: str | None = None) -> tuple[Geometry, dict[str, Any]]:
-    """Offset a polygon cage along area-weighted vertex normals by `distance_m` in metres.
+    """Push a whole mesh outward or inward along its normals, as for a second skin or a layer of clothes.
+
+    Offset a polygon cage along area-weighted vertex normals by `distance_m` in metres.
 
     Optional `scale` names a scalar point attribute multiplying `distance_m`. Preserves topology,
     stable IDs, attributes and `whole` data, recomputes corner normals and reports separation,
@@ -2541,7 +2568,7 @@ def surface_shell(  # noqa: PLR0913
     roll_m: NonNegative = 0.0,
     seams_m: Mapping[str, NonNegative] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Give a sheet or mesh thickness: an inner side and a closed rim, as for a jacket, collar, armor or hat.
+    """Solidify a sheet or cage: give it thickness, a closed rim and raised hems or seams, as for a jacket or armor.
 
     Thicken a polygon cage inward by `thickness_m`. The generated face regions are `front`, `lining` and
     `rim`. An input panel keeps its name: if `front` is taken, the new region is `shell.front`, and likewise
@@ -2558,7 +2585,9 @@ def surface_shell(  # noqa: PLR0913
     Textured cages keep front UV0. Lining and rim UV0 charts sit to its right, and UV1 packs the walls
     and rim into one tile for baking.
     Reports offset diagnostics, omitted attributes and level-1 Catmull-Clark limit thickness.
-    See also: `garment.garment_shell`, `surface.surface_offset`, `shape.offset`.
+    For a cage that is subdivided or edited later: all faces are quads. For cloth in tight folds, where an inner side at
+    full thickness would cross itself, use `garment.garment_shell`.
+    See also: `surface.surface_offset`, `shape.offset`.
 
     >>> from kata.algorithms.surface import subd_cage
     >>> cage = subd_cage([[[0, 0, 0], [1, 0, 0]], [[0, 1, 0], [1, 1, 0]]])
@@ -2616,7 +2645,9 @@ def clearance(
     region: str | None = None,
     ids: int | str | Sequence[int | str] | selection.Selector | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`.
+    """Keep points a set distance off a surface, as a layer over the body: push out those too close to it or below it.
+
+    Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`.
 
     `clearance_m` is a signed distance, given once or per point. Negative values allow that much penetration.
     Points already meeting the requested clearance stay bit-for-bit untouched.
@@ -2712,7 +2743,9 @@ def surface_settle(  # noqa: PLR0913
     rest: Geometry | None = None,
     **colliders: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Project a surface sheet against frozen collider geometries with stretch, bend and tether constraints.
+    """Push cloth out of the body and keep it there, with little stretching and bending. There is no gravity.
+
+    Project a surface sheet against frozen collider geometries with stretch, bend and tether constraints.
 
     Each contact entry names a collider keyword argument via `part`, plus optional `region` (bare or
     `'region/'`-prefixed), `side` (`closed`, `normal`, `reverse`, `unsigned`), `clearance` and `reach`.
@@ -2778,7 +2811,9 @@ def surface_contact_review(
     rest: Geometry | None = None,
     **colliders: Geometry,
 ) -> dict[str, Any]:
-    """Measure surface strain, self-crossings and contact clearance against frozen collider geometries.
+    """Check cloth against a body: how much it is stretched, where it crosses itself or comes too close.
+
+    Measure surface strain, self-crossings and contact clearance against frozen collider geometries.
 
     Returns the same review structure as `before` and `after` in `surface_settle`, with all locations
     keyed by stable `point_id` and `face_id` plus `unresolved: bool`. Contact `region` accepts bare or
@@ -2872,7 +2907,9 @@ def vector_heat_field(
     region_attr: str | None = None,
     level: Literal["vertex", "corner"] = "vertex",
 ) -> NDArray[np.float32]:
-    """Interpolate sparse `(point_xyz, direction_xyz)` tangent constraints across a manifold surface.
+    """Spread a few given directions smoothly over a surface, as the flow of hair on a scalp.
+
+    Interpolate sparse `(point_xyz, direction_xyz)` tangent constraints across a manifold surface.
 
     Projects each constraint direction into the nearest surface vertex tangent plane and solves tangent
     transport via the Vector Heat Method. With `level="vertex"` (default), returns `(N_verts, 3)` unit
@@ -2918,7 +2955,9 @@ def scatter_points(  # noqa: PLR0913
     region_attr: str | None = None,
     seed: UInt64 = 0,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Scatter deterministic weighted Poisson-disk / blue-noise points on a manifold triangle surface.
+    """Spread points evenly over a surface, as roots for hair or places for studs.
+
+    Scatter deterministic weighted Poisson-disk / blue-noise points on a manifold triangle surface.
 
     Provide `count` (exact-count weighted sample elimination), `min_spacing_m` (strict spatial-hash
     Poisson-disk minimum spacing in metres), or both. Optional `density_attr` (nonnegative point or face
@@ -2947,7 +2986,9 @@ def scatter_points(  # noqa: PLR0913
 
 @query(id="heat_distance")
 def heat_distance(surface: Geometry, seeds: _Points) -> NDArray[np.float64]:
-    """Compute smooth geodesic distances from 3D `seeds` across a manifold surface via the Heat Method.
+    """Measure distances along a surface from given points, not through the air.
+
+    Compute smooth geodesic distances from 3D `seeds` across a manifold surface via the Heat Method.
 
     Each seed point is projected onto the nearest surface vertex. Returns `(N,)` non-negative distances
     in metres aligned with `surface.point["position"]`.
@@ -2965,7 +3006,9 @@ def heat_distance(surface: Geometry, seeds: _Points) -> NDArray[np.float64]:
 
 @query(id="tufted_fiedler")
 def tufted_fiedler(surface: Geometry) -> NDArray[np.float64]:
-    """Compute the normalized `[0, 1]` Fiedler scalar field via the tufted intrinsic Delaunay Laplacian.
+    """Get a value that runs from one end of a mesh to the other, as from root to tip of a hair strand without UVs.
+
+    Compute the normalized `[0, 1]` Fiedler scalar field via the tufted intrinsic Delaunay Laplacian.
 
     Supports open boundaries and non-manifold triangle surfaces; requires a single connected component.
 
@@ -3035,7 +3078,9 @@ def surface_trace_guides(  # noqa: PLR0913
     clearance_m: NonNegative = 0.002,
     obstacles: Sequence[Geometry] = (),
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Trace directed surface-hugging guide curves with lift profile and obstacle clearance.
+    """Grow hair guides along a scalp from given roots, lifted off it, along a direction field.
+
+    Trace directed surface-hugging guide curves with lift profile and obstacle clearance.
 
     Accepts `roots` either as an `(M, 3)` array or as a faceless point-cloud `Geometry` (such as the output
     of `surface.scatter_points`). When `roots` is a `Geometry`, carries per-root `region`, `curve_root_uv`,
@@ -3238,7 +3283,7 @@ def surface_grid_curves(  # noqa: PLR0913
     field_constraints: _FieldConstraints | None = None,
     field: Sequence[Vec3] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Cut a surface into strips, given as directed edge curves for `hair.hair_cards` and the `curve` algorithms.
+    """Cut a surface into strips for locks of hair, pleats or ribbons: curves for `hair_cards` that lie on it.
 
     Say which part of the surface each strip covers and where its tip lands. It then lies on the surface, faces out,
     takes its width from the surface and bends more towards its tip. Change the surface and every strip follows. This
@@ -3415,7 +3460,9 @@ def extract_strands(  # noqa: PLR0913
     fallback_thickness_m: Positive = 0.005,
     min_component_triangles: NonNegativeInt = 2,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
-    """Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh.
+    """Get hair curves from an existing hair mesh: the center line of each strand, to rebuild or restyle it.
+
+    Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh.
 
     Splits `geometry` into welded connected components (preserving UV seams), then runs a two-tier pipeline:
     - Tier 1 (monotonic UV): slices clean monotonic-UV strips or tubes along their longitudinal UV axis.
@@ -3486,7 +3533,9 @@ def _merge_cover_geometries(
 
 @register(id="curvature")
 def curvature(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
-    """Compute discrete signed mean curvature (`1/m`) and Gaussian curvature (`1/m^2`) as point attributes.
+    """Measure where and how strongly a surface curves, and whether it is a bulge or a hollow there.
+
+    Compute discrete signed mean curvature (`1/m`) and Gaussian curvature (`1/m^2`) as point attributes.
 
     Writes `point["mean_curvature"]` (`+` convex outward, `-` concave, `0` flat) and
     `point["gaussian_curvature"]` using polygon-native discrete operators so quads and n-gons stay
@@ -3523,7 +3572,9 @@ def coverage_raycast(
     region: str | None = None,
     max_distance_m: NonNegative = 0.05,
 ) -> dict[str, Any]:
-    """Cast outward surface rays from `base` (or one named `region`) against `cover_parts` to measure coverage.
+    """Check whether hair or clothes cover the skin: find a bald spot on the scalp or skin that shows through a gap.
+
+    Cast outward surface rays from `base` (or one named `region`) against `cover_parts` to measure coverage.
 
     For skin that shows where hair or cloth should hide it, such as a bald spot on a scalp.
     Pure read-only diagnostic returning `total_count`, `covered_count`, `uncovered_count`, `uncovered_ratio`,

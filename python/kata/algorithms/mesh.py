@@ -1,4 +1,4 @@
-"""Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliver and others) and queries."""
+"""Combine, cut, mirror, weld, name and check meshes; find crossings, holes and loose pieces."""
 
 import functools
 import itertools
@@ -63,7 +63,7 @@ def _eval_subd_boundary(geometry: Geometry, level: int) -> tuple[NDArray[Any], l
 
 @register(id="weld")
 def weld(geometry: Geometry, *, grid_m: Positive | None = None) -> tuple[Geometry, dict[str, Any]]:
-    """Weld split seams by merging points at equal positions or in the same grid cell into the first of them.
+    """Merge duplicate vertices: points at the same place become one, which also closes split seams.
 
     If a file left tiny gaps, give `grid_m` to compare positions rounded to the nearest multiple of that
     spacing on each axis. Points across a cell boundary stay separate, however close. Each group keeps
@@ -102,7 +102,9 @@ def weld(geometry: Geometry, *, grid_m: Positive | None = None) -> tuple[Geometr
 
 @register(id="flip_caps")
 def flip_caps(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
-    """Flip outer edges of interior three-face caps until none remain or caps repeat.
+    """Fix bad thin triangles: flip the edges of slivers (caps). The report names those that it has to leave.
+
+    Flip outer edges of interior three-face caps until none remain or caps repeat.
 
     Judges face quality on `rest` when present, else `position`. Keeps point rows, point IDs and face IDs;
     rewires only flipped faces and carries their corner attributes with each corner's point. Returns the updated
@@ -130,7 +132,7 @@ def flip_caps(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
 def flip_faces(
     geometry: Geometry, *, faces: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Turn faces over, so that they look the other way: reverse their winding and flip their normals.
+    """Turn inside-out faces the right way round: reverse their winding and flip their normals.
 
     For a part that `kata.render` says turns inward, or a piece that was made with its rows or sections the other way
     round. `faces` are stable IDs, names of regions, or a `Selector` expression; without it every face turns. Shape,
@@ -160,7 +162,9 @@ def flip_faces(
 
 @register(id="sheets")
 def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
-    """Connect named sample grids into one triangulated Geometry with station-based stable IDs.
+    """Turn grids of points that you computed into one mesh.
+
+    Connect named sample grids into one triangulated Geometry with station-based stable IDs.
 
     Down cross across faces out (unless reversed by `flip`; `mirror` reflects X in every state and corrects
     winding). `grids` maps each name to `{rows: [R, C, 3], states?: {name: [R, C, 3]}, uvs?: [R, C, 2], closed?,
@@ -179,7 +183,9 @@ def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
 
 @query(id="vertex_normals")
 def vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
-    """Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams.
+    """Get one smooth normal per vertex as an array, the same on both sides of a seam.
+
+    Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams.
 
     See also: `shading.recompute_normals`, `shading.transfer_proxy_normals`, `shading.outline_normals`.
     """
@@ -192,7 +198,7 @@ def _vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
 
 @query(id="boundary_loops")
 def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint64]]:
-    """Ordered stable point IDs of each closed open-boundary loop. UV seams are not boundaries.
+    """Find the holes and open edges of a mesh: point IDs of each loop, in order. UV seams are not counted.
 
     Merges equal positions first and names each merged point by its first row. Loops pass directly to `seam_check`
     and `seam_sync`; use `packing.id_rows(geometry.point["id"], loop)` to index point columns.
@@ -210,7 +216,7 @@ def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint64]]:
 def locate(
     geometry: Geometry, faces: str | Sequence[int | str] | selection.Selector | ArrayLike
 ) -> list[dict[str, Any]]:
-    """Tell which place of the model faces are, and how to look at it: for the IDs a report or a query gives.
+    """Tell what place on the model face IDs mean, and how to look at it: for the IDs from a report or a query.
 
     `faces` are stable IDs, as in `folded_face_ids` of `surface.subd_fit` or from `intersecting_faces`, names of
     face regions, or a `Selector` expression. The result has one entry for each patch of faces that touch, the largest
@@ -283,7 +289,7 @@ def locate(
 def intersecting_faces(
     a: Geometry, b: Geometry | None = None, *, touch: Finite | None = None
 ) -> dict[str, NDArray[np.uint64]]:
-    """Where a surface passes through itself, or through `b`: pairs of stable face IDs, each pair once.
+    """Find where a mesh passes through itself or through another one: pairs of face IDs, each pair once.
 
     `crossing` has the pairs that reach more than `touch` metres into each other, and `touching` the others. Give the
     IDs to `locate` to learn which place of the model they are and to see it.
@@ -307,7 +313,9 @@ def intersecting_pairs(  # noqa: PLR0913
     detail: bool = False,
     max_pairs: NonNegativeInt = 32,
 ) -> dict[str, Any]:
-    """Batched triangle intersection checks across named geometries, building each BVH once in parallel.
+    """Find which of many parts of a character intersect each other, in one call.
+
+    Batched triangle intersection checks across named geometries, building each BVH once in parallel.
 
     When `pairs` is None, checks every unique unordered pair `(a, b)` in sorted key order (plus `(a, a)` for each
     geometry when `self_check=True`). Explicit `pairs` may also include self-pairs `(a, a)`. Returns only pairs
@@ -368,7 +376,7 @@ def ray_hits(
     region: str | None = None,
     all_hits: bool = False,
 ) -> dict[str, NDArray[Any]]:
-    """Shoot rays `(origins, directions)` at a surface, or at one `face["region/<name>"]`, and say where they hit.
+    """Shoot rays at a mesh (raycast) and get where they hit, as to find the surface in front of a point.
 
     Each hit gives the input `ray` row, the XYZ `point`, `distance`, `normal` and stable polygon `face_id`
     (uint64) for `mesh.locate`. The `barycentric` weights refer to `triangle_row` (uint32) in the full
@@ -438,7 +446,7 @@ def seam_check(  # noqa: PLR0913
     partial: bool = False,
     expected_open_loops: NonNegativeInt | None = None,
 ) -> dict[str, Any]:
-    """Validate two open polygon geometries across an open boundary interface before welding.
+    """Check whether two open borders will weld cleanly: gaps, normals, UVs, weights.
 
     Extracts open polygon boundary loops when `loop_a` or `loop_b` is omitted, aligns full closed loops by
     default (`partial=False`), or inspects shared partial boundary chains when `partial=True` (for example a
@@ -500,7 +508,7 @@ def seam_sync(  # noqa: PLR0913
     transition_rings: NonNegativeInt = 1,
     max_distance_m: NonNegative = 0.02,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Fit the open border of `target` to that of `source`, closing the gap at a neck or wrist; no point or ID changes.
+    """Close the gap or step where two parts meet, as at a neck or wrist, by moving only one of them to the other.
 
     Performs one-sided synchronization (leaving `source` untouched): automatically pairs the closest open boundary
     loops (or uses `source_loop` / `target_loop`, each a named line, edge `Selector` expression, or ordered stable
@@ -594,7 +602,9 @@ def stitch_seam(  # noqa: PLR0913
     sync_uv_orientation: bool = True,
     check_subd: bool = False,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
-    """Align, blend, unify normals, skin weights and UV orientation, and weld or keep-split `part` onto `host`.
+    """Weld a part onto another along their open edges, as a hand to an arm, with matching normals, weights, UVs.
+
+    Align, blend, unify normals, skin weights and UV orientation, and weld or keep-split `part` onto `host`.
 
     Pairs open boundary loops automatically (or resolves explicit `host_loop` / `part_loop` named lines, edge
     `Selector` expressions, or stable point IDs) with manifold winding alignment, supporting 1:1 parity and `2^k`
@@ -686,7 +696,7 @@ def intersecting_faces_diff(
     *,
     touch: Finite | None = None,
 ) -> dict[str, Any]:
-    """Compare crossing and touching polygon face pairs before and after an edit by stable face ID.
+    """Tell which self-intersections or other crossings of a mesh an edit added and which it removed.
 
     Takes the pairs of `intersecting_faces` on both and partitions `crossing` and `touching` into `introduced`,
     `resolved`, and `inherited`.
@@ -731,7 +741,9 @@ def _cap_holes_sources(
 
 @register(id="cap_holes", point_sources=_cap_holes_sources)
 def cap_holes(geometry: Geometry, *, region: str = "cap") -> tuple[Geometry, dict[str, Any]]:
-    """Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding.
+    """Fill the holes of a mesh: close every open boundary loop with triangles.
+
+    Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding.
 
     Preserves all existing point, corner, face, edge and whole attributes, assigns fresh stable IDs to the
     added cap vertices and faces, and tags cap faces under `face["region/<region>"]`. A cap has its own normals and
@@ -804,7 +816,7 @@ def mirror(
     uv_mode: Literal["flip", "offset_u", "keep"] = "flip",
     swap_sides: bool = True,
 ) -> tuple[Geometry | Skeleton | Data, dict[str, Any]]:
-    """Make the other side: a right hand, foot, eye, ear or sleeve from the left one, with its skeleton and its names.
+    """Make the other side from one: a right hand, foot, eye, ear or sleeve from the left, with its skeleton and names.
 
     Mirror each value of the part and the results belong together as the originals did, without binding again:
 
@@ -947,7 +959,7 @@ def combine(  # noqa: PLR0913
     order: Sequence[str] | None = None,
     **parts: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Attach parts such as a head or hands to the open rims of a body, or join any meshes into one.
+    """Join meshes into one: attach a head, hands or other parts to a body and weld their open rims.
 
     To fit several parts already in place, name the host with `stitch`. Each part's closest pair of open rims
     must have equal counts. Opposite winding and the best cyclic shift determine the weld. Only those points
@@ -1057,7 +1069,7 @@ def _piece_rows(geometry: Geometry, *, split_seams: bool) -> tuple[list[list[int
 
 @query(id="pieces")
 def pieces(geometry: Geometry, *, split_seams: bool = False) -> list[dict[str, Any]]:
-    """List loose pieces of a polygon mesh (connected components), largest face count first.
+    """List the loose pieces of a mesh (connected components), the largest first.
 
     Each entry gives its zero-based `piece` number, counts of `faces` and point rows (`points`), and the
     bounding box `min_m` and `max_m` in metres. Equal counts are ordered by first point row. Faces meet at
@@ -1148,7 +1160,7 @@ def extract_faces(  # noqa: PLR0913
     pieces: NonNegativeInt | Sequence[int] | None = None,
     split_seams: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Keep selected faces, loose pieces or one side of a seam, or recover a welded part with its original IDs.
+    """Take a part off or out of a mesh: chosen faces, loose pieces, one side of a seam, or a part welded on before.
 
     Give `part` the name of an input to a tagged weld by `combine` to get its original point order and
     point and face IDs at the current positions, including the welded ring. Keep the face order and connectivity
@@ -1403,7 +1415,7 @@ def cull_faces(  # noqa: PLR0913
     tag_only: str | None = None,
     **more_covers: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Remove faces occluded behind one or more cover geometries, such as skin hidden under layered clothes.
+    """Delete the faces that nobody sees, such as skin hidden under clothes.
 
     Accepts a single `Geometry` or a sequence of `Geometry` objects via `cover`, and/or named cover slots via
     keyword arguments (for multi-cover `Character` recipes). Preserves polygon sizes, stable point/face IDs,
@@ -1543,7 +1555,7 @@ def tag_region(  # noqa: PLR0913
     all_points: bool = False,
     replace: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Name a line of edges or a group of faces, so that later steps can take the name for point, edge or face IDs.
+    """Name a group of faces or a line of edges (a region, like a vertex group), for later steps to take by name.
 
     What others call a vertex group, a selection set or an edge set.
 
@@ -1599,7 +1611,7 @@ def tag_region(  # noqa: PLR0913
 
 @register(id="set_deliver")
 def set_deliver(geometry: Geometry, *, deliver: bool) -> Geometry:
-    """Say whether a part is finished: `True` exports it, `False` keeps it out of every exported file.
+    """Leave a part out of exported files, such as a helper mesh (`False`), or mark it as finished (`True`).
 
     Without this, export leaves a part out only when the file would miss nothing (see `kata.export_glb`), and warns of
     one that may be a step on the way. It holds for the slot it is applied to, not for a part made from it later. It
@@ -1646,7 +1658,7 @@ def _classify_landmarks(
 def set_landmarks(
     geometry: Geometry, *, points: Mapping[str, int | str | selection.Selector | Sequence[float]]
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Name places on the surface by point ID, existing landmark, single-point name/selector, or closest XYZ.
+    """Name places on a mesh, such as the chin or the tip of the nose, by point ID, name or nearest position.
 
     Adds to `whole["landmarks"]` and replaces those of the same name. An unambiguous existing landmark name copies
     its exact face anchor (including face-interior landmarks); any other name or `Selector` expression must resolve to
@@ -1703,7 +1715,9 @@ def symmetry_map(
     center: Finite = 0.0,
     tolerance_m: Positive = 1e-4,
 ) -> dict[str, Any]:
-    """Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`.
+    """Find the twin of each point on the other side of a mesh, and check whether the mesh is symmetric.
+
+    Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`.
 
     Returns `{axis, center, tolerance_m, pairs, midline, unmatched, max_error_m, coverage}`, where `pairs` is a
     `(K, 2)` `uint64` array of `(positive_id, negative_id)` sorted by `positive_id`, and `midline` and `unmatched`
@@ -2104,7 +2118,9 @@ def repetition_report(  # noqa: PLR0913
     support: Geometry | None = None,
     mirror_plane: tuple[Sequence[float], float] | None = None,
 ) -> dict[str, Any]:
-    """Measure boundary extrema and compare ordered tracks at common arc-length stations.
+    """Measure whether repeated parts, such as pleats, locks or teeth, are even: spacing, width and turn of each.
+
+    Measure boundary extrema and compare ordered tracks at common arc-length stations.
 
     Supply orthogonal `axes=(along, across)` for boundary runs, tips, notches, within-run pitches and median deviations.
     `band` clips in along metres and `flat_eps` groups along plateaus. Supply named `tracks` with root-to-end

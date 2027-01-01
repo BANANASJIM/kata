@@ -1,4 +1,4 @@
-"""Part-agnostic directed-tree curve RMF resampling, spatial field deformation, and curve modifiers."""
+"""Style hair strands and other curves: braid, curl, clump, tie, smooth, resample."""
 
 from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Literal
@@ -81,7 +81,9 @@ def curl_noise_3d(  # noqa: PLR0913
     lacunarity: Positive = 2.0,
     gain: NonNegative = 0.5,
 ) -> NDArray[np.float32]:
-    """Evaluate deterministic RMS-normalized divergence-free 3D curl-noise vectors at `(N, 3)` positions.
+    """Get swirling noise vectors at given points, for messy hair or a flowing look.
+
+    Evaluate deterministic RMS-normalized divergence-free 3D curl-noise vectors at `(N, 3)` positions.
 
     Uses exact analytical derivatives of C2 quintic 3D Perlin (`"perlin"`, default) or C3 3D Simplex
     (`"simplex"`) potentials normalized to unit RMS (`rms(||v||) == 1.0`), returning `(N, 3)` finite
@@ -167,7 +169,9 @@ def curve_resample(  # noqa: PLR0913
     interpolation: Literal["linear", "catmull_rom", "cubic_bspline"] = "linear",
     recompute_normals: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Resample directed-tree curves along arc length with spline interpolation, curvature adaptation, and RMF.
+    """Give a hair curve or strand more points, or fewer, evenly spaced along it or closer together in the bends.
+
+    Resample directed-tree curves along arc length with spline interpolation, curvature adaptation, and RMF.
 
     Treats `degree != 2` vertices (roots, tips, branch junctions) as exact segment endpoints. Supports
     `interpolation` modes `"linear"` (piecewise linear), `"catmull_rom"` (exact interpolating centripetal
@@ -227,7 +231,9 @@ def curve_field_deform(  # noqa: PLR0913
     preserve_length: bool = True,
     transport: Literal["rmf", "none"] = "rmf",
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Deform directed-tree curves by shared Eulerian wave, 3D curl-noise, vortex, gravity, and radial fields.
+    """Bend hair strands or curves together with wind, waves, gravity, swirls or noise.
+
+    Deform directed-tree curves by shared Eulerian wave, 3D curl-noise, vortex, gravity, and radial fields.
 
     Evaluates fields from world position so adjacent curves deform coherently without tearing, weighted
     by a root-to-tip envelope pinning `u = 0` when `pin_root=True`. Supports `transport="rmf"` or `"none"`.
@@ -298,7 +304,9 @@ def curve_helix(  # noqa: PLR0913
     normal_mode: Literal["cone_tangent", "outward", "rmf"] | None = None,
     ribbon_bank_deg: Annotated[float, Range(ge=-180, le=180)] = 0.0,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Curl selected strands into single or multi-ribbon tapered drill helices in local RMF space.
+    """Curl hair: turn strands into ringlets, drill curls or spirals.
+
+    Curl selected strands into single or multi-ribbon tapered drill helices in local RMF space.
 
     Select an edge `region` or stable point `ids` to curl only those points. With `mirror=True`, right
     strands (`.R`, or negative X for unnamed sides) get the reflected curl, including phase, banking, and
@@ -380,7 +388,9 @@ def curve_braid(  # noqa: PLR0913
     seat_clearance_m: NonNegative = 0.0,
     surface: Geometry | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Weave unbranched spine curves into surface-seated, interlocked multi-strand braids in local RMF space.
+    """Braid hair: weave strands along a curve into a plait, a fishtail, a French braid or a rope twist.
+
+    Weave unbranched spine curves into surface-seated, interlocked multi-strand braids in local RMF space.
 
     Without more, a braid is as wide as its curve all along, its strands pack tightly against each other, and two of
     them cross again after one and a half widths, sooner where it is thinner. `tightness` packs strands
@@ -453,7 +463,9 @@ def curve_gather(  # noqa: PLR0913
     flare: Finite = 0.0,
     min_clearance_m: NonNegative = 0.0,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Gather selected curves into a ponytail or tied bundle at a fraction of each length or a shared plane.
+    """Gather hair into a ponytail, pigtails or a tied bundle.
+
+    Gather selected curves into a ponytail or tied bundle at a fraction of each length or a shared plane.
 
     Select an edge `region` or stable point `ids` to move only those points. With `mirror=True`, right
     strands (`.R`, or negative X for unnamed sides) pack separately around the reflected center and axis.
@@ -514,7 +526,9 @@ def curve_sub_strands(  # noqa: PLR0913
     seed: Int32 = 0,
     include_parents: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Generate secondary sub-strand curves offset in local RMF frame with deterministic 3D curl-noise jitter.
+    """Add thin flyaway strands beside each hair guide, for more detail.
+
+    Generate secondary sub-strand curves offset in local RMF frame with deterministic 3D curl-noise jitter.
 
     `jitter_frequency` must be positive when `jitter_amplitude_m` is nonzero.
     Pure curve-to-curve generator preserving segment boundaries and `edge["region/*"]` masks. Set
@@ -568,7 +582,9 @@ def curve_clump_bundle(  # noqa: PLR0913
     seed: Int32 = 0,
     include_lead: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Expand directed-tree curves into multi-blade bundles along continuous root-to-tip paths.
+    """Thicken each hair guide into a lock of several blades: a main one, side blades and thin ones below.
+
+    Expand directed-tree curves into multi-blade bundles along continuous root-to-tip paths.
 
     Traces continuous root-to-tip paths across Y-junctions, honors `curve_twist`, tapers staggered flank
     and liner tips smoothly to match the parent tip taper, and records blade roles in
@@ -626,7 +642,9 @@ def curve_resolve_overlap(  # noqa: PLR0913
     convergence_tol_m: NonNegative = 1e-5,
     transport: Literal["rmf", "none"] = "rmf",
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Resolve curve-to-curve overlaps with a deterministic BVH iterative PBD clearance solver.
+    """Push hair strands apart where they run through each other.
+
+    Resolve curve-to-curve overlaps with a deterministic BVH iterative PBD clearance solver.
 
     Uses arc-length same-tree adjacency (`arc_dist < (pi / 2) * (r1 + r2 + clearance)`) so dense thick
     curves never self-collide, true rotated anisotropic ribbon separation accounting for `curve_width`,
@@ -687,7 +705,9 @@ def curve_fair(  # noqa: PLR0913
     preserve_length: bool = True,
     transport: Literal["rmf", "none"] = "rmf",
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Fair directed-tree curves with an unconditionally stable SPD screened biharmonic solver.
+    """Smooth curves and hair guides: take out kinks and wobbles without changing the overall flow.
+
+    Fair directed-tree curves with an unconditionally stable SPD screened biharmonic solver.
 
     Solves `(M + alpha1 * L1 + alpha2 * L2) x = M x_orig` per maximal unbranched chain via exact
     pentadiagonal `L D L^T` factorization in float64, damping curvature oscillations while preserving
@@ -724,7 +744,9 @@ def curve_fair(  # noqa: PLR0913
 
 @query(id="curve_curvature")
 def curve_curvature(curves: Geometry) -> dict[str, Any]:
-    """Measure read-only discrete arc-length curvature diagnostics across every directed-tree curve chain.
+    """Find kinks and sharp bends in hair guides and other curves.
+
+    Measure read-only discrete arc-length curvature diagnostics across every directed-tree curve chain.
 
     Evaluates `kappa_i = 2 * sin(theta_i / 2) / s_bar_i` at every interior (`degree == 2`) vertex while
     cleanly ignoring roots, tips, and branch junctions. Returns global and per-chain `max_curvature`,
@@ -758,7 +780,9 @@ def curve_indent_by_collider(  # noqa: PLR0913
     preserve_length: bool = True,
     transport: Literal["rmf", "none"] = "rmf",
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Press directed curves inward toward an impenetrable backing `surface` beneath external `pressers`.
+    """Press hair in where a headband, hat, ribbon or strap sits on it.
+
+    Press directed curves inward toward an impenetrable backing `surface` beneath external `pressers`.
 
     Respects `min_surface_clearance_m`, compresses `curve_thickness` smoothly across the contact band by
     `thickness_compress`, optionally adds a smooth outward `shoulder_bulge` just outside the contact rim,
@@ -816,7 +840,9 @@ def curve_wrap_surface(  # noqa: PLR0913
     tuck_depth_m: NonNegative = 0.0,
     tuck_u: Annotated[float, Range(gt=0, le=0.5)] = 0.18,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Wrap uniformly angularly spaced spiral/loop curves around a target manifold shell `surface`.
+    """Wind ribbons, straps or strands around a leg, an arm or another part.
+
+    Wrap uniformly angularly spaced spiral/loop curves around a target manifold shell `surface`.
 
     Produces `in_degree <= 1` directed curves with coherent outward `curve_normal`, `curve_group`, and
     `curve_structure` tags, optional inward tip tuck (`tuck_depth_m`), and strict non-penetration above
@@ -876,7 +902,9 @@ def curve_knot(  # noqa: PLR0913
     seat_offset_m: NonNegative = 0.0,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Generate parametric folded-loop, rosette, figure-eight, torus-coil, or bun directed-tree curves.
+    """Make a ribbon bow, a rosette, a knot or a hair bun from curves.
+
+    Generate parametric folded-loop, rosette, figure-eight, torus-coil, or bun directed-tree curves.
 
     Produces clean `in_degree <= 1` ribbon curve bundles with coherent outward `curve_normal`, banked
     `curve_twist`, crest-weighted `curve_width` / `curve_thickness`, and `curve_group` / `curve_structure` /
@@ -925,7 +953,9 @@ def interpolate_guides(  # noqa: PLR0913
     length_jitter: Annotated[float, Range(ge=0, lt=1)] = 0.0,
     seed: UInt64 = 0,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Interpolate guide curves onto scattered `roots` via group-isolated kNN in local surface tangent frames.
+    """Fill in many hair strands between a few guide curves.
+
+    Interpolate guide curves onto scattered `roots` via group-isolated kNN in local surface tangent frames.
 
     Never bridges across different `group_attr` partitions. Writes `point["guide_index"]` (`int32`),
     `point["guide_weight"]` (`float32`), `point["curve_u"]` (`float32`), and propagates `group_attr`
@@ -977,7 +1007,9 @@ def clump(  # noqa: PLR0913
     preserve_length: bool = True,
     seed: UInt64 = 0,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Apply generic multi-level hierarchical curve clumping with profile ramp, twist, and group isolation.
+    """Clump hair strands into tufts that meet at the tips, at several levels.
+
+    Apply generic multi-level hierarchical curve clumping with profile ramp, twist, and group isolation.
 
     Pulls each curve toward its assigned clump center along `clump_profile` (`[(u, weight), ...]`,
     defaulting to `[(0.0, 0.0), (0.35, 0.45), (0.85, 0.85), (1.0, 0.98)]` so roots remain pinned).
@@ -1027,7 +1059,9 @@ def align_normal(  # noqa: PLR0913
     min_inner_clearance_m: NonNegative | None = None,
     max_outer_clearance_m: NonNegative | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Align `point["curve_normal"]` to `surface` outward normals blended along `curve_u` into Wang 2008 RMF.
+    """Turn hair strands to face away from the head, flat at the root and free towards the tip.
+
+    Align `point["curve_normal"]` to `surface` outward normals blended along `curve_u` into Wang 2008 RMF.
 
     Uses BVH closest-point queries against `surface`, blending strongly near the root (`align_profile`
     defaults to `[(0.0, 1.0), (0.35, 1.0), (0.6, 0.3), (1.0, 0.0)]`) and relaxing smoothly into RMF

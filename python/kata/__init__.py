@@ -10,6 +10,8 @@ from __future__ import annotations
 import functools as _functools
 import inspect as _inspect
 import json as _json
+import re as _re
+import sys as _sys
 import warnings as _warnings
 import zipfile as _zipfile
 from dataclasses import replace
@@ -195,6 +197,7 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
     "pending",
     "parts",
     "made_into",
+    "making",
     "connections",
 )
 
@@ -278,6 +281,7 @@ def _core_type_api() -> tuple[tuple[str, Any, bool], ...]:
         ("Library.add", Library.add, True),
         ("Library.get", Library.get, True),
         ("Library.ids", Library.ids, True),
+        ("Library.versions", Library.versions, True),
         ("kata.Geometry", Geometry, False),
         ("Geometry.polygons", Geometry.polygons, False),
         ("Geometry.replace", Geometry.replace, True),
@@ -288,16 +292,20 @@ def _core_type_api() -> tuple[tuple[str, Any, bool], ...]:
         ("kata.Picture", Picture, False),
         ("Picture.save", Picture.save, True),
         ("Picture.pick", Picture.pick, True),
+        ("Picture.points_at", Picture.points_at, True),
+        ("Picture.parts_at", Picture.parts_at, True),
         ("kata.Sheet", Sheet, False),
         ("Sheet.save", Sheet.save, True),
         ("Sheet.pick", Sheet.pick, True),
         ("Sheet.mask", Sheet.mask, True),
+        ("kata.Receipt", Receipt, False),
         ("kata.At", At, False),
         ("kata.Live", Live, False),
         ("kata.core.recipe.Recipe", Recipe, False),
         ("Recipe.replace", Recipe.replace, True),
         ("Recipe.insert", Recipe.insert, True),
         ("kata.core.recipe.Step", Step, False),
+        ("kata.core.recipe.Use", Use, False),
     )
 
 
@@ -367,33 +375,28 @@ def _known_modules(*, include_api: bool) -> tuple[set[str], list[str]]:
     return full_mods, sorted(short_alg_mods)
 
 
-def _entry_fields(entry: Algorithm | Query) -> _search.Fields:
-    module = entry.function.__module__.rsplit(".", 1)[-1]
-    return f"{entry.id} {entry.function.__name__}", entry.summary, f"{module}\n{_inspect.getdoc(entry.function) or ''}"
-
-
-def _api_fields(name: str, obj: Any) -> _search.Fields:
-    target = _api_doc_target(obj)
-    return name.removeprefix("kata."), algorithm.doc_summary(target), _inspect.getdoc(target) or ""
-
-
 def _entry_matches(entry: Algorithm | Query, *, module: str | None, value_cls: type | None) -> bool:
     return _module_matches(entry.function.__module__, module) and (value_cls is None or value_cls in entry.input_types)
 
 
-def _summary_entry(entry: Algorithm | Query) -> dict[str, str]:
+def _catalog(*, module: str | None = None, value_cls: type | None = None) -> dict[str, Algorithm | Query]:
+    """The built-in steps and queries by the name that calls them, as `hair.hair_cards`."""
+    entries: list[Algorithm | Query] = [*_latest_algorithms(), *(QUERIES[name] for name in sorted(QUERIES))]
     return {
-        "id": entry.id,
-        "module": entry.function.__module__,
-        "fn": entry.function.__name__,
-        "summary": entry.summary,
+        f"{entry.function.__module__.rsplit('.', 1)[-1]}.{entry.id}": entry
+        for entry in entries
+        if _entry_matches(entry, module=module, value_cls=value_cls)
     }
 
 
-def _validate_catalog_filters(*, module: str | None, search: str | None, summary: bool) -> None:
-    if not isinstance(summary, bool):
-        message = f"summary must be a bool, got {type(summary).__name__}"
-        raise Refused(message)
+def _search_entry(name: str, target: Any) -> _search.Entry:
+    """What is searched. The name of another tool in a summary says nothing of this one, so it is left out."""
+    tools = {id for id, _ in TABLE} | QUERIES.keys()
+    summary = _re.sub(r"`(\w+)`", lambda found: "" if found[1] in tools else found[0], algorithm.doc_summary(target))
+    return _search.Entry(name.rpartition(".")[2], summary, _inspect.getdoc(target) or "")
+
+
+def _validate_catalog_filters(*, module: str | None, search: str | None) -> None:
     if module is not None and not isinstance(module, str):
         message = f"module must be a str or None, got {type(module).__name__}"
         raise Refused(message)
@@ -414,41 +417,92 @@ def _validate_catalog_filters(*, module: str | None, search: str | None, summary
             raise Refused(message)
 
 
-def _spec_catalog(
-    *,
-    module: str | None,
-    wanted: str | None,
-    input_type: str | None,
-    summary: bool,
-) -> dict[str, Any]:
-    _validate_catalog_filters(module=module, search=wanted, summary=summary)
-    if not summary and module is None and wanted is None and input_type is None:
-        return {"steps": sorted({name for name, _ in TABLE}), "queries": sorted(QUERIES)}
+def _spec_overview() -> dict[str, Any]:
+    modules: dict[str, dict[str, Any]] = {}
+    for name, entry in sorted(_catalog().items()):
+        about = algorithm.doc_summary(_sys.modules[entry.function.__module__])
+        modules.setdefault(name.removesuffix(f".{entry.id}"), {"about": about, "tools": []})["tools"].append(entry.id)
+    return {
+        "next": (
+            "kata.spec(search='what you want to do') finds a tool, kata.spec(module='hair') lists one module, "
+            "kata.spec('hair.hair_cards') explains one tool, kata.spec('api') lists Character, Library and the rest."
+        ),
+        "modules": modules,
+        "api": [name for name, _, _ in _all_api_targets()],
+    }
+
+
+def _spec_listing(*, module: str | None, input_type: str | None) -> dict[str, list[dict[str, str]]]:
+    _validate_catalog_filters(module=module, search=None)
+    listed = _catalog(module=module, value_cls=_resolve_input_type(input_type))
+    return {
+        kind: [{"name": name, "summary": entry.summary} for name, entry in listed.items() if isinstance(entry, cls)]
+        for kind, cls in (("steps", Algorithm), ("queries", algorithm.Query))
+    }
+
+
+def _spec_search(question: str, *, module: str | None = None, input_type: str | None = None) -> dict[str, Any]:
+    _validate_catalog_filters(module=module, search=question)
     value_cls = _resolve_input_type(input_type)
-    steps = {e.id: e for e in _latest_algorithms() if _entry_matches(e, module=module, value_cls=value_cls)}
-    queries = {
-        name: QUERIES[name]
-        for name in sorted(QUERIES)
-        if _entry_matches(QUERIES[name], module=module, value_cls=value_cls)
-    }
-    if wanted is None:
-        return {
-            "steps": [_summary_entry(entry) for entry in steps.values()],
-            "queries": [_summary_entry(entry) for entry in queries.values()],
+    targets = {name: entry.function for name, entry in _catalog(module=module, value_cls=value_cls).items()}
+    if value_cls is None:
+        api = {name: _api_doc_target(obj) for name, obj, _ in _all_api_targets()}
+        targets |= {name: obj for name, obj in api.items() if _module_matches(getattr(obj, "__module__", ""), module)}
+    found = _search.rank(question, {name: _search_entry(name, target) for name, target in targets.items()})
+    told = [
+        {"name": name, "summary": algorithm.doc_summary(targets[name])} | ({"match": match} if match else {})
+        for name, match in found.best.items()
+    ]
+    result: dict[str, Any]
+    if found.absent:
+        result = {
+            "found": [],
+            "absent": found.absent,
+            "nearest": told,
+            "next": "Kata leaves out what `absent` says. If you meant something else, see `nearest` or use other words",
         }
-    api = {
-        name: (obj, drop_self)
-        for name, obj, drop_self in _all_api_targets()
-        if value_cls is None and _module_matches(getattr(_api_doc_target(obj), "__module__", ""), module)
+    elif found.answered:
+        name = told[0]["name"]
+        result = {
+            "found": told,
+            "next": f"kata.spec({name!r}) explains it, kata.spec({name!r}, search='...') finds a part of its text",
+        }
+    else:
+        result = {
+            "found": [],
+            "nearest": told,
+            "next": (
+                "No tool has most of these words, which does not mean that there is none. Look at `nearest`, search "
+                "again in other words, or see kata.spec() for all modules"
+            ),
+        }
+    if found.unknown:
+        result["unknown"] = found.unknown
+    return result
+
+
+def _spec_catalog(*, module: str | None, search: str | None, input_type: str | None, summary: bool) -> dict[str, Any]:
+    if search is not None:
+        return _spec_search(search, module=module, input_type=input_type)
+    if summary or module is not None or input_type is not None:
+        return _spec_listing(module=module, input_type=input_type)
+    return _spec_overview()
+
+
+def _spec_part(
+    id: str | Algorithm | Asset, version: int | None, library: Library | None, question: str
+) -> dict[str, Any]:
+    full = _spec_one(id, version, library)
+    if not full.get("doc"):
+        message = f"{id!r} has no docstring to search; call kata.spec({id!r})"
+        raise Refused(message)
+    name = full.get("id") or full["name"]
+    return {
+        "name": name,
+        "signature": full["signature"],
+        "found": _search.closest_passages(question, full["doc"]),
+        "next": f"kata.spec({name!r}) has the start of the text and the parameters",
     }
-    fields = {id: _entry_fields(entry) for id, entry in (steps | queries).items()}
-    found, unknown = _search.rank(wanted, fields | {name: _api_fields(name, obj) for name, (obj, _) in api.items()})
-    result: dict[str, Any] = {
-        "steps": [_summary_entry(steps[key]) for key in found if key in steps],
-        "queries": [_summary_entry(queries[key]) for key in found if key in queries],
-        "api": [_api_entry(key, api[key][0], drop_self=api[key][1]) for key in found if key in api],
-    }
-    return result | ({"unknown": unknown} if unknown else {})
 
 
 def _api_aliases(canonical: str) -> set[str]:
@@ -553,18 +607,82 @@ def _spec_id(id: str, version: int | None, library: Library | None) -> dict[str,
             message = f"query {id!r} is not versioned; omit version"
             raise Refused(message)
         return QUERIES[id].spec
-    if found_api := _spec_api_item(id, version):
-        return found_api
-    if found_qual := _spec_qualified(id, version):
-        return found_qual
-    if found := _spec_library_id(id, version, library):
-        return found
+    named = _spec_api_item(id, version) or _spec_qualified(id, version) or _spec_library_id(id, version, library)
+    if named:
+        return named
+    if fields := _spec_type(id):
+        return fields
+    return _spec_by_words(id, version, library)
+
+
+def _spec_type(name: str) -> dict[str, Any] | None:
+    """The fields of a mapping that built-in tools take, such as `SubdStageSpec`."""
+    using = {tool: entry.spec["schemas"] for tool, entry in _catalog().items() if name in entry.spec.get("schemas", {})}
+    if not using:
+        return None
+    return {"name": name, "kind": "type", "fields": next(iter(using.values()))[name], "used_by": list(using)}
+
+
+def _spec_by_words(id: str, version: int | None, library: Library | None) -> dict[str, Any]:
+    """What plain words find. A name that nothing has is refused, with what comes close."""
     names = {name for name, _ in TABLE} | QUERIES.keys() | {name for name, _, _ in _all_api_targets()}
-    message = (
-        f"unknown algorithm, query, or API {id!r}; call kata.spec() or kata.spec('api') to list built-ins, "
-        "or pass library=..."
-    ) + _search.suggestions(id, names)
+    close = _search.suggestions(id, names | set(library.ids() if library else ()))
+    message = f"nothing is named {id!r}.{close}"
+    if "/" in id and library is None:
+        message += " It looks like the id of a Library asset: pass library=..."
+        raise Refused(message)
+    result = _spec_search(id) if _search.wanted(id) else {"found": [], "nearest": []}
+    if result["found"] and version is None and library is None and "_" not in id and "." not in id:
+        return result
+    near = "".join(f"\n  {entry['name']}: {entry['summary']}" for entry in (result["found"] or result["nearest"])[:3])
+    message += " kata.spec(search='what you want to do') finds a tool by words." + (
+        f" Nearest by the words in it:{near}" if near else ""
+    )
     raise Refused(message)
+
+
+def _spec_one(id: str | Algorithm | Asset, version: int | None, library: Library | None) -> dict[str, Any]:
+    if isinstance(id, Algorithm):
+        if version is not None and version != id.version:
+            message = f"algorithm {id.id!r} is version {id.version}, not {version}"
+            raise Refused(message)
+        return id.spec
+    if isinstance(id, Asset):
+        return _spec_asset(id, version, library)
+    if isinstance(id, str):
+        return _spec_id(id, version, library)
+    message = f"expected an algorithm id, query id, Algorithm, Asset or None, got {type(id).__name__}"
+    raise Refused(message)
+
+
+# A longer docstring is cut at the end of a sentence or list item.
+_DOC_LETTERS = 3000
+
+
+def _brief(full: dict[str, Any]) -> dict[str, Any]:
+    """A spec without what can be asked for by itself: the end of a long docstring, and the types inside of types."""
+    out = dict(full)
+    name = full.get("id") or full.get("name")
+    doc = full.get("doc") or ""
+    if len(doc) > _DOC_LETTERS:
+        kept = doc[: max(doc.rfind(end, 0, _DOC_LETTERS) for end in ("\n\n", "\n- ", ".\n", ". ")) + 1].rstrip()
+        out["doc"] = kept
+        rest = doc[len(kept) :]
+        unsaid = [name for name in (*full.get("inputs", ()), *full.get("parameters", ())) if f"`{name}" not in kept]
+        later = [name for name in unsaid if f"`{name}" in rest] + _re.findall(r"(?m)^\s*- `(\w+)", rest)
+        about = f" about {', '.join(dict.fromkeys(later))} and more" if later else ""
+        out["more"] = (
+            f"{len(rest)} more letters{about}: kata.spec({name!r}, search='...') finds the part about something, "
+            "help() on the function prints all"
+        )
+    if "schemas" in full and full["module"].startswith("kata.algorithms."):
+        schemas = full["schemas"]
+        fields = " ".join(field["type"] for schema in schemas.values() for field in schema.values())
+        inner = [name for name in schemas if _re.search(rf"\b{name}\b", fields)]
+        out["schemas"] = {name: schema for name, schema in schemas.items() if name not in inner}
+        if inner:
+            out["types"] = f"{', '.join(inner)}: kata.spec({inner[0]!r}) lists the fields of one"
+    return out
 
 
 def spec(  # noqa: PLR0913
@@ -577,23 +695,28 @@ def spec(  # noqa: PLR0913
     input_type: str | None = None,
     summary: bool = False,
 ) -> Any:
-    """Inspect one algorithm, query, API function/method, shared recipe, `'api'`, or filter the built-in catalog.
+    """Find a tool for what you want to do, list all that are available, or explain one: parameters, ranges, docstring.
 
-    Catalog modes (`id=None`):
-    - `kata.spec()` (`summary=False`, no filters): compact `{"steps": [id, ...], "queries": [id, ...]}`.
-    - `kata.spec(summary=True)` or filtered by `module=` / `input_type=`: `{id, module, fn, summary}` entries.
-    - `kata.spec(search="...")`: what you want to do, in a few words. Best first, `{"steps", "queries", "api"}` entries
-      that share any of the words, and under `unknown` the words that nothing here uses, with the nearest it does.
-      The words are English.
+    To find and list:
+    - `kata.spec(search="push clothes out of the skin")`: a few English words. Under `found` up to 6 tools, best first,
+      each with its `summary` and, where the summary does not tell, the `match` in its text. `unknown` has the words
+      that nothing here uses, with the nearest it does. If none clearly matches, `found` is empty and `nearest` has
+      those that share words with it: that does not mean that there is no tool. `absent` says what Kata leaves out.
+      `module` and `input_type` narrow the search.
+    - `kata.spec()`: every module with what it is about and the names of its tools.
+    - `kata.spec(module="hair")`, `kata.spec(input_type="Skeleton")`, `kata.spec(summary=True)`: the steps and queries
+      of a module, those that take a type of value, or all, each with its summary.
 
-    Single lookup (`id` given): accepts a step/query id (`"recompute_normals"` or `"shading.recompute_normals"`),
-    an API name (`"export_vrm"`, `"external.read"`, `"Library.add"`, `"Geometry.polygons"`, `"Character.apply"`,
-    `"register"`), `"api"`, or an `Algorithm`/`Asset` (pass `library=` to look up Library assets by id).
+    To explain one, `id` is a step or query (`"recompute_normals"` or `"shading.recompute_normals"`), an API name
+    (`"export_vrm"`, `"external.read"`, `"Library.add"`, `"Geometry.polygons"`, `"Character.apply"`, `"register"`),
+    `"api"`, or an `Algorithm`/`Asset` (pass `library=` to look up Library assets by id). Words that name nothing are
+    searched for. `kata.spec("subd_fit", search="mirror")` gives only the parts of a long docstring about something.
 
     A step or query lists declared numeric ranges and Literal choices under `parameters`, in `range` and `options`.
     A range applies to every number, including sequence items and mapping values. Square brackets include an
-    endpoint and parentheses exclude it. Checked floats must be finite. Look under `schemas` for the ranges of
-    individual fields of a TypedDict.
+    endpoint and parentheses exclude it. Checked floats must be finite. `schemas` has the fields of a mapping
+    that a parameter takes, and `types` names those inside of it: `kata.spec("SubdStageSpec")` lists the fields of one.
+    A long docstring ends early, and `more` says so. `registered(id).spec` in `kata.core.algorithm` has everything.
 
     `kata.spec("standard")` lists the standard names: the part slots (`head/face`, `eye/iris`), joints, expressions and
     landmarks a finished character uses. Export reads parts, joints and morphs by them without a mapping.
@@ -602,26 +725,17 @@ def spec(  # noqa: PLR0913
     if not isinstance(summary, bool):
         message = f"summary must be a bool, got {type(summary).__name__}"
         raise Refused(message)
-    has_filters = summary or module is not None or search is not None or input_type is not None
-    if id is not None and has_filters:
-        message = "module, search, input_type, and summary filters can only be used when id is None"
+    if id is not None and (summary or module is not None or input_type is not None):
+        message = "module, input_type, and summary filters can only be used when id is None"
         raise Refused(message)
-    if isinstance(id, Algorithm):
-        if version is not None and version != id.version:
-            message = f"algorithm {id.id!r} is version {id.version}, not {version}"
-            raise Refused(message)
-        return id.spec
-    if isinstance(id, Asset):
-        return _spec_asset(id, version, library)
     if id is None:
         if version is not None:
             message = "pass an algorithm id when naming a version"
             raise Refused(message)
-        return _spec_catalog(module=module, wanted=search, input_type=input_type, summary=summary)
-    if isinstance(id, str):
-        return _spec_id(id, version, library)
-    message = f"expected an algorithm id, query id, Algorithm, Asset or None, got {type(id).__name__}"
-    raise Refused(message)
+        return _spec_catalog(module=module, search=search, input_type=input_type, summary=summary)
+    if search is not None:
+        return _spec_part(id, version, library, search)
+    return _brief(_spec_one(id, version, library))
 
 
 def _cached_step_count(character: Character, *, exclude: Collection[str] = ()) -> int:
@@ -732,7 +846,9 @@ def save(
     cache: Literal["reachable", "all", "none"] = "reachable",
     store: str | Path | None = None,
 ) -> Receipt:
-    """Write a character atomically in the native format and return a `Receipt` summarizing the build or diff.
+    """Save a character to disk, in a folder, and tell what changed since it was last saved there.
+
+    Write a character atomically in the native format and return a `Receipt` summarizing the build or diff.
 
     When `folder` already contains a saved `recipe.json` whose prior outputs are cached for this Kata version,
     returns a slot-level diff `Receipt` against that prior build without running any old algorithms; otherwise
@@ -743,8 +859,14 @@ def save(
     - `"all"`: every entry currently in `character.store.cache`;
     - `"none"`: an empty cache.
 
+    The folder can be opened elsewhere, also without its cache: `open` then runs the steps again. What it does not hold
+    are the assets of the Library. To take a character to another machine, take the Library folder with it. Without
+    that, a shared recipe (`Character.use`) is refused, and a step that reads an asset or has its code in the Library
+    stays pending unless `Character.freeze` has stored its value, which the folder does hold.
+
     When `store` is given, `recipe.json` is written to `folder` while `arrays/`, `blobs/`, `kept/`, and `cache/`
-    are written additively to `store`, allowing multiple characters to share one content-addressed store.
+    are written additively to `store`, allowing multiple characters to share one content-addressed store. It has to go
+    along with the folder.
     """
     if cache not in ("reachable", "all", "none"):
         message = f"unknown cache mode {cache!r}; expected 'reachable', 'all', or 'none'"
@@ -774,7 +896,9 @@ def open(
     store: str | Path | None = None,
     cache: str | Path | bool | None = "auto",
 ) -> Character:
-    """Read a character saved by `save` (from `store` when shared). Cached steps do not run again.
+    """Load a saved character. Cached steps do not run again.
+
+    Read a character saved by `save` (from `store` when shared). Cached steps do not run again.
 
     `cache` layers a persistent disk cache (`"auto"`, a folder path, or `False`/`None` to use only the saved
     folder's cache). Steps that are pending here are told as a `StepWarning`, with how to go on. Refused when a
@@ -808,7 +932,9 @@ def gc(  # noqa: PLR0913
     include_arrays: bool = False,
     include_kept: bool = False,
 ) -> dict[str, int]:
-    """Collect unreferenced cache refs, expired build stamps, and orphaned blobs in a native store.
+    """Free disk space: delete cached results that no saved character needs.
+
+    Collect unreferenced cache refs, expired build stamps, and orphaned blobs in a native store.
 
     By default (`include_arrays=False, include_kept=False`), only prunes `cache/` and unreferenced `blobs/*.npz`
     while respecting the `min_age_seconds` grace window on file mtimes so concurrent writers never race with GC.
@@ -838,7 +964,9 @@ def compare(
     before: Character | Mapping[str, Value],
     after: Character | Mapping[str, Value],
 ) -> Receipt:
-    """Compare two characters (or value mappings) and return a `Receipt` of slot and attribute differences.
+    """Tell what changed between two versions of a character, or because of an edit: slots, attributes, warnings.
+
+    Compare two characters (or value mappings) and return a `Receipt` of slot and attribute differences.
 
     Between two characters it also tells the warnings one has and the other has not, as `warnings_added` and
     `warnings_removed`. A mapping has no steps, so nothing is known of its warnings.
@@ -890,7 +1018,9 @@ def export_glb(
     spring_bones: Data | Mapping[str, Any] | None = None,
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
 ) -> tuple[bytes, dict[str, Any]]:
-    """Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report.
+    """Export a character as GLB (glTF) for Blender, Unity, Godot or the web, with a report of what was lost.
+
+    Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report.
 
     A part of a character stays only when the file would miss nothing: it is bare (no material, weights or morphs) and
     another part was made from it, or it was copied in place into a slot that is still the same part, with its faces,
@@ -942,7 +1072,10 @@ def export_vrm(  # noqa: PLR0913
     look_at_ranges: float | Mapping[str, float] | None = None,
     first_person: Mapping[str, io_export.FirstPersonType] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
+    """Export a character as VRM 1.0 for VTuber and VR apps, with a report of what was lost.
+
+    Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
+    VRChat reads no VRM files: its avatars are built in Unity, from this file with a converter or from `export_glb`.
 
     Which parts and skeleton leave is as in `export_glb`. Standard names need no `mapping`: without `bones` in it each
     joint named by the Kata standard is that bone. Without `expressions` each morph named by a standard expression
@@ -1006,7 +1139,10 @@ def export_mtlx(
     *,
     image_files: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, str], dict[str, Any]]:
-    """Export materials from a character or value mapping to standard `open_pbr_surface` `.mtlx` XML."""
+    """Export the materials of a character as MaterialX (`.mtlx`).
+
+    Export materials from a character or value mapping to standard `open_pbr_surface` `.mtlx` XML.
+    """
     return io_export.export_mtlx(_values(target), origin=_origin(target), image_files=image_files)
 
 
@@ -1020,7 +1156,9 @@ def export_usd(  # noqa: PLR0913
     drivers: Data | Mapping[str, Any] | None = None,
     include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Export a character or value mapping to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report.
+    """Export a character as OpenUSD (`.usdz`, `.usda`, `.usdc`, `.usd`), for Blender, Houdini or Omniverse.
+
+    Export a character or value mapping to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report.
 
     `format` is inferred from `path`'s suffix or defaults to `"usdz"` when `path` is None; when `path` is given,
     writes the stage (plus companion textures for non-USDZ formats) to disk as well as returning the bytes.
@@ -1052,7 +1190,7 @@ def map_for_export(
     *,
     look_at: Literal["auto", "expression", "bone"] = "auto",
 ) -> tuple[dict[str, Value], dict[str, Any]]:
-    """What an export would hold, for `kata.render`: the parts and skeleton, with materials as it shows them.
+    """Preview an export with `kata.render`: the parts, skeleton and materials as the file would hold them.
 
     VRM previews read the in-memory export, including its T-pose, material splits and spring checks. Split parts
     use `part/<exported name>`. The report maps each name to its source slot. Preview also works before all
@@ -1062,7 +1200,7 @@ def map_for_export(
 
 
 def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: Data | None = None) -> dict[str, Value]:
-    """The values with every part that has weights moved to a posed skeleton, for `kata.render`.
+    """Show a skinned character in a pose, for `kata.render`: every part with weights moves with the skeleton.
 
     A Character omits hidden parts, intermediate meshes and saved poses. The supplied skeleton's bind pose
     identifies samples even when the character holds several rigs. Use
@@ -1190,7 +1328,10 @@ def export(  # noqa: PLR0913
     first_person: Mapping[str, io_export.FirstPersonType] | None = None,
     include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
-    """Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD."""
+    """Export a character to a file for a game engine, Blender or a VRM app: glTF, VRM, USD or MaterialX.
+
+    Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD.
+    """
     values, origin = _values(target), _origin(target)
     if format == "vrm1" or isinstance(format, Path):
         return io_export.export_vrm(

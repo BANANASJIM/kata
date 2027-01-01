@@ -1,4 +1,4 @@
-"""Changing where points are."""
+"""Move points, smooth, symmetrize, keep morphs, save and replay detail."""
 
 import math
 from collections.abc import Mapping, Sequence
@@ -40,7 +40,9 @@ def set_stiffness(  # noqa: PLR0913
     far_m: Positive = 0.025,
     mode: Literal["replace", "max", "min", "add"] = "max",
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Set point stiffness from 0 (fully compliant, the default field) to 1 (rigid).
+    """Keep areas rigid, such as buttons or a collar, while the rest deforms: from 0 (free) to 1 (rigid).
+
+    Set point stiffness from 0 (fully compliant, the default field) to 1 (rigid).
 
     Choose a face `region`, stable point `ids`, or proximity to one or more surfaces with `near`.
     Omit all three for a uniform edit. `replace`, `max`, `min` and saturating `add` act on the
@@ -132,7 +134,7 @@ def _parse_transform_matrix(matrix: Any) -> NDArray[np.float64]:
 
 @register(id="transform", parallel=True)
 def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> Geometry:
-    """Move every point by a 4 by 4 matrix (row-major, applied to column vectors).
+    """Scale, rotate or move a whole mesh by a 4 by 4 matrix (row-major, applied to column vectors).
 
     Transforms `point["morph/*"]`, `point["hinge"]`, `corner["tangent"]`, and `point["tangent"]` (flipping handedness
     `w` on reflections) by the linear part and renormalizes `point["normal"]`, `corner["normal"]`,
@@ -184,7 +186,7 @@ def _morph_sources(
 
 @register(id="morph", point_sources=_morph_sources)
 def morph(geometry: Geometry, **shapes: Geometry) -> tuple[Geometry, dict[str, Any]]:
-    """Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, any blendshape.
+    """Save another shape of a mesh as a shape key (blendshape, morph), such as a viseme, a blink or a fist.
 
     Each keyword is the name of a morph and gives the whole shape at weight 1. Make that shape with any tool from the
     same geometry, in a slot of its own: a pull, a transform, a sculpt, another loft of the same sections. The morph is
@@ -307,7 +309,9 @@ def _capture_pairs(before: Geometry, after: Geometry, match: str) -> list[tuple[
 def capture_offset(
     before: Geometry, after: Geometry, *, match: Literal["auto", "id", "topology"] = "auto"
 ) -> dict[str, Any]:
-    """Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors.
+    """Save the difference between two shapes of a mesh, such as an edit made in Blender, to replay it with `offset`.
+
+    Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors.
 
     Matches points by stable `point["id"]` when preserved (`match="id"` or `"auto"`), or falls back to
     row-for-row matching on identical topology (`match="topology"` or `"auto"` when an external tool stripped
@@ -533,7 +537,7 @@ def offset(  # noqa: PLR0913
     transport: Literal["surface", "vertex"] = "vertex",
     folds: Mapping[str, float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Move chosen points, named by stable ID, each by its own delta in meters.
+    """Nudge chosen points by hand: each stable ID by its own distance in meters.
 
     `ids` may be names of lines and landmarks, with one delta for all of their points.
     In the `surface` frame a delta is `[tangent, bitangent, normal]` of the point's neighbor-oriented surface
@@ -620,7 +624,7 @@ def offset(  # noqa: PLR0913
 
 @register(id="place")
 def place(geometry: Geometry, result: Data, *, update_normals: bool = True) -> tuple[Geometry, dict[str, Any]]:
-    """Put points where a result says: `result` holds the stable `id` and the `position` of each point it places.
+    """Apply point positions from a solver or a measurement: `result` holds the stable `id` and `position` of each.
 
     Every row of a split ID moves to that position. `moved` counts rows. IDs the geometry no longer has are
     left out and listed in the report as `missing`. When `update_normals=True`,
@@ -697,7 +701,9 @@ def fair(  # noqa: PLR0913
     transport: Literal["surface", "vertex"] = "surface",
     folds: Mapping[str, float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation.
+    """Smooth a mesh or surface: take out bumps, dents, ripples and noise.
+
+    Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation.
 
     In `mode="cotangent"` (default), `radius_m` sets the implicit smoothing length scale in meters. In
     `mode="uniform"`, each iteration applies a simultaneous Jacobi step of factor `relax` (default `0.5`, in
@@ -714,7 +720,8 @@ def fair(  # noqa: PLR0913
     weights}` as returned by `soft_select`, or a dense 1D array of length N in `[0, 1]`); omit both to fair the whole
     geometry. Welds UV seams before solving so split seams never tear, preserves `morph/*`, `corner["normal"]`, and
     soft-body `point["rest"]`, and reports moved/active counts, volume delta, solver stats, missing IDs, and folds.
-    See also: `surface.subd_fair`, `sculpt.sculpt`.
+    For a subdivision cage whose smooth surface has to lose its dents while named lines stay, use `surface.subd_fair`.
+    See also: `sculpt.sculpt`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(
@@ -947,7 +954,7 @@ def symmetrize(  # noqa: PLR0913
     weights: Mapping[str, Any] | ArrayLike | None = None,
     update_rest: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Symmetrize vertex positions, normals, `morph/*` deltas, and optional `rest` across `coord[axis] == center`.
+    """Make a mesh symmetric: both sides become the same, for positions, normals, morphs and the rest shape.
 
     `source` chooses `'average'` (blend both sides toward their mirrored midpoint), `'positive'` (copy `+axis` onto
     `-axis`), or `'negative'` (copy `-axis` onto `+axis`); midline points snap toward `center` along `axis`.
@@ -1083,7 +1090,7 @@ def capture_relief(  # noqa: PLR0913
     weights: Mapping[str, Any] | ArrayLike | None = None,
     frame: Literal["tangent", "normal", "world"] = "tangent",
 ) -> tuple[Data, dict[str, Any]]:
-    """Capture surface detail for replay on a reshaped mesh with the same stable point IDs.
+    """Save the fine detail of a surface, such as wrinkles or carving, to put it back once the shape has changed.
 
     The default `frame="tangent"` records all three components in a local frame defined by the surface
     normal and a reference edge. Use `"normal"` for height alone or `"world"` to keep XYZ directions fixed.
@@ -1263,7 +1270,7 @@ def apply_relief(  # noqa: PLR0913
     transport: Literal["geodesic"] | None = None,
     folds: Mapping[str, float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Replay detail from `shape.capture_relief` on a deformed surface by stable point ID.
+    """Put the fine detail saved by `capture_relief` back on the mesh after its shape has changed.
 
     Use `scale_mode="preserve"` to keep physical heights or `"proportional"` to follow changes in local edge
     length. Multiply by `weight` and optionally mask the result with one of `ids`, `region` or `weights`.

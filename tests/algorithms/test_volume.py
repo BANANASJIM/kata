@@ -128,11 +128,8 @@ def _star_cube() -> tuple[Geometry, list[list[int]], list[list[float]]]:
 
 
 def test_volume_algorithms_and_query_registered() -> None:
-    catalog = kata.spec()
-    assert {"enclosing_cage", "moduli_from_pins", "tet_mesh", "tet_volume", "tet_update", "soft_volumes"} <= set(
-        catalog["steps"]
-    )
-    assert "tet_quality" in catalog["queries"]
+    steps = ("enclosing_cage", "moduli_from_pins", "tet_mesh", "tet_volume", "tet_update", "soft_volumes")
+    assert {kata.spec(name)["kind"] for name in steps} == {"step"}
     assert kata.spec("tet_quality")["kind"] == "query"
     update_inputs = kata.spec("tet_update")["inputs"]
     assert update_inputs["volume"]["read"] == "at"

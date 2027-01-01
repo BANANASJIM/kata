@@ -1,4 +1,4 @@
-"""Skin weights, posed samples and surface errors."""
+"""Skin weights: bind, copy, smooth, paint, fit to poses, correct and measure."""
 
 import itertools
 import operator
@@ -166,7 +166,9 @@ def pose_skin(  # noqa: PLR0913
     rest: Skeleton | None = None,
     bake: bool = False,
 ) -> Geometry:
-    """Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions.
+    """Deform a skinned mesh with a posed skeleton, its morphs applied first.
+
+    Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions.
     Authored normals and tangents turn with the morphed surface.
 
     The `part` filter matches the `slot` key in pose morphs from `rig_pose` and `expression_mix`.
@@ -209,7 +211,9 @@ def closest_points(  # noqa: PLR0913
     max_angle_deg: _NormalAngle | None = None,
     max_distance_m: NonNegative | None = None,
 ) -> dict[str, NDArray[Any]]:
-    """Find the nearest surface points and stable face IDs, optionally filtering by normal and distance.
+    """Measure how far points stand off a surface, such as a glove off a hand: the nearest place and the side.
+
+    Find the nearest surface points and stable face IDs, optionally filtering by normal and distance.
 
     Each row gives the closest XYZ `point`, `distance`, `signed_distance`, stable polygon `face` ID (uint64),
     and the original fan `triangle` row (uint32) with its `barycentric` weights, even within a `region`.
@@ -284,7 +288,9 @@ def transfer_weights(  # noqa: PLR0913
     max_distance_ratio: NonNegative = 0.05,
     max_normal_angle_deg: _NormalAngle = 30.0,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`.
+    """Copy skin weights from one mesh to another, as from the body to its clothes.
+
+    Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`.
 
     With `method="robust"` (default), applies distance (`max_distance_ratio` of target bbox diagonal) and
     normal-angle (`max_normal_angle_deg`) confidence gating, solves harmonic (`L w = 0`) cotangent-Laplacian
@@ -458,7 +464,9 @@ def bind_chains(  # noqa: PLR0913
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Bind strands to chains of joints, optionally isolating weights by region or structure.
+    """Skin hair, ribbons or a skirt to chains of bones, each strand to its own chain only.
+
+    Bind strands to chains of joints, optionally isolating weights by region or structure.
 
     `chains` is the table that `rig.cluster_chains` makes. Every strand goes with the chains of its entry and with no
     other, so locks that lie side by side do not pull at each other. Strands the table does not name stay with
@@ -661,7 +669,9 @@ def strand_trial(  # noqa: PLR0913
     over_s: NonNegative = 0.2,
     **body: Geometry,
 ) -> tuple[Data, dict[str, Any]]:
-    """Try the springs in several poses and locate the deepest penetration of each chain in world space.
+    """Check whether hair or a skirt goes into the body when the character moves: try its springs in several poses.
+
+    Try the springs in several poses and locate the deepest penetration of each chain in world space.
 
     Springs keep the joints of a chain out of the colliders. The cards around them are wider, and a body has more shape
     than its colliders, so this measures the cards against the skin. `strands` are bound with `bind_chains`, `chains`
@@ -942,7 +952,7 @@ def _apart(geometry: Geometry, bends: Mapping[str, _Bend]) -> list[dict[str, int
 def bind_lines(
     geometry: Geometry, skeleton: Skeleton, *, lines: Mapping[str, str | Sequence[str]], rows: NonNegativeInt = 1
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve.
+    """Make skin weights from the lines where a part bends: fingers, toes, an elbow, a knee, a twist, a sleeve.
 
     `lines` gives each joint the named line, all the way round, across which it bends:
 
@@ -1014,7 +1024,9 @@ def bind_lines(
 
 @register(id="bind_rigid")
 def bind_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, region: str | None = None) -> Geometry:
-    """Bind all points (or those in `region`) rigidly with weight 1.0 to a single named `joint`.
+    """Attach a hard part, such as an earring, armor or a button, fully to one bone.
+
+    Bind all points (or those in `region`) rigidly with weight 1.0 to a single named `joint`.
 
     When `region` is omitted, sets single-column skin weights across the whole geometry and stamps
     `whole["joints"] = skeleton.names`. When `region` is given, overwrites only vertices incident to
@@ -1073,7 +1085,9 @@ def _expand_paint_rows(geometry: Geometry, rows: Sequence[Mapping[str, Any]]) ->
 
 @register(id="skin_paint")
 def skin_paint(geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Sequence[Mapping[str, Any]]) -> Geometry:
-    """Replace rows by stable ID. Use joint names with a skeleton (setting whole["joints"]) or indices without one.
+    """Set skin weights by hand: which bones chosen points belong to, and how much.
+
+    Replace rows by stable ID. Use joint names with a skeleton (setting whole["joints"]) or indices without one.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0]], [])
@@ -1098,7 +1112,9 @@ def skin_paint(geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Se
 
 @register(id="extend_joints")
 def extend_joints(geometry: Geometry, skeleton: Skeleton) -> Geometry:
-    """Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights.
+    """Update the bone list of a skinned mesh after joints were added to its skeleton; the weights stay as they are.
+
+    Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights.
 
     >>> from kata.algorithms.rig import append_chains
     >>> s1 = append_chains(chains=[[("root", [0, 0, 0])]])
@@ -1158,7 +1174,7 @@ def smooth_weights(  # noqa: PLR0913
     limit: PositiveInt = _INFLUENCES,
     weld_seams: SeamSelection | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Smooth skin weights along polygon edges, treating the copies on a seam as one point.
+    """Smooth skin weights that are jagged or change too abruptly. The copies of a point on a seam stay together.
 
     `weld_seams` and the seam counts and warnings follow `skin_compress`. Leave it unset to join matching
     cuts whose weights agree. Pass `False` to smooth each side separately, `True` for all matching borders, or
@@ -1235,7 +1251,9 @@ def skin_compress(
     rest: Skeleton | None = None,
     **poses: Skeleton,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Rank influences and measure the loss at each supplied pose.
+    """Limit how many bones a vertex follows, such as at most 4 for a game engine, and measure what it costs.
+
+    Rank influences and measure the loss at each supplied pose.
 
     A seam in an imported mesh, such as a UV seam, has a copy of each of its points on either side. They need one row
     of weights, or the seam opens when posed. Closed lips lie on each other in the same way and need their own. Where
@@ -1284,7 +1302,9 @@ def skin_sample(
     matrices: Mapping[str, ArrayLike] | None = None,
     importance: ArrayLike | None = None,
 ) -> Data:
-    """Pair solver or posed point IDs and positions with named skin transforms.
+    """Store a posed shape with its joint transforms, as an example for `skin_fit`, `skin_correctives` and others.
+
+    Pair solver or posed point IDs and positions with named skin transforms.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0]], [])
@@ -1334,7 +1354,9 @@ def skin_fit(  # noqa: PLR0913
     strain: SkinStrain | None = None,
     **samples: Data,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Fit weights to named skin samples (setting whole["joints"]), optionally within a face region.
+    """Solve skin weights so that the bones reproduce given poses, sculpted or from a simulation or scan.
+
+    Fit weights to named skin samples (setting whole["joints"]), optionally within a face region.
 
     In `strain`, `ceiling_m` must be at least `length_m`, `ratio` must span 1 and `passes` must be nonempty.
 
@@ -1429,7 +1451,9 @@ def fit_bone_transforms(  # noqa: PLR0913
     prior_lock: UnitInterval = 0.0,
     **samples: Data,
 ) -> tuple[dict[str, Geometry | Data], dict[str, Any]]:
-    """Fit rigid relative transforms for free joints and optional sparse skinning weights.
+    """Solve bone motion from deformed or animated vertices: the joint transforms, and weights, that reproduce them.
+
+    Fit rigid relative transforms for free joints and optional sparse skinning weights.
 
     Locked joints keep their input sample transforms. Zero-weight free joints are cold-start seeded
     using Voronoi + Gaussian falloff when `fit_weights=True`, or refused when `fit_weights=False`.
@@ -1486,7 +1510,9 @@ def skin_correctives(
     threshold_m: Annotated[int | float, AT_LEAST_ZERO] = 0.0,
     **samples: Data,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Store each inverse-skinned residual as a morph named after its sample.
+    """Fix a joint that loses volume when bent, such as an elbow: corrective morphs that repair the skin in each pose.
+
+    Store each inverse-skinned residual as a morph named after its sample.
 
     Optional `base_morphs` applies existing morphs before solving residuals (either a flat
     `{morph: weight}` mapping for all samples or `{sample: {morph: weight}}` per sample).
@@ -1526,7 +1552,9 @@ def skin_report(
     *,
     region: str | None = None,
 ) -> dict[str, Any]:
-    """Measure point errors, stretch, surface gradients and bending against a reference.
+    """Measure how far posed skin is off its reference: errors, stretching, folding.
+
+    Measure point errors, stretch, surface gradients and bending against a reference.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])

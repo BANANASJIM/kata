@@ -35,7 +35,7 @@ def decode_image_bytes(data: bytes, *, colorspace: ImageColorspace = "srgb") -> 
 
 
 def read_image(path: str | Path, *, colorspace: ImageColorspace = "srgb") -> Image:
-    """Read an image file (8-bit/16-bit PNG, JPEG, BMP, or TGA) into an `Image` value.
+    """Load an image file (PNG, JPEG, BMP or TGA), such as a texture or a reference, as an `Image`.
 
     Preserves decoded integer depth as `uint8` or `uint16` with shape `(H, W)` for grayscale or `(H, W, C)` for
     multi-channel images. `colorspace` must be `"srgb"` (default) or `"linear"`.
@@ -93,7 +93,7 @@ def _prepare_pixels(arr: NDArray[Any], fmt: str) -> NDArray[Any]:
 
 
 def write_image(image: Image, path: str | Path) -> None:
-    """Write an `Image` value to `.png` (8-bit or 16-bit, 1-4 channels) or `.jpg`/`.jpeg` (8-bit, 1 or 3 channels).
+    """Save an `Image` to a PNG (8-bit or 16-bit, 1-4 channels) or JPEG (8-bit, 1 or 3 channels) file.
 
     Finite floating-point pixels are clamped to `[0, 1]` and quantized to 16-bit `uint16` for PNG or 8-bit `uint8`
     for JPEG. Raises `ValueError` for non-finite values, unsupported extensions, or 16-bit/alpha JPEG output.

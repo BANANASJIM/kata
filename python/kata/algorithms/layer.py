@@ -1,4 +1,4 @@
-"""Draw strokes on a surface, and seat or transfer motion to layers over it."""
+"""Lashes, brows, eyeliner and trims drawn on a surface, and parts that sit on it."""
 
 import itertools
 from collections.abc import Mapping, Sequence
@@ -691,7 +691,7 @@ def layer_strip(  # noqa: PLR0913
     lift_m: NonNegative = 0.0003,
     spacing_m: Positive = 0.0008,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Draw strokes on a surface from a few points and widths: eyelash, eyeliner, eyelid crease, brow, lips, trim.
+    """Draw eyelashes, eyeliner, an eyelid crease, brows, lips or a trim as strokes on a surface.
 
     Each stroke takes the following keys. Only `points` is required. Lengths are in metres.
 
@@ -811,7 +811,9 @@ def layer_seat(  # noqa: PLR0913
     tolerance: NonNegative = 0.0,
     region: str | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Seat a rigid base region along the outward axis on a driver region.
+    """Set a hard part, such as a button, badge or hair clip, on a surface.
+
+    Seat a rigid base region along the outward axis on a driver region.
     Pins map names to stable point IDs and constrain tilt.
 
     >>> from kata import Geometry
@@ -847,7 +849,9 @@ def layer_transfer(  # noqa: PLR0913
     keep_skin: bool = False,
     morphs: Sequence[str] | None = None,
 ) -> Geometry:
-    """Take skin and morphs from a driver, at stable face anchors or at the nearest points of one of its regions.
+    """Make a thin layer, such as lashes, brows or makeup, move with the skin below: copy weights and morphs from it.
+
+    Take skin and morphs from a driver, at stable face anchors or at the nearest points of one of its regions.
 
     A layer then moves with the surface it lies on. For a motion of its own, keep its moved shape with `shape.morph`.
 

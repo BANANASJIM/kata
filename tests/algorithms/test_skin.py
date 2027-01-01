@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 import kata
 from kata.algorithms import mesh, rig, simulate, skin, source, surface
+from kata.core.algorithm import registered
 from kata.core.value import Data, Geometry, Skeleton
 from tests.core import toy
 
@@ -27,7 +28,7 @@ def test_influence_limits_follow_the_weight_format() -> None:
 
 
 def test_skin_fit_checks_strain_fields_before_running_the_solver() -> None:
-    assert kata.spec("skin_fit")["schemas"]["SkinBending"]["normal_weight"]["range"] == ">= 0"
+    assert registered("skin_fit").spec["schemas"]["SkinBending"]["normal_weight"]["range"] == ">= 0"
     settings: dict[str, Any] = {"strain": {"bending": {"normal_weight": -1}}}
     with pytest.raises(ValueError, match=r"strain.bending.normal_weight.*skin_fit.*>= 0"):
         skin.skin_fit(sheet(), skeleton(), joints=["tip"], **settings)

@@ -228,7 +228,9 @@ def orbit_camera(  # noqa: PLR0913
     roll_deg: float = 0.0,
     aspect: float | None = None,
 ) -> dict[str, Any]:
-    """Build a gimbal-lock-free orbit camera dict consumable directly by `kata.render`.
+    """Look at a model from an angle, as from above, the side or the back: a perspective or orthographic camera.
+
+    Build a gimbal-lock-free orbit camera dict consumable directly by `kata.render`.
 
     `azimuth_deg` turns around +Y from +Z toward +X; `elevation_deg` tilts above the horizon and stays
     orthonormal at +-90 degree poles; `roll_deg` rolls around the view axis. When `lens_mm` is given, it
@@ -356,7 +358,9 @@ def image_camera(  # noqa: PLR0913
     lens_mm: float | None = None,
     principal_point: Sequence[float] | None = None,
 ) -> dict[str, Any]:
-    """Fit an orthographic or perspective camera to a 2D reference image from `(pixel_xy, world_xyz)` anchors.
+    """Line the camera up with a reference image, so that a render can be laid over the drawing or photo.
+
+    Fit an orthographic or perspective camera to a 2D reference image from `(pixel_xy, world_xyz)` anchors.
 
     In `"orthographic"` mode (default, `>= 2` anchors), solves a strict isotropic similarity (uniform positive scale
     and 2D translation) for the fixed view orientation `(azimuth_deg, elevation_deg, roll_deg)`. Refuses degenerate,
@@ -580,7 +584,10 @@ def compare_images(  # noqa: PLR0913
     alpha: float = 0.5,
     max_angle_deg: float = 15.0,
 ) -> Image:
-    """Compare images visually, including silhouettes and world-space normals from two `Picture` values.
+    """Overlay two images to see where they differ, such as a render on its reference: silhouettes, normals, blink.
+
+    For two images that are there already, as a render on a drawing or photo. To compare models, use `kata.sheet`: it
+    draws them from the same views, and `overlay` there also measures how far apart they are.
 
     `mode` selects `"triptych"` (`[A | B | Overlay]`), `"side_by_side"` (`[A | B]`), or a single overlay panel
     from the options below. `overlay` chooses the third panel for `"triptych"` mode.
@@ -641,7 +648,9 @@ def contact_sheet(  # noqa: PLR0913
     pad_px: int = 4,
     background: tuple[int, int, int] = (24, 24, 28),
 ) -> Image:
-    """Compose a labeled multi-angle or comparison grid of `Image` / `Picture` tiles into a single sRGB `Image`.
+    """Put several images in one picture with labels, as a grid.
+
+    Compose a labeled multi-angle or comparison grid of `Image` / `Picture` tiles into a single sRGB `Image`.
 
     When `cols` is omitted, uses `min(4, len(items))` columns. Smaller tiles are centered inside uniform grid cells,
     and optional `labels` (one per item) and `title` are rasterized in dedicated header/footer strips so no pixels
@@ -784,7 +793,9 @@ def _normal_metrics(a: Picture, b: Picture, overlap: NDArray[np.bool_]) -> dict[
 
 
 def compare_metrics(a: Image | Picture, b: Image | Picture) -> dict[str, Any]:
-    """Return quantitative comparison metrics between two `Image` or `Picture` values (pure measurements only).
+    """Score how much two images differ, in numbers: color error, silhouette overlap.
+
+    Return quantitative comparison metrics between two `Image` or `Picture` values (pure measurements only).
 
     Computes full-frame `rgb_l1` and `rgb_rmse` (on `[0, 1]` sRGB channels). When foreground masks are available
     from `Picture` inputs (`id` or `depth`), also computes foreground-union `masked_rgb_l1` and `masked_rgb_rmse`,
@@ -912,7 +923,7 @@ def frame_camera(  # noqa: PLR0913
     aspect: float = 1.0,
     look: Data | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build an `orbit_camera` tightly framing a part, `slot:region` pattern, or landmark set.
+    """Zoom in so that a part, a region or landmarks fill the picture: a camera for `kata.render`.
 
     Resolves visible 3D points from `focus` (slot or `slot:region` globs) and/or `landmarks` (`whole["landmarks"]`
     names, prefixes, or globs), projects them into the camera's `(right, up, depth)` basis, and fits both horizontal
@@ -1016,7 +1027,9 @@ def study_layers(
     framing: Mapping[str, Any] | None = None,
     size: tuple[int, int] = (512, 512),
 ) -> dict[str, Any]:
-    """Study selected polygon layers in matched views with an X-ray intersection overlay.
+    """See where layers cross and how they lie on each other, such as a collar and the neck: each alone and together.
+
+    Study selected polygon layers in matched views with an X-ray intersection overlay.
 
     Each named view in the result's `views` holds `solo` pictures by slot, a slot-colored `group`,
     neutral `clay`, shaded whole-scene `context`, and the neutral context with X-ray `lines`.
@@ -1122,7 +1135,9 @@ def render_orbit(  # noqa: PLR0913
     looks: Sequence[Data | Mapping[str, Any] | None] = (None, {"shader": "zebra"}),
     size: tuple[int, int] = (512, 512),
 ) -> list[Picture]:
-    """Render a perspective or orthographic turntable, one picture per azimuth for each look.
+    """Draw a model from all round, as a turntable: one picture per angle for each look.
+
+    Render a perspective or orthographic turntable, one picture per azimuth for each look.
 
     All looks share a camera ring. Automatic framing uses the points referenced by faces or curve edges
     visible in any look after `only` and `hide`. The default `target` is their bounding-box center.

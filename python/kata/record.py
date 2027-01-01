@@ -137,6 +137,9 @@ def note(
     ask: bool = False,
     done: bool = False,
 ) -> None:
-    """Mark the current model on the timeline, optionally attaching images or asking for review."""
+    """Leave a note on this version for the person who watches the board: images, or a request to review it.
+
+    Mark the current model on the timeline, optionally attaching images or asking for review.
+    """
     if native.record_active():
         native.record_note(text, detail=detail, images=images or (), ask=ask, done=done)

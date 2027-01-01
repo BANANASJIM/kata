@@ -62,7 +62,7 @@ def _quad_sleeve(sides: int, y0: float, y1: float, *, id_base: int = 0) -> kata.
 
 
 def test_combine_is_registered_and_validates_inputs() -> None:
-    assert "combine" in kata.spec()["steps"]
+    assert kata.spec("combine")["kind"] == "step"
     tile = _quad_tile(0.0, 0.0)
     with pytest.raises(ValueError, match="at least 2"):
         mesh.combine(only=tile)

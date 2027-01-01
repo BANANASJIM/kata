@@ -25,5 +25,7 @@ ByVertice = "ByVertice"
 nd = "nd"
 toi = "toi"
 alo = "alo"
+# Level of detail.
+LOD = "LOD"
 # Point-normal triangles.
 PN = "PN"

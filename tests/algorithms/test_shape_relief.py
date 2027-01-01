@@ -94,9 +94,6 @@ def _rich_quad_patch() -> Geometry:
 
 
 def test_relief_steps_registered_in_catalog() -> None:
-    catalog = kata.spec()
-    assert "capture_relief" in catalog["steps"]
-    assert "apply_relief" in catalog["steps"]
     assert kata.spec("capture_relief")["kind"] == "step"
     assert kata.spec("apply_relief")["kind"] == "step"
     assert "Data" in kata.spec("apply_relief")["inputs"]["relief"]["type"]

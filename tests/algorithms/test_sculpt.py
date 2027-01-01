@@ -85,13 +85,8 @@ def _tetra() -> kata.Geometry:
 
 
 def test_registration_splits_steps_from_read_only_queries() -> None:
-    catalog = kata.spec()
-    assert {"sculpt", "stroke", "hold_points", "offset"} <= set(catalog["steps"])
-    assert {"soft_select", "capture_offset"} <= set(catalog["queries"])
-    assert not ({"soft_select", "capture_offset"} & set(catalog["steps"]))
-    assert kata.spec("soft_select")["kind"] == "query"
-    assert kata.spec("capture_offset")["kind"] == "query"
-    assert kata.spec("sculpt")["kind"] == "step"
+    assert {kata.spec(name)["kind"] for name in ("sculpt", "stroke", "hold_points", "offset")} == {"step"}
+    assert {kata.spec(name)["kind"] for name in ("soft_select", "capture_offset")} == {"query"}
     assert kata.spec("stroke")["kind"] == "step"
     assert kata.spec("sculpt.stroke")["id"] == "stroke"
 

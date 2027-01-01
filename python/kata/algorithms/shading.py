@@ -1,4 +1,4 @@
-"""Materials, per-face assignment, corner normals and outline normals."""
+"""Materials, normals, toon face shading, outlines, ambient occlusion."""
 
 import math
 from collections.abc import Mapping, Sequence
@@ -568,7 +568,9 @@ def material_from_mtlx(
     name: str | None = None,
     image_prefix: str = "image/",
 ) -> tuple[Data, dict[str, Any]]:
-    """Convert an `.mtlx` XML text (typically from a Library preset asset) into a structured material Data value.
+    """Load a MaterialX material (`.mtlx` text), such as a leather preset from a Library.
+
+    Convert an `.mtlx` XML text (typically from a Library preset asset) into a structured material Data value.
 
     >>> xml = (
     ...     '<?xml version="1.0"?><materialx version="1.39">'
@@ -595,7 +597,7 @@ def material_set(
     kata_toon: Mapping[str, Any] | None = None,
     draw: Mapping[str, Any] | None = None,
 ) -> Data:
-    """Create or override fields of a structured `material/<name>` Data value (`open_pbr`, `kata_toon`, `draw`).
+    """Make or change a material: color, roughness, textures, toon shading, outline (`open_pbr`, `kata_toon`, `draw`).
 
     Setting a field to None removes it. Texture bindings in `open_pbr` and `kata_toon` are dicts
     `{"image": "image/<name>", "texcoord": 0, "component": "r"|"g"|"b"|"a", "factor": ..., "scale": ...,
@@ -684,7 +686,9 @@ def assign_material(
     faces: Any = None,
     region: str | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Assign a `material/<name>` slot path to all faces, chosen faces (stable IDs or names), or a named region.
+    """Give a mesh, or chosen faces of it such as the sole of a shoe, a material of its own.
+
+    Assign a `material/<name>` slot path to all faces, chosen faces (stable IDs or names), or a named region.
 
     Stores the unique material slot list in `whole["materials"]` and per-face `uint16` indices in `face["material"]`.
     Pair with `material_set` (structured `open_pbr`, `kata_toon`, `draw` slots) or `material_from_mtlx`.
@@ -747,7 +751,9 @@ def outline_normals(
     widths: Annotated[_Channels, AT_LEAST_ZERO] | None = None,
     z_offsets: Annotated[_Channels, Range(ge=-_FLOAT_MAX, le=_FLOAT_MAX)] | None = None,
 ) -> Geometry:
-    """Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`.
+    """Set the direction and width of the black outline of a toon shader, without gaps at hard edges.
+
+    Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`.
 
     They give an outline its direction, and with `widths` its thickness at each point.
     `widths` accepts:
@@ -808,7 +814,9 @@ def recompute_normals(
     angle_deg: _CreaseAngle | None = None,
     weld: bool = True,
 ) -> Geometry:
-    """Recompute unit `float32` `corner["normal"]` from polygon positions using corner-angle-weighted normals.
+    """Fix shading that looks faceted or wrong: recompute the normals, smooth or with hard edges above an angle.
+
+    Recompute unit `float32` `corner["normal"]` from polygon positions using corner-angle-weighted normals.
 
     When `angle_deg` is None (or 180.0), averages across all incident faces of each vertex (or welded equal-position
     group when `weld=True`). When `angle_deg` is in `[0.0, 180.0]`, splits creases by accumulating only incident faces
@@ -1092,7 +1100,9 @@ def transfer_proxy_normals(  # noqa: PLR0913
     weights: Mapping[str, Any] | ArrayLike | None = None,
     write_outline: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Transfer smooth stylized shading normals from a proxy surface, analytic dome, or internal Laplacian proxy.
+    """Clean up anime shading on a face or hair, with no ugly nose shadow: take normals from a simpler shape.
+
+    Transfer smooth stylized shading normals from a proxy surface, analytic dome, or internal Laplacian proxy.
 
     Writes blended unit `float32` normals to `corner["shading_normal"]` (and smooth welded
     `point["outline_normal"]` when `write_outline=True`) while leaving positions, IDs, UVs, skin weights,
@@ -1233,7 +1243,9 @@ def bake_ao(
     max_distance_m: Positive = 0.25,
     seed: UInt64 = 0,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Bake deterministic hemisphere raycast ambient occlusion into `point["ao"]` in `[0.0, 1.0]`.
+    """Bake ambient occlusion into the points: how much creases and covered places are darkened.
+
+    Bake deterministic hemisphere raycast ambient occlusion into `point["ao"]` in `[0.0, 1.0]`.
 
     Casts `rays` cosine-weighted stratified hemisphere rays per vertex up to `max_distance_m` against
     `geometry` merged with optional external `occluders`. Writes `1.0` for completely unoccluded vertices

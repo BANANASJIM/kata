@@ -7,6 +7,7 @@ import pytest
 
 import kata
 from kata.algorithms import body, simulate, source
+from kata.core.algorithm import registered
 from kata.core.value import Geometry, Skeleton
 from tests.core import toy
 
@@ -1051,4 +1052,4 @@ def test_body_selectors_and_unknown_cuff_id_errors() -> None:
         body.body_proportion(layout=arm_layout, controls={}, skin=arms, pinned_cuffs={"exclude": ["wrist_l"]})
 
     for algo_id in ("body_proportion", "cuff_check", "muscle_profile", "muscle_shape"):
-        assert "Selector" in kata.spec(algo_id)["schemas"], algo_id
+        assert "Selector" in registered(algo_id).spec["schemas"], algo_id

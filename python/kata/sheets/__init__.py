@@ -56,7 +56,7 @@ class Cell(NamedTuple):
 
 @dataclass(frozen=True, eq=False)
 class Sheet:
-    """Models from the same views in one picture, a row for each model.
+    """What `kata.sheet` gives: a comparison picture of several models in the same views, a row for each.
 
     `views` has the shared camera and look of each column. Use `kata.sheet(models, sheet.views, size=sheet.size,
     look={})` with the same `rows` to repeat the framing and lighting. `size` is that of one picture, and `cells`
@@ -80,15 +80,15 @@ class Sheet:
     _shown: dict[Cell, dict[str, Geometry]] = field(default_factory=dict, init=False, repr=False)
 
     def save(self, file: str | Path) -> None:
-        """Write the sheet as a PNG."""
+        """Write a comparison sheet to a PNG file."""
         Path(file).write_bytes(self.png)
 
     def mask(self, cell: Cell) -> NDArray[np.bool_]:
-        """The foreground in one of `sheet.cells`, a boolean array (height, width) from the cached part IDs."""
+        """Get the silhouette mask of one picture of a sheet: true or false per pixel, for one of `sheet.cells`."""
         return self._pictures[cell].part >= 0
 
     def pick(self, x: int, y: int) -> dict[str, Any] | None:
-        """The `model` and `view` at a pixel of the sheet, with what `Picture.pick` tells of the place seen there.
+        """Tell which model and place is at a pixel of a comparison: its `model`, `view`, and what `Picture.pick` tells.
 
         None on a label, and where a picture shows no geometry. Picking uses the cached depth and primitive
         of that pixel and never draws a picture again.
@@ -339,7 +339,7 @@ def sheet(  # noqa: PLR0913
     height_m: float | None = None,
     size: tuple[int, int] | None = None,
 ) -> Sheet:
-    """Compare models side by side: one labelled picture with the same views of each, such as yours and a reference.
+    """See a model from many sides in one picture, or compare several side by side, such as yours and a reference.
 
     `kata.sheet({"game": reference, "mine": character}).save("all.png")` is a whole comparison. Each model is a
     `Character`, a mapping of slots, or one `Geometry`. Rows share cameras, scale and light by default. A picture whose

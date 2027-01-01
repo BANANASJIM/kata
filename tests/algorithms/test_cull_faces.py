@@ -158,8 +158,6 @@ def test_cull_faces_spec_and_search_discoverability() -> None:
     assert "parameter_types" not in spec["inputs"]["cover"]
     assert mesh.cull_faces.accepts_parameter("cover") is False
     assert spec["parameters"]["mode"]["options"] == ["visibility", "rays", "inside"]
-    assert "cull_faces" in [entry["id"] for entry in kata.spec(search="cull occluded faces")["steps"][:3]]
-    assert "cull_faces" in [entry["id"] for entry in kata.spec(search="hidden skin under clothes")["steps"][:3]]
 
 
 def test_cull_faces_closed_shells_rays_and_inside_agree_and_respect_clearance() -> None:

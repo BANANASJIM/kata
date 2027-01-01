@@ -35,7 +35,7 @@ Small modules that import no other part of Kata, such as errors and the material
 | `kata/io/` | The native format (recipe and store), images, import and export. |
 | `kata/view/`, `kata/inspect.py` | Pictures of values. Orbit cameras and visual comparison. |
 | `kata/sheets/` | Several models from several views in one picture, with the step cache for what was drawn before. |
-| `kata/search.py` | Ranks the results of `kata.spec(search=...)`. |
+| `kata/search.py` | Finds tools for `kata.spec(search=...)` by their names, the first line of their docstrings and the passages below it. Words that mean the same, and what Kata leaves out, are in `assets/search_words.json`. |
 | `kata/record.py`, `board/` | Writing down what happens, and a separate viewer. They share only the files described in [the protocol](../protocol/README.md), and `board/` does not import Kata. |
 
 Rust crates depend only on lower ones as well. From the bottom up:
@@ -55,7 +55,7 @@ First look for what exists: `kata.spec(search="...")` for steps and queries, the
 
 | You are adding | Put it in |
 | --- | --- |
-| A step or a read-only query | One function in `kata/algorithms/<theme>.py`, with `@register` or `@query` and a runnable docstring example |
+| A step or a read-only query | One function in `kata/algorithms/<theme>.py`, with `@register` or `@query` and a runnable docstring example. Its first line says what one would want it for, in the words of someone who does not know it, and an ask in `tests/core/tool_asks.json` finds it. |
 | A combination of existing steps | A shared recipe or the caller's Python, not an algorithm that calls another |
 | A helper that one algorithm file uses | That file |
 | A helper that several algorithm files use | The home named in the docstring of `python/kata/geometry/__init__.py` |
@@ -74,7 +74,7 @@ An algorithm takes values as inputs. Everything else it depends on is a paramete
 
 Declare scalar limits in the signature with `Annotated[float, Range(gt=0)]` or the aliases in [core/arguments.py](../python/kata/core/arguments.py). Use `Literal` for choices. Registered steps and queries check these arguments and expose their ranges and options through `kata.spec(id)["parameters"]`. A checked float must be finite, and an int requires an integer type. NumPy scalars work like their Python equivalents. Booleans are distinct from numbers. Keep checks that depend on geometry or relationships between arguments in the algorithm.
 
-A single `Range` applies to every number in a parameter, including sequence items and mapping values. For example, `Annotated[float | Sequence[float], Range(gt=0)]` takes one positive number or a sequence of them. A string `Literal` alternative such as `"auto"` remains a choice. Registration rejects unsupported placements (including variadic parameters), conflicting bounds and invalid defaults. Other `Annotated` metadata leaves the underlying input type and choices intact. Use `Vec3` for a three-component vector. A fixed tuple of checked numbers or `Length` on a numeric `Sequence` declares the number of components. Both accept lists. With `Length` alone, integers and finite floats are checked by their declared type. Put field ranges on the `TypedDict` that owns them. They apply to supplied fields, including those in recursive records, and appear under `schemas` in the spec. A `Literal` alternative to a record remains a choice. Generic aliases are expanded before checking their limits. A saved library step with an invalid signature stays pending with its registration error.
+A single `Range` applies to every number in a parameter, including sequence items and mapping values. For example, `Annotated[float | Sequence[float], Range(gt=0)]` takes one positive number or a sequence of them. A string `Literal` alternative such as `"auto"` remains a choice. Registration rejects unsupported placements (including variadic parameters), conflicting bounds and invalid defaults. Other `Annotated` metadata leaves the underlying input type and choices intact. Use `Vec3` for a three-component vector. A fixed tuple of checked numbers or `Length` on a numeric `Sequence` declares the number of components. Both accept lists. With `Length` alone, integers and finite floats are checked by their declared type. Put field ranges on the `TypedDict` that owns them. They apply to supplied fields, including those in recursive records, and appear under `schemas` in the spec, or under the name of the type, as `kata.spec("SubdStageSpec")`, if another record holds it. A `Literal` alternative to a record remains a choice. Generic aliases are expanded before checking their limits. A saved library step with an invalid signature stays pending with its registration error.
 
 ## Rules that must hold
 

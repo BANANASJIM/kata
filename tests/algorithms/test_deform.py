@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 import kata
 from kata.algorithms import connect, deform, shape, source, topology, volume
+from kata.core.algorithm import QUERIES, TABLE, registered
 from tests.algorithms.face_fixtures import face_mask
 
 
@@ -78,9 +79,8 @@ def _rotation_y_z(deg_z: float, shift: tuple[float, float, float] = (0.0, 0.0, 0
 
 
 def test_only_modifying_and_field_ops_are_registered() -> None:
-    catalog = kata.spec()
-    steps = set(catalog["steps"])
-    queries = set(catalog["queries"])
+    steps = {entry.id for entry in TABLE.values()}
+    queries = QUERIES.keys()
     assert {
         "deform_field",
         "deform",
@@ -250,7 +250,7 @@ def test_rigid_fit_and_rigid_region_and_invalid_inputs() -> None:
 
 def test_folds_lists_required_fields_and_names_a_missing_one() -> None:
     for step in ("deform", "deform_residual", "displace", "cage_deform", "surface_conform", "surface_relax"):
-        policy = kata.spec(step)["schemas"]["FoldPolicy"]
+        policy = registered(step).spec["schemas"]["FoldPolicy"]
         assert {key for key, field in policy.items() if field["required"]} == {"min_area_ratio", "squashed"}
     g = _cylinder(1, (0, 1))
     with pytest.raises(ValueError, match=r"folds.*min_area_ratio"):

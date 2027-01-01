@@ -1,4 +1,4 @@
-"""Making one geometry follow others."""
+"""Fasten parts to others and carry them along: muscles on bones, buttons on a shirt."""
 
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
@@ -225,7 +225,9 @@ def bind(
     cover: BindCoverSpec | Mapping[str, Any] | None = None,
     **supports: Geometry,
 ) -> Data:
-    """Capture how `driven` sits on its supports; `follow` reads the binding. Each support goes by a name.
+    """Fasten a part to what it sits on, as a muscle to bones or a button to a shirt, for `follow` to carry it along.
+
+    Capture how `driven` sits on its supports; `follow` reads the binding. Each support goes by a name.
 
     `connections` is a list, each {id, support: a support's name, point_ids: stable IDs of driven points,
     kind: stick (default) | pivot | slide, weight: 0 to 1 or one per point, morphs}. A stick point keeps its
@@ -382,7 +384,7 @@ def _cover_sources(arguments: Mapping[str, Any], attached: set[int]) -> dict[int
 def follow(
     driven: Geometry, binding: Data, *, cover: Any = None, respect_stiffness: bool = True, **supports: Geometry
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Carry `driven` with its supports from where the binding captured them.
+    """Make a part move with what `bind` fastened it to, such as a trim with the cloth, after that has changed.
 
     `driven` is the geometry the binding was captured on, so this step comes right after the bind on the driven
     slot. The supports go by the names the bind gave them and are read live. Morphs of the supports that the

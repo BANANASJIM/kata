@@ -342,7 +342,7 @@ def test_top_level_exports_and_spec_api() -> None:
     found_img = kata.spec("image_camera")
     assert found_img["name"] == "kata.image_camera"
     assert "anchors" in found_img["signature"]
-    search_hits = {entry["name"] for entry in kata.spec(search="orbit")["api"]}
+    search_hits = {entry["name"] for entry in kata.spec(search="orbit")["found"]}
     assert {"kata.orbit_camera", "kata.render_orbit"} <= search_hits
 
 

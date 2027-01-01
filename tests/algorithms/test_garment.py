@@ -10,6 +10,7 @@ import kata
 from kata import Data, Geometry
 from kata.algorithms import garment, mesh, shape, simulate, skin
 from kata.core import packing
+from kata.core.algorithm import registered
 from kata.kernels import native
 
 
@@ -579,4 +580,4 @@ def test_garment_selectors_prefix_normalization_and_spec() -> None:
         garment.garment_measure(g, g, contacts=[{"part": "body", "region": "region/"}], body=body_geom)
 
     for algo_id in ("garment_prepare_soft", "garment_fold", "draft_from_body"):
-        assert "Selector" in kata.spec(algo_id)["schemas"], algo_id
+        assert "Selector" in registered(algo_id).spec["schemas"], algo_id

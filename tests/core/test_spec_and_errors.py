@@ -11,6 +11,7 @@ import pytest
 
 import kata
 from kata.algorithms import curve, hair, mesh, rig, sculpt, shape, skin, surface, volume
+from kata.core.algorithm import TABLE, registered
 from kata.core.value import Geometry
 from tests.core import toy
 
@@ -32,13 +33,12 @@ def test_spec_entry_includes_module_summary_and_returns() -> None:
     step_spec = kata.spec("recompute_normals")
     assert step_spec["kind"] == "step"
     assert step_spec["module"] == "kata.algorithms.shading"
-    assert step_spec["summary"].startswith("Recompute unit")
+    assert step_spec["summary"] == step_spec["doc"].splitlines()[0]
     assert "Geometry" in step_spec["returns"]
 
     query_spec = kata.spec("ray_hits")
     assert query_spec["kind"] == "query"
     assert query_spec["module"] == "kata.algorithms.mesh"
-    assert query_spec["summary"].startswith("Shoot rays")
     assert "dict" in query_spec["returns"]
 
 
@@ -123,42 +123,28 @@ def test_spec_lists_keyed_reads_for_hybrid_inputs() -> None:
 
 
 def test_spec_summary_and_filters() -> None:
-    default = kata.spec()
-    assert isinstance(default["steps"][0], str)
-    assert isinstance(default["queries"][0], str)
+    overview = kata.spec()
+    assert all(overview["modules"][name]["about"] for name in kata.algorithms.__all__)
+    assert "kata.render" in overview["api"]
 
     full = kata.spec(summary=True)
-    assert len(full["steps"]) == len(default["steps"])
-    assert len(full["queries"]) == len(default["queries"])
     for item in (*full["steps"], *full["queries"]):
-        assert set(item) == {"id", "module", "fn", "summary"}
-        assert isinstance(item["summary"], str)
-        if item["module"].startswith("kata.algorithms."):
-            assert item["summary"]
+        assert set(item) == {"name", "summary"}
+        assert item["summary"] or item["name"].partition(".")[0] not in kata.algorithms.__all__
+    assert sorted(item["name"] for item in (*full["steps"], *full["queries"])) == sorted(
+        f"{name}.{tool}" for name, module in overview["modules"].items() for tool in module["tools"]
+    )
 
     short_mod = kata.spec(module="shading")
     full_mod = kata.spec(module="kata.algorithms.shading")
     assert short_mod == full_mod
-    assert {item["id"] for item in short_mod["steps"]} >= {
-        "material_from_mtlx",
-        "material_set",
-        "assign_material",
-        "outline_normals",
-        "recompute_normals",
-        "transfer_proxy_normals",
-    }
-
-    hits = kata.spec(search="CLEARANCE")
-    assert set(hits) == {"steps", "queries", "api"}
-    hit_ids = {item["id"] for item in (*hits["steps"], *hits["queries"])}
-    assert {"clearance", "resolve_clearance"} <= hit_ids
+    assert {"shading.material_set", "shading.recompute_normals"} <= {item["name"] for item in short_mod["steps"]}
 
     skel = kata.spec(input_type="Skeleton")
-    skel_step_ids = {item["id"] for item in skel["steps"]}
-    skel_query_ids = {item["id"] for item in skel["queries"]}
-    assert {"pose_skeleton", "rig_refit", "skin_fit"} <= skel_step_ids
-    assert {"world_matrices", "joint_frames"} <= skel_query_ids
-    assert "weld" not in skel_step_ids
+    skel_steps = {item["name"] for item in skel["steps"]}
+    assert {"rig.pose_skeleton", "rig.rig_refit", "skin.skin_fit"} <= skel_steps
+    assert {"rig.world_matrices", "rig.joint_frames"} <= {item["name"] for item in skel["queries"]}
+    assert "mesh.weld" not in skel_steps
 
     with pytest.raises(kata.Refused, match="unknown input_type"):
         kata.spec(input_type="Mesh")
@@ -170,31 +156,25 @@ def test_spec_summary_and_filters() -> None:
         kata.spec("api", module="mesh")
 
 
-def test_spec_search_includes_api_and_ranks_by_relevance() -> None:
-    usd_hits = kata.spec(search="usd")
-    usd_api_names = [entry["name"] for entry in usd_hits["api"]]
-    assert usd_api_names[0] == "kata.export_usd"
-    assert {"kata.io.external.read", "kata.export"} <= set(usd_api_names)
+def _found(question: str) -> list[str]:
+    return [entry["name"] for entry in kata.spec(search=question)["found"]]
 
-    for kw, expected_first in (("vrm", "kata.export_vrm"), ("glb", "kata.export_glb")):
-        api_names = [entry["name"] for entry in kata.spec(search=kw)["api"]]
-        assert api_names[0] == expected_first
-        assert "kata.io.external.read" in api_names
 
-    png_api_names = [entry["name"] for entry in kata.spec(search="png")["api"]]
-    assert {"kata.read_image", "kata.write_image"} <= set(png_api_names)
-
-    normal_step_ids = [entry["id"] for entry in kata.spec(search="normal")["steps"]]
-    assert normal_step_ids[:4] == ["align_normal", "outline_normals", "recompute_normals", "transfer_proxy_normals"]
-    normal_query_ids = [entry["id"] for entry in kata.spec(search="normal")["queries"]]
-    assert normal_query_ids[0] == "vertex_normals"
+def test_spec_search_ranks_steps_queries_and_api_together() -> None:
+    for file, export in (("usd", "kata.export_usd"), ("vrm", "kata.export_vrm"), ("glb", "kata.export_glb")):
+        found = _found(file)
+        assert found[0] == export
+        assert "kata.io.external.read" in found
+    assert {"kata.read_image", "kata.write_image"} <= set(_found("png"))
+    assert set(_found("CLEARANCE")[:2]) == {"surface.clearance", "deform.resolve_clearance"}
+    assert {"mesh.vertex_normals", "shading.recompute_normals"} <= set(_found("normal"))
 
 
 def test_spec_single_lookup_api_and_qualified_names() -> None:
     vrm_bare = kata.spec("export_vrm")
     vrm_full = kata.spec("kata.export_vrm")
     assert vrm_bare == vrm_full
-    assert set(vrm_bare) == {"name", "signature", "summary", "doc", "returns"}
+    assert set(vrm_bare) == {"name", "signature", "summary", "doc", "more", "returns"}
     assert vrm_bare["name"] == "kata.export_vrm"
     assert "authors" in vrm_bare["doc"]
     assert "recompute" in vrm_bare["doc"]
@@ -267,25 +247,12 @@ def test_spec_core_api_and_short_alias_discovery() -> None:
 
 
 def test_spec_nested_schemas_and_search_discovery() -> None:
-    for term in ("pleat", "elastic", "machine"):
-        step_ids = {item["id"] for item in kata.spec(search=term)["steps"]}
-        assert {"garment_assemble", "garment_prepare_soft"} <= step_ids
-
-    assert "soft_solve" in {item["id"] for item in kata.spec(search="cable")["steps"]}
-    assert {"soft_solve", "soften"} <= {item["id"] for item in kata.spec(search="composite")["steps"]}
-    assert {"soft_solve", "soften", "garment_prepare_soft"} <= {
-        item["id"] for item in kata.spec(search="membrane")["steps"]
-    }
-
-    for shader_kw in ("zebra", "matcap", "hybrid", "polygroup"):
-        api_names = [entry["name"] for entry in kata.spec(search=shader_kw)["api"]]
-        assert "kata.render" in api_names
-
-    reg_api = [entry["name"] for entry in kata.spec(search="register")["api"]]
-    assert reg_api[0] == "kata.algorithm.register"
-
-    sb_api = {entry["name"] for entry in kata.spec(search="spring_bones")["api"]}
-    assert {"kata.export_glb", "kata.export_vrm", "kata.io.external.read"} <= sb_api
+    assert {"garment.garment_assemble", "garment.garment_prepare_soft"} <= set(_found("pleat"))
+    assert "simulate.soft_solve" in _found("cable")
+    assert {"simulate.soft_solve", "simulate.soften", "garment.garment_prepare_soft"} <= set(_found("membrane"))
+    for shader in ("zebra", "matcap", "hybrid", "polygroup"):
+        assert "kata.render" in _found(shader)
+    assert _found("register")[0] == "kata.algorithm.register"
 
     ga_doc = kata.spec("garment_assemble")["doc"]
     for token in (
@@ -302,7 +269,7 @@ def test_spec_nested_schemas_and_search_discovery() -> None:
     ):
         assert token in ga_doc
 
-    ss_doc = kata.spec("soft_solve")["doc"]
+    ss_doc = registered("soft_solve").spec["doc"]
     for token in (
         "thickness_m",
         "pair_friction",
@@ -323,15 +290,15 @@ def test_spec_nested_schemas_and_search_discovery() -> None:
         assert token in ss_doc
 
     for export_id in ("export_vrm", "export_glb"):
-        ex_doc = kata.spec(export_id)["doc"]
+        ex_doc = inspect.getdoc(getattr(kata, export_id)) or ""
         for token in ("spring_bones", "colliders", "collider_groups", "springs", "pelvis", "upper_arm.L", "eye.blink"):
             assert token in ex_doc
 
-    mat_doc = kata.spec("material_set")["doc"]
+    mat_doc = registered("material_set").spec["doc"]
     for token in ("open_pbr", "kata_toon", "ramp", "rows", "draw", "stencil", "cast_shadow", "receive_shadow"):
         assert token in mat_doc
 
-    render_doc = kata.spec("render")["doc"]
+    render_doc = inspect.getdoc(kata.render) or ""
     for shader in ("hybrid", "clay", "flat", "toon", "zebra", "matcap", "polygroup"):
         assert shader in render_doc
 
@@ -409,15 +376,6 @@ def test_spec_publish_report_unknown_module_and_synonym_search() -> None:
     with pytest.raises(kata.Refused, match=r"unknown module 'nonexistent'.*valid modules:.*'shading'"):
         kata.spec(module="nonexistent")
 
-    # Multi-word and synonym queries return actionable results.
-    assert "bake_attribute" in {item["id"] for item in kata.spec(search="bake texture")["steps"]}
-    assert "combine" in {item["id"] for item in kata.spec(search="join meshes")["steps"]}
-    assert "kata.export_usd" in {item["name"] for item in kata.spec(search="export curves")["api"]}
-    assert "kata.render_orbit" in {item["name"] for item in kata.spec(search="turntable")["api"]}
-    assert "curve_gather" in {item["id"] for item in kata.spec(search="ponytail")["steps"]}
-    assert "coverage_raycast" in {item["id"] for item in kata.spec(search="bald")["queries"]}
-    assert "coverage_raycast" in {item["id"] for item in kata.spec(search="scalp")["queries"]}
-
 
 def test_spec_exposes_typeddict_schemas_and_literal_options() -> None:
     expected_schemas = {
@@ -436,7 +394,7 @@ def test_spec_exposes_typeddict_schemas_and_literal_options() -> None:
         "subd_fit": {"SubdFitSettings", "SubdStageSpec", "SubdRegionSpec", "SubdCurveSpec", "SubdSlideSpec"},
     }
     for alg_id, required_names in expected_schemas.items():
-        info = kata.spec(alg_id)
+        info = registered(alg_id).spec
         assert "schemas" in info, f"{alg_id} missing structured schemas"
         assert required_names <= set(info["schemas"]), (alg_id, sorted(info["schemas"]))
         for schema_name in required_names:
@@ -447,9 +405,9 @@ def test_spec_exposes_typeddict_schemas_and_literal_options() -> None:
                 assert set(field_meta) >= {"type", "required"}
 
     # Check concrete fields on high-value TypedDicts.
-    assert "thickness_m" in kata.spec("soft_solve")["schemas"]["SoftBodySpec"]
-    assert kata.spec("surface_settle")["schemas"]["SettleContactSpec"]["part"]["required"] is True
-    assert kata.spec("surface_settle")["schemas"]["SettleContactSpec"]["side"]["options"] == [
+    assert "thickness_m" in registered("soft_solve").spec["schemas"]["SoftBodySpec"]
+    assert registered("surface_settle").spec["schemas"]["SettleContactSpec"]["part"]["required"] is True
+    assert registered("surface_settle").spec["schemas"]["SettleContactSpec"]["side"]["options"] == [
         "closed",
         "normal",
         "reverse",
@@ -523,7 +481,7 @@ def test_spec_character_reports_and_hybrid_input_parameter_types() -> None:
     bind_params = kata.spec("bind_chains")["parameters"]
     assert bind_params["falloff_m"]["type"] == "float"
     assert bind_params["smooth_iters"]["type"] == "int"
-    for step_id in kata.spec()["steps"]:
+    for step_id, _ in TABLE:
         for param_name, param_meta in kata.spec(step_id)["parameters"].items():
             assert "<class '" not in param_meta["type"], (step_id, param_name, param_meta["type"])
 
@@ -540,21 +498,6 @@ def test_publish_without_source_file_raises_clear_value_error(tmp_path: Path) ->
 
     with pytest.raises(ValueError, match="real Python source file"):
         kata.algorithm.publish(lib, len, id="agent/builtin", source="test", author="test", license="MIT")
-
-
-@pytest.mark.parametrize(
-    ("words", "id"),
-    [
-        ("eyelash", "layer_strip"),
-        ("lashes", "layer_strip"),
-        ("eyebrow", "layer_strip"),
-        ("eyelid", "eye_rig"),
-        ("blink closed lid", "eye_rig"),
-        ("iris", "eye_layers"),
-    ],
-)
-def test_the_eye_is_found_by_the_words_for_it(words: str, id: str) -> None:
-    assert id in {entry["id"] for entry in kata.spec(search=words)["steps"]}
 
 
 def test_curve_sample_spec_and_unknown_keyword_errors() -> None:

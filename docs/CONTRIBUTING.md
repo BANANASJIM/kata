@@ -18,6 +18,7 @@ Read [architecture.md](architecture.md) before writing code. Style and the rules
 | --- | --- |
 | A native signature | Update `python/kata/_kata.pyi`, then run `pixi run develop` and `pixi run stubtest` |
 | A public function, or the signature or docstring of an algorithm | Run `pixi run generate-skill` and commit `.agents/skills/kata/SKILL.md`, which it writes. Do not edit that file by hand. |
+| Added a public function, or cannot find one | Add how one would ask for it to `tests/core/tool_asks.json`, then word the first line of its docstring so that `kata.spec(search=...)` finds it. If `absent` in `assets/search_words.json` says that Kata does not do it, take that out. Only if two words really mean the same, add them to `assets/search_words.json`. |
 | Only documentation text | Run `pixi run lint-extra` instead of the full check, and say so in the pull request. Comments in code, config, stubs, schemas and tests still need the full check. |
 
 - The full check needs a GPU or a software Vulkan driver, and network access for the advisory database. `pixi run check-static` and `pixi run test-fast` need no GPU. Passing those two, on your machine or anywhere else, does not replace the full check.

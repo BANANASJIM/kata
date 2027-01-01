@@ -1,4 +1,4 @@
-"""Read anatomy and standardize imported parts."""
+"""Measure a body or head, and give an imported character standard names."""
 
 from collections.abc import Iterator, Mapping
 from typing import Any
@@ -31,7 +31,9 @@ def anatomy(  # noqa: PLR0913
     expressions: Data | None = None,
     hints: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Read landmarks, curves, sections and anthropometric measurements on the supplied parts in rest space.
+    """Measure a body or head, as how long its legs are for its height: landmarks, proportions, sections, girths.
+
+    Read landmarks, curves, sections and anthropometric measurements on the supplied parts in rest space.
 
     Pass `target="head"` for face extraction or `target="body"` for body anthropometrics (neck-to-ankle height N,
     Leg/N, ShJ/N, WHR, HipW/N, bust projection, torso and limb circumferences, A-pose arm angle, and open-loop
@@ -76,7 +78,9 @@ def annotate(
     source: str | None = None,
     rest: bool = True,
 ) -> tuple[dict[str, Geometry | Skeleton | Data], dict[str, Any]]:
-    """Standardize imported parts and return external-read keys plus the annotation report.
+    """Prepare an imported character: standard names for its joints, parts, landmarks and expressions.
+
+    Standardize imported parts and return external-read keys plus the annotation report.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [[0,1,2]])

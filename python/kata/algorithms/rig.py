@@ -1,4 +1,4 @@
-"""Skeleton construction, binding and posing."""
+"""Skeletons: add, join, pose and retarget bones, springs, colliders, helper and twist bones."""
 
 import itertools
 import math
@@ -61,7 +61,7 @@ def _updated(s: Skeleton, rig: Settings) -> Skeleton:
 
 @query(id="world_matrices")
 def world_matrices(skeleton: Skeleton) -> NDArray[np.float32]:
-    """Return model matrices in joint order.
+    """Get where each joint is in the model: its world matrix, in joint order.
 
     >>> from kata.algorithms.rig import append_chains
     >>> world_matrices(append_chains(chains=[[("a", [0, 0, 0])]])).shape
@@ -82,7 +82,9 @@ def joint_frames(
     transforms: Settings | None = None,
     targets: Sequence[Settings] | None = None,
 ) -> dict[str, Any]:
-    """Solve transforms and reach targets from a skeleton or explicit joint frames.
+    """Get where joints are in a pose, or solve how a limb reaches a target, without changing the skeleton.
+
+    Solve transforms and reach targets from a skeleton or explicit joint frames.
 
     Each frame has a pivot and optional parent and axes. The solution includes model-space
     matrices, positions in metres and the residual distance to each reach target.
@@ -101,7 +103,9 @@ def joint_frames(
 
 @register(id="rig_pose")
 def rig_pose(skeleton: Skeleton, *, couplings: Settings, controls: Settings) -> Data:
-    """Sample two-axis coupling grids and apply their glide constraints.
+    """Turn control values, such as for an eye or a finger, into joint turns and morph weights by coupling grids.
+
+    Sample two-axis coupling grids and apply their glide constraints.
 
     Each control supplies a pair of coordinates. Its coupling defines the bind pair, two
     grids and a chain of joint names, axes and angle triples in degrees, first axis varying
@@ -130,7 +134,9 @@ def append_chains(
     parent: str | None = None,
     chains: Sequence[Sequence[tuple[str, Sequence[float]]]],
 ) -> Skeleton:
-    """Append chains of named model-space pivots under a common parent: bones for fingers, hair, a tail or a skirt.
+    """Make a skeleton or add bones to one: named chains of joints for a body, fingers, hair, a tail or a skirt.
+
+    Append chains of named model-space pivots under a common parent: bones for fingers, hair, a tail or a skirt.
 
     >>> append_chains(chains=[[("root", [0, 0, 0])]]).names
     ('root',)
@@ -158,7 +164,9 @@ def attach_joints(  # noqa: PLR0913
     transform: ArrayLike | None = None,
     include_siblings: Sequence[str] = (),
 ) -> tuple[Skeleton, dict[str, Any]]:
-    """Hang a branch skeleton's joints below `joint`, or union two disjoint-root skeletons when `joint is None`.
+    """Join two skeletons: hang the bones of one, such as a head rig, below a joint of the other.
+
+    Hang a branch skeleton's joints below `joint`, or union two disjoint-root skeletons when `joint is None`.
 
     For a piece rigged with a skeleton of its own (such as a head with `eye.L`/`eye.R`, or a limb with twist joints):
     - `joint=None` unions disjoint-root skeletons, refusing duplicate joint names.
@@ -211,7 +219,9 @@ def merge_drivers(
     drivers: Data | Settings | None = None,
     overlap: Literal["refuse", "merge", "replace"] = "refuse",
 ) -> tuple[Data, dict[str, Any]]:
-    """Merge a branch's rotation drivers into the drivers of the assembled skeleton after `attach_joints`.
+    """Keep the twist and roll drivers of the added bones when two skeletons were joined by `attach_joints`.
+
+    Merge a branch's rotation drivers into the drivers of the assembled skeleton after `attach_joints`.
 
     Start with `drivers` or an empty set. Skip branch entries whose driven or source joint is absent and report
     each skip in `warnings`. For duplicate joints, `"refuse"` raises, `"merge"` keeps the existing driver and warns
@@ -355,7 +365,7 @@ def cluster_chains(  # noqa: PLR0913
     prefix: str = "spring.hair",
     symmetry_axis: Literal["x", "y", "z"] | None = "x",
 ) -> tuple[dict[str, Skeleton | Data], dict[str, Any]]:
-    """Give the strands that shall move chains of joints below `parent`: locks of hair, a pony tail, ribbons, a skirt.
+    """Choose which locks of hair, ribbons or parts of a skirt move, and make a chain of bones for each.
 
     `curves` are curves that run from root to tip, or the finished cards of `hair.hair_cards`, joined with
     `mesh.combine` where they lie in several slots. Strands have the names they were cut or drawn with. `chains` says
@@ -722,7 +732,9 @@ def sheet_chains(  # noqa: PLR0913
     symmetry_axis: Literal["x", "y", "z"] = "x",
     start: Annotated[float, Range(ge=0, lt=1)] = 0.0,
 ) -> tuple[dict[str, Skeleton | Data], dict[str, Any]]:
-    """Extract symmetry-paired radial/columnar spring-bone chains from a polygon garment sheet mesh.
+    """Add swinging bones to a skirt, a coat tail or a cape: chains of joints along its mesh, for `spring_bones`.
+
+    Extract symmetry-paired radial/columnar spring-bone chains from a polygon garment sheet mesh.
 
     Traces drape centerlines from `root_loop` (a named edge/point/face region, a sequence of stable point IDs,
     or `None` to auto-detect the open boundary loop closest to `parent`) to the free hem while strictly
@@ -1023,7 +1035,9 @@ def twist_chain(  # noqa: PLR0913
     base: Data | Settings | None = None,
     mode: Literal["distal", "proximal"] = "distal",
 ) -> dict[str, Skeleton | Data]:
-    """Add evenly spaced twist joints from `parent` to its child joint, with VRM-1.0-valid roll/aim drivers.
+    """Add twist bones, so that a forearm, upper arm or thigh does not collapse like a candy wrapper when it turns.
+
+    Add evenly spaced twist joints from `parent` to its child joint, with VRM-1.0-valid roll/aim drivers.
 
     The joints are named `{prefix}.01` and on from the parent, with `twist.{parent}` as the default prefix.
     - `mode="distal"` (default, e.g. forearm -> hand): places twist joints under `parent` beside `child`, each taking
@@ -1113,7 +1127,9 @@ def fit_colliders(  # noqa: PLR0913
     base: Data | Mapping[str, Any] | None = None,
     groups: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[Data, dict[str, Any]]:
-    """Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames.
+    """Keep hair and skirts from entering the body when they bounce: spheres and capsules on its bones (colliders).
+
+    Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames.
 
     `clear` names chains that hang free where they are now: the table of `rig.cluster_chains`. With it and without
     `joints` or `regions`, every joint whose skin the chains can get to has a collider, save for fingers and the like;
@@ -1355,7 +1371,7 @@ def spring_bones(  # noqa: PLR0913
     limits: spring_kernel.LimitProfiles | None = None,
     center: str | None = None,
 ) -> tuple[Data, dict[str, Any]]:
-    """Make chains of joints sway, bounce and jiggle in a game engine: springs for hair, skirts, ears and tails.
+    """Make hair, skirts, ears or a tail sway, bounce and jiggle in a game engine: springs on chains of joints.
 
     `chains` is the table of `rig.cluster_chains`, or names with their joints; `colliders` are those of
     `rig.fit_colliders`. The value is what `VRMC_springBone` 1.0 has. In the slot `spring_bones` it is exported, and
@@ -1450,7 +1466,9 @@ def _anchor(spec: Settings, refs: Mapping[str, Geometry], pivots: Settings) -> N
 
 @register(id="rig_refit")
 def rig_refit(skeleton: Skeleton, *, anchors: Settings, **refs: Geometry) -> Skeleton:
-    """Resolve points, joint pivots, centers, regions, landmarks and weighted mixtures before moving any pivot.
+    """Fit a skeleton to another body: put each joint at the landmarks, centers or loops where it belongs.
+
+    Resolve points, joint pivots, centers, regions, landmarks and weighted mixtures before moving any pivot.
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("a", [0, 0, 0])]])
@@ -1468,7 +1486,9 @@ def rig_refit(skeleton: Skeleton, *, anchors: Settings, **refs: Geometry) -> Ske
 
 @register(id="prune_joints")
 def prune_joints(skeleton: Skeleton, *, keep: Sequence[str]) -> Skeleton:
-    """Keep named joints in hierarchy order while preserving model-space frames.
+    """Remove unused bones: keep only the named joints, where they are in the model.
+
+    Keep named joints in hierarchy order while preserving model-space frames.
 
     >>> from kata.algorithms.rig import append_chains
     >>> prune_joints(append_chains(chains=[[("a", [0, 0, 0])]]), keep=[]).names
@@ -1487,7 +1507,7 @@ def prune_joints(skeleton: Skeleton, *, keep: Sequence[str]) -> Skeleton:
 
 @register(id="rename_joints")
 def rename_joints(skeleton: Skeleton, *, names: Mapping[str, str]) -> Skeleton:
-    """Rename joints without changing the rows.
+    """Rename bones to match an engine, VRM or Mixamo, without changing anything else.
 
     >>> from kata.algorithms.rig import append_chains
     >>> rename_joints(append_chains(chains=[[("a", [0, 0, 0])]]), names={"a": "b"}).names
@@ -1504,7 +1524,9 @@ def rename_joints(skeleton: Skeleton, *, names: Mapping[str, str]) -> Skeleton:
 def retarget(
     geometry: Geometry, source: Skeleton, target: Skeleton, *, joints: Mapping[str, str] | None = None
 ) -> Geometry:
-    """Merge weights onto the nearest mapped ancestor and replace the skin palette.
+    """Keep skin weights when the skeleton is simplified or swapped: move them to its joints, by name or a mapping.
+
+    Merge weights onto the nearest mapped ancestor and replace the skin palette.
 
     Omit joints to match names. An explicit mapping lists all retained source joints
     and their target names. A weighted joint needs a match or a mapped ancestor.
@@ -1613,7 +1635,9 @@ def pose_skeleton(  # noqa: PLR0913
     drivers: Data | Settings | None = None,
     bake: bool = False,
 ) -> Skeleton:
-    """Pose a skeleton with model or local turns, transforms, reach targets, a rig pose or a fitted sample.
+    """Pose a character: raise an arm or bend a joint by degrees, reach a target with a hand (IK), or take a pose.
+
+    Pose a skeleton with model or local turns, transforms, reach targets, a rig pose or a fitted sample.
 
     Give each joint in `turns` an axis and an angle in degrees, such as `{"axis": "x", "degrees": 60}`. The axis
     can be `"x"`, `"y"`, `"z"` or a nonzero direction vector. For Euler angles, give one or more of `x`, `y`, `z`
@@ -1702,7 +1726,9 @@ def _pose_skeleton(  # noqa: PLR0913
 
 @register(id="pose_rigid", live=("skeleton",), parallel=True)
 def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skeleton | None = None) -> Geometry:
-    """Move a rigid geometry from a rest frame or the joint's bind frame.
+    """Move a prop or another hard part along with a bone, where it has no weights.
+
+    Move a rigid geometry from a rest frame or the joint's bind frame.
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("a", [0, 0, 0])]])
@@ -1846,7 +1872,9 @@ def fit_pose_driver(  # noqa: PLR0913
     clamp_morphs: bool = True,
     **named_samples: Data | Skeleton,
 ) -> tuple[Data, dict[str, Any]]:
-    """Fit a pose-space RBF driver over scattered training poses and optional scalar controls.
+    """Change the shape as a joint bends, such as a thicker thigh: morphs and helper bones driven by the pose.
+
+    Fit a pose-space RBF driver over scattered training poses and optional scalar controls.
 
     The driver learns local movement and rotation for `driven_joints` and weights for `morphs`.
     It uses rest-relative rotation vectors in radians for `driver_joints` and optional
@@ -1999,7 +2027,9 @@ def eval_pose_driver(  # noqa: PLR0913
     controls: Mapping[str, Finite] | None = None,
     clamp_morphs: bool | None = None,
 ) -> tuple[Data, dict[str, Any]]:
-    """Evaluate a fitted pose driver at arbitrary `turns` or `pose` and scalar `controls`.
+    """Get what a pose driver from `fit_pose_driver` does in a pose: helper joint transforms and morph weights.
+
+    Evaluate a fitted pose driver at arbitrary `turns` or `pose` and scalar `controls`.
 
     Use axis-angle or XYZ Euler `turns` in the same `space` as `pose_skeleton`. Alternatively, give a posed
     skeleton, skin sample or pose as `pose`. The returned pose stores one mapping of rest-relative `transforms`.
@@ -2154,7 +2184,9 @@ def propose_helpers(  # noqa: PLR0913
     region: str | None = None,
     **samples: Data,
 ) -> tuple[Skeleton, dict[str, Any]]:
-    """Propose and append helper joints where linear blend skinning residuals exceed `min_error_m`.
+    """Suggest and add extra helper bones where bending looks bad, as at an elbow, knee or hip.
+
+    Propose and append helper joints where linear blend skinning residuals exceed `min_error_m`.
 
     Evaluates current LBS vertex error across all `samples`, clusters error peaks above `min_error_m`
     via farthest-point seeding (symmetrized across `symmetry_axis` when set, naming

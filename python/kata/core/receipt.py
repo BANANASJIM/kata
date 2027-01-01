@@ -21,7 +21,9 @@ type StepWarnings = dict[str, tuple[str, ...] | None]
 
 @dataclass(frozen=True, repr=False)
 class Receipt:
-    """`changed` maps a slot to its attributes that differ: the rows that differ and the largest difference.
+    """Tell what the last change to a character did: slots made, removed and changed, steps run again, new warnings.
+
+    `changed` maps a slot to its attributes that differ: the rows that differ and the largest difference.
 
     Reading a difference can run an earlier step whose result was never needed. Printing the receipt reads them all.
     When that step fails, the slot has only `"earlier value"`, with the `"error"`.

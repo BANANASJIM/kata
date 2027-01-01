@@ -512,6 +512,6 @@ def test_an_agent_finds_how_to_fill_a_pending_step() -> None:
     entry = kata.spec("Character.freeze")
     assert "value" in entry["signature"]
     assert "pending" in entry["summary"]
-    for words in ("pending", "give a value"):
-        found: list[dict[str, Any]] = kata.spec(search=words)["api"]
+    for words in ("pending", "give a value to a pending step"):
+        found: list[dict[str, Any]] = kata.spec(search=words)["found"]
         assert "Character.freeze" in [item["name"] for item in found[:3]]

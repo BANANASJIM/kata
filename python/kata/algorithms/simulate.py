@@ -1,4 +1,4 @@
-"""Solving for where soft bodies rest."""
+"""Simulate cloth and soft bodies, and show how springs of hair and skirts hang and swing."""
 
 from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Literal, Required, TypedDict
@@ -37,7 +37,7 @@ _BLAME_PAIR_BUDGET = 1_000_000
 
 @register(id="soften")
 def soften(geometry: Geometry, *, material: Any, reset: bool = False) -> Geometry:
-    """Make a geometry a soft body: store its material, and its shape now as the rest shape if it has none.
+    """Make a mesh soft and squishy for `soft_solve`, such as a chest or cloth: store its material and rest shape.
 
     `material` is `{"kind": "membrane", "tension_n_m": float, "area_n_m": float}` (2D in-plane shear and area moduli
     in N/m), `{"kind": "solid", "mu_pa": float, "kappa_pa": float}` (3D shear and bulk moduli in Pa; pair with
@@ -77,7 +77,7 @@ def _body(geometry: Geometry) -> dict[str, Any]:
 
 @query(id="measure_rest")
 def measure_rest(geometry: Geometry) -> dict[str, Any]:
-    """Measure rest extent and closed volume in metres and cubic metres, or explain unmeasured volume.
+    """Measure how much volume a soft body encloses at rest, and its size, or explain why it has no volume.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
@@ -141,7 +141,9 @@ def _state_arrays(state: Data, name: str, metadata: Any, prefix: str = "") -> di
 
 @register(id="soft_state")
 def soft_state(**states: Data | Geometry) -> Data:
-    """Bundle solve results or current geometry positions into one `start` for a later solve.
+    """Continue a simulation from an earlier result, or start it from the current shape.
+
+    Bundle solve results or current geometry positions into one `start` for a later solve.
 
     Use each body's solve name. A geometry supplies surface points only, in the same stable ID
     order as the target. Use a solve result for a volume with interior nodes. For moving obstacles
@@ -172,7 +174,9 @@ def soft_state(**states: Data | Geometry) -> Data:
 
 @register(id="soft_volumes")
 def soft_volumes(**volumes: Data) -> Data:
-    """Bundle named `Volume` `Data` values into one `volumes` input for `soft_solve`.
+    """Pass the tetrahedra of several solid soft bodies into one `soft_solve`.
+
+    Bundle named `Volume` `Data` values into one `volumes` input for `soft_solve`.
 
     Pass each solid body's volume (`tet_mesh`, `tet_volume`, or `tet_update`) under its body name.
 
@@ -476,7 +480,9 @@ def soft_bindings(
     groups: Any = None,
     **bindings: Data,
 ) -> tuple[Data, dict[str, Any]]:
-    """Bundle `connect.bind` outputs as fixed or sliding surface attachments for `soft_solve`.
+    """Attach cloth or soft bodies to the body or to each other for `soft_solve`, fixed or sliding, by `bind` results.
+
+    Bundle `connect.bind` outputs as fixed or sliding surface attachments for `soft_solve`.
 
     Pass each `connect.bind` `Data` under its driven body name. Barycentric anchors are classified into
     `point_point`, `point_edge`, and `point_triangle` attachment groups. A `slide` instead keeps its captured
@@ -894,7 +900,9 @@ class SoftBodySpec(TypedDict, total=False):
 
 @register(id="oriented_hinges")
 def oriented_hinges(geometry: Geometry, *, bending_nm: NonNegative, body: SoftBodySpec | None = None) -> Data:
-    """Build a soft body Data slot with signed dihedral hinges from the current geometry.
+    """Make a sheet resist folding in a simulation, and remember the angles at which it is folded now.
+
+    Build a soft body Data slot with signed dihedral hinges from the current geometry.
 
     Each interior triangle edge gives a `SoftHingeSpec` with stable point IDs, signed rest angle
     in radians, edge length divided by effective height, and stiffness in N*m. The two incident
@@ -1013,7 +1021,13 @@ def soft_solve(  # noqa: PLR0913
     volumes: Data | None = None,
     **parts: Geometry,
 ) -> tuple[dict[str, Data], dict[str, Any]]:
-    """Balance soft bodies (solid, membrane, composite, and 1D cable layers) in quasi-static equilibrium with contact.
+    """Simulate cloth, flesh and cords: drape a garment by the `gravity` you give, let soft parts press and rest.
+
+    Balance soft bodies (solid, membrane, composite, and 1D cable layers) in quasi-static equilibrium with contact.
+
+    `gravity: [gx, gy, gz]` in m/s^2 is zero unless given. For parts to hang, pass `gravity=(0, -9.81, 0)` and give
+    each a density (`density_kg_m2` for cloth, `density_kg_m3` for solids). Bodies from `garment_prepare_soft` have
+    the weight of their fabric already, as `loads_n`.
 
     Each part passed via `**parts` has its material `kind` (`solid` with `mu_pa`/`kappa_pa`, `membrane` with
     `tension_n_m`/`area_n_m`, or `rigid`) and `rest` set by `soften`. Solid bodies take their tetrahedral mesh via
@@ -1075,7 +1089,7 @@ def soft_solve(  # noqa: PLR0913
     - `links: [{"bodies": [body_a, body_b], "a": NodeRef, "b": NodeRef, "rest_m": float, "stiffness_n_m": float,
       "tension_only": bool}]`: cross-body or same-body 1D springs/cables (pass `bodies=[name, name]` for same-body
       1D cables addressed by stable point IDs or `{"interior": idx}`).
-    - `gravity: [gx, gy, gz]` in m/s^2, `start: Data` (from a prior solve or `soft_state`),
+    - `start: Data` (from a prior solve or `soft_state`),
       `backend: "auto" | "uipc" | "stark" = "auto"` (explicit solver backend preference; enters the step
       fingerprint and solver report), `continuation_steps="auto"` estimates a ramp from boundary
       displacement and rotation. Stark bisects failed motion steps. A positive integer fixes the step count.
@@ -1564,7 +1578,9 @@ def soft_diagnostics(  # noqa: PLR0913
     targets: Any = None,
     max_inverted_cells: NonNegativeInt = 32,
 ) -> dict[str, Any]:
-    """Compute volumetric deformation, surface edge ratio, anchor drift and inversion preflight diagnostics.
+    """Find out why a simulation went wrong: stretched, squashed or inverted places, lost volume, anchors that slipped.
+
+    Compute volumetric deformation, surface edge ratio, anchor drift and inversion preflight diagnostics.
 
     Compares `geometry` rest coordinates against live positions (from `state` when supplied, or from
     `geometry.point["position"]` and `volume` interior positions otherwise). When `volume` is provided,
@@ -1707,7 +1723,9 @@ def spring_settle(
     max_steps: PositiveInt = 240,
     tolerance_m: NonNegative = 1e-5,
 ) -> tuple[Skeleton, dict[str, Any]]:
-    """Let the springs of a posed skeleton come to rest: how hair, ribbons or a skirt hang in a pose that is held.
+    """Show how hair, ribbons or a skirt hang in a pose that is held: let the springs of the skeleton come to rest.
+
+    Let the springs of a posed skeleton come to rest: how hair, ribbons or a skirt hang in a pose that is held.
 
     Turn the head or the body with `rig.pose_skeleton` first. `spring_bones` are those of `rig.spring_bones`, which are
     also what is exported. `spring_swing` shows the same while it still moves. See the result with
@@ -1746,7 +1764,7 @@ def spring_swing(  # noqa: PLR0913
     at_s: NonNegative | None = None,
     dt: Positive = 1.0 / 60.0,
 ) -> tuple[Skeleton, dict[str, Any]]:
-    """One moment of a motion with its springs swinging behind: hair in the middle of a quick turn of the head.
+    """Show hair or a skirt in the middle of a motion, swinging behind, as in a quick turn of the head.
 
     The body goes from the pose `start` to `end` in `over_s` seconds, slow at both ends and by the shorter way.
     The skeleton returned is `at_s` seconds after the start: by default when the body stops, later while the hair

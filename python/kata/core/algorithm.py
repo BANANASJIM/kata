@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import inspect
+import re
 import sys
 import types
 import typing
@@ -466,6 +467,11 @@ def _collect_value_types(hint: Any) -> tuple[type, ...]:
     return ()
 
 
+def registered(id: str) -> Algorithm | Query:
+    """A built-in query, or the latest version of a built-in step. Its `spec` has all that `kata.spec` shortens."""
+    return QUERIES.get(id) or TABLE[max(key for key in TABLE if key[0] == id)]
+
+
 def doc_summary(function: object) -> str:
     """First non-empty line of an object's docstring, or an empty string."""
     doc = inspect.getdoc(function) or ""
@@ -480,9 +486,12 @@ def format_annotation(annotation: Any) -> str:
     """Format a callable parameter or return annotation as a readable string."""
     if annotation is inspect.Signature.empty:
         return ""
-    if isinstance(annotation, str):
-        return annotation
-    return inspect.formatannotation(annotation)
+    return short_names(annotation if isinstance(annotation, str) else inspect.formatannotation(annotation))
+
+
+def short_names(text: str) -> str:
+    """A type or signature without the modules of its classes, as `Geometry` for `kata.core.value.Geometry`."""
+    return re.sub(r"\b(?:[a-z_]\w*\.)+(?=[A-Z])", "", text)
 
 
 _format_annotation = format_annotation
@@ -553,6 +562,18 @@ class _Registered:
     def signature(self) -> inspect.Signature:
         """Cached signature of the underlying function."""
         return inspect.signature(self.function)
+
+    @cached_property
+    def _shown_signature(self) -> str:
+        """The signature as one reads it. Ranges are listed with the parameters."""
+        plain = typing.get_type_hints(self.function)
+        params = [
+            param.replace(annotation=plain.get(name, param.empty)) for name, param in self.signature.parameters.items()
+        ]
+        shown = self.signature.replace(
+            parameters=params, return_annotation=plain.get("return", inspect.Signature.empty)
+        )
+        return short_names(f"{self.function.__name__}{shown}")
 
     @cached_property
     def _type_hints(self) -> dict[str, Any]:
@@ -636,7 +657,7 @@ class Query(_Registered):
             "kind": "query",
             "module": self.function.__module__,
             "summary": self.summary,
-            "signature": f"{self.function.__name__}{signature}",
+            "signature": self._shown_signature,
             "returns": _format_annotation(signature.return_annotation),
             "doc": inspect.getdoc(self.function),
             "parameters": params,
@@ -837,7 +858,7 @@ class Algorithm(_Registered):
             "version": self.version,
             "module": self.function.__module__,
             "summary": self.summary,
-            "signature": f"{self.function.__name__}{signature}",
+            "signature": self._shown_signature,
             "returns": _format_annotation(signature.return_annotation),
             "doc": inspect.getdoc(self.function),
             "inputs": {
@@ -898,7 +919,7 @@ def register[F: Callable[..., Any]](  # noqa: PLR0913
     slot_parameters: Mapping[str, str | None] | None = None,
     point_sources: PointSources | None = None,
 ) -> Callable[[F], Algorithm]:
-    """Register a built-in step algorithm under an id and version.
+    """Add a tool to Kata itself: register a function as a built-in step algorithm under an id and version.
 
     `fields` gives, for a parameter that is a mapping, what reads the default, unit and meaning of its keys.
     `slot_parameters` names parameters that refer to slots. Use None for a path or list of paths, or a key
@@ -928,7 +949,7 @@ def register[F: Callable[..., Any]](  # noqa: PLR0913
 
 
 def query[F: Callable[..., Any]](*, id: str) -> Callable[[F], F]:
-    """Register a read-only query function so `kata.spec()` discovers it without making it a recipe step."""
+    """Add a read-only function, such as your own measurement, to the catalog, so that `kata.spec()` finds it."""
 
     def registered(function: F) -> F:
         meta = QUERIES[id] = Query(id, function)
@@ -954,7 +975,7 @@ def publish(  # noqa: PLR0913
     modules: Sequence[str | Path] = (),
     **about: Any,
 ) -> Algorithm:
-    """Publish a function and its sibling Python modules as a versioned Library algorithm.
+    """Add your own custom algorithm as a step, and share it: store the function and its modules in a Library.
 
     Give the function a file of its own. List its sibling files in `modules`, e.g. `modules=["helper.py"]`.
     Paths are relative to the function's directory or absolute within it. Include transitive helpers too.

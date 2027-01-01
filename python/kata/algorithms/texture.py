@@ -1,4 +1,4 @@
-"""Procedural texture authoring: solid fills, SVG rasterization, 2D noise, compositing, packing and UV tools."""
+"""Images and UVs: unwrap, pack, bake maps, paint, ramps, masks, noise."""
 
 import math
 from collections.abc import Mapping, Sequence
@@ -297,7 +297,7 @@ def image_solid(
     color: Sequence[float],
     colorspace: _Colorspace = "srgb",
 ) -> Image:
-    """Create a constant-color Image (`uint8` for `srgb`, `float32` for `linear`).
+    """Make a texture of one flat color, such as plain white (`uint8` for `srgb`, `float32` for `linear`).
 
     >>> img = image_solid(width=4, height=2, color=[1.0, 0.5, 0.0])
     >>> img.pixels.shape, img.pixels.dtype.name, img.colorspace
@@ -331,7 +331,9 @@ def image_from_svg(
     colorspace: _Colorspace = "srgb",
     background: Sequence[float] | None = None,
 ) -> Image:
-    """Rasterize an SVG document deterministically into a straight-alpha RGBA Image.
+    """Make a texture from SVG: text or words, a logo or another print, stripes, an iris.
+
+    Rasterize an SVG document deterministically into a straight-alpha RGBA Image.
 
     Text is drawn in one bundled monospace font of printable ASCII, whatever family it names; other characters are
     refused, so draw them as paths.
@@ -370,7 +372,9 @@ def image_noise(  # noqa: PLR0913
     scale: Sequence[Finite] = (1.0, 1.0),
     offset: Sequence[Finite] = (0.0, 0.0),
 ) -> Image:
-    """Generate a deterministic linear float32 `(height, width)` procedural noise Image in `[0.0, 1.0]`.
+    """Make a random noise or cloud texture.
+
+    Generate a deterministic linear float32 `(height, width)` procedural noise Image in `[0.0, 1.0]`.
 
     >>> img = image_noise(width=8, height=4, kind="simplex", seed=7)
     >>> img.pixels.shape, img.pixels.dtype.name, img.colorspace
@@ -402,7 +406,9 @@ def image_composite(
     opacity: UnitInterval = 1.0,
     mask: Image | None = None,
 ) -> Image:
-    """Composite `overlay` onto `base` in linear light and return the result in `base.colorspace`.
+    """Layer one image over another, as a decal, tattoo or makeup over a skin texture.
+
+    Composite `overlay` onto `base` in linear light and return the result in `base.colorspace`.
 
     Supports `over`, `multiply`, `screen`, `add` and `overlay` blend modes with optional `opacity` and
     single-channel `mask`.
@@ -716,7 +722,9 @@ def image_pack(  # noqa: PLR0913
     colorspace: _Colorspace = "linear",
     default: Sequence[Finite] = (0.0, 0.0, 0.0, 1.0),
 ) -> Image:
-    """Pack single-channel images into an RGB or RGBA Image (`float32` for `linear`, `uint8` for `srgb`).
+    """Put grayscale masks into the red, green, blue and alpha channels of one texture.
+
+    Pack single-channel images into an RGB or RGBA Image (`float32` for `linear`, `uint8` for `srgb`).
 
     >>> import numpy as np
     >>> from kata.core.value import Image
@@ -749,7 +757,9 @@ def uv_mask(
     uv: str = "uv",
     region: str | None = None,
 ) -> Image:
-    """Rasterize a geometry's UV islands (or one named face region) into a linear `uint8` `(height, width)` mask.
+    """Make a black and white mask of the UV islands, or of the texture area of one face region.
+
+    Rasterize a geometry's UV islands (or one named face region) into a linear `uint8` `(height, width)` mask.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(
@@ -775,7 +785,9 @@ def uv_bleed(
     stitch_seams: bool = True,
     uv_set: str = "uv",
 ) -> tuple[Image, dict[str, Any]]:
-    """Dilate UV island boundaries into empty gutters and optionally sample across 3D welded seams.
+    """Add padding round the UV islands of a texture, so that no dark or colored lines show at the seams.
+
+    Dilate UV island boundaries into empty gutters and optionally sample across 3D welded seams.
 
     Rasterizes the island mask from `geometry.corner[uv_set]`, dilates island pixels outward by `pixels`
     via exact Voronoi copy, and when `stitch_seams=True` samples across corresponding 3D welded seam edges
@@ -836,7 +848,7 @@ def uv_template(  # noqa: PLR0913
     fill_color: Sequence[float] = (0.85, 0.85, 0.85, 1.0),
     background: Sequence[float] = (0.0, 0.0, 0.0, 0.0),
 ) -> Image:
-    """Render an inspection UV wireframe template over optional island fill into an sRGB RGBA8 Image.
+    """Draw the UV layout as an image, to paint over or to look at.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(
@@ -1059,7 +1071,9 @@ def apply_uv(
     match: Literal["auto", "id", "topology"] = "auto",
     copy_seams: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Transfer corner UV sets (and optional edge seams) from `uv_source` onto `geometry` non-destructively.
+    """Copy the UVs of one mesh onto another with the same faces, as after unwrapping it in Blender.
+
+    Transfer corner UV sets (and optional edge seams) from `uv_source` onto `geometry` non-destructively.
 
     Matches polygons by stable `(face["id"], point["id"])` when preserved (for example across USD round-trips),
     or by exact polygon topology/winding when an external tool stripped custom IDs. Preserves all upstream
@@ -1259,7 +1273,9 @@ def uv_unwrap(  # noqa: PLR0913
     symmetric: bool = False,
     uv_bounds: Sequence[Finite] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Unwrap (unfold) polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs.
+    """Unwrap a mesh: cut it at the seams and lay it flat as UVs, packed in the texture square.
+
+    Unwrap (unfold) polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs.
 
     Cuts along existing `edge["seam"]` flags merged with any optional explicit `seams` (names of lines, or pairs of
     stable point IDs), parameterizes each topological-disk island via SLIM (Symmetric Dirichlet with analytic flip-free
@@ -1371,7 +1387,9 @@ def uv_pack_atlas(  # noqa: PLR0913
     grid_size: _GridSize = 512,
     **more_parts: Geometry,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
-    """Pack multiple parts or named face regions into a shared collision-free `[0, 1]^2` or UDIM atlas.
+    """Put several parts, such as body, face and clothes, on one texture: pack their UVs into a shared atlas.
+
+    Pack multiple parts or named face regions into a shared collision-free `[0, 1]^2` or UDIM atlas.
 
     Each tile uses a common texel-density scale multiplied by per-part or per-region `weights`.
     Dock boxes `[u0, v0, u1, v1]` are tile-local. Split continuous UV islands before assigning them to
@@ -1475,7 +1493,9 @@ def uv_pack(  # noqa: PLR0913
     stack: Literal["mirror"] | Sequence[Sequence[str]] | None = None,
     stack_offset_u: _TileOffset = 0.0,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Pack existing UV islands using the 64-bit concave `BitCanvas` packer with region weights, UDIM, and stacking.
+    """Arrange the UV islands of a mesh in the texture square without overlap.
+
+    Pack existing UV islands using the 64-bit concave `BitCanvas` packer with region weights, UDIM, and stacking.
 
     Extracts UV-connected islands from `corner[uv_set]`, optionally applies pre-pack alignment (`align`), scales
     islands by per-region texel density weights (`region_weights`) and/or `target_texel_density`, and packs exact
@@ -1528,7 +1548,9 @@ def uv_rectify(  # noqa: PLR0913
     preserve_aspect: bool = True,
     handle_tri_tips: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Straighten curved quad strips or grids into axis-aligned UV rectangles using deterministic BFS arc length.
+    """Straighten the UVs of a curved strip, such as a strap or a lock of hair, into a rectangle.
+
+    Straighten curved quad strips or grids into axis-aligned UV rectangles using deterministic BFS arc length.
 
     Optional `region` restricts rectification to one named face region while preserving existing `corner[uv_set]`
     values on unselected faces. Explicitly handles tapered triangle tips attached to quad strips when
@@ -1717,7 +1739,9 @@ def uv_project(
     bounds_from: Geometry | Sequence[Geometry] | None = None,
     source_surface: Geometry | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Project deterministic coordinates onto `corner[uv_set]` or sample `point["curve_root_uv"]` from a surface.
+    """Make simple UVs by projecting from the front or round a cylinder. For curves: take the UV at each hair root.
+
+    Project deterministic coordinates onto `corner[uv_set]` or sample `point["curve_root_uv"]` from a surface.
 
     Modes:
     - `"frontal_ortho"`: seam-free orthographic front projection (`corr(X, U) = +1`, `corr(Y, V) = -1`), optionally
@@ -1786,7 +1810,9 @@ def uv_inspect(
     resolution: PositiveInt = 2048,
     check_symmetry: bool = False,
 ) -> dict[str, Any]:
-    """Inspect a UV channel on any polygon geometry and return quantitative atlas quality metrics.
+    """Check the UVs of a mesh: overlaps, stretching, flipped faces, unused space, texel density.
+
+    Inspect a UV channel on any polygon geometry and return quantitative atlas quality metrics.
 
     Returns `islands`, `utilization`, `overlap_fraction`, `stacked_overlap_fraction`, `unintended_overlap_fraction`,
     `exact_overlap_pairs`, `exact_overlap_px`, `mean_stack_depth`, `flipped_triangles`, `stretch_l2`,
@@ -1929,7 +1955,9 @@ def bake_attribute(  # noqa: PLR0913
     colorspace: _Colorspace = "linear",
     dtype: _BakeDtype = "uint8",
 ) -> Image:
-    """Rasterize a scalar or multi-channel point, corner or face attribute onto a UV-space `Image`.
+    """Bake values of points, corners or faces, such as vertex colors, occlusion or a region mask, into a texture.
+
+    Rasterize a scalar or multi-channel point, corner or face attribute onto a UV-space `Image`.
 
     Interpolates `attribute` barycentrically across UV triangles (with optional Voronoi seam dilation via
     `bleed_radius`). A face attribute such as `face["group"]` or `face["region/<name>"]` fills each face with its own
@@ -2045,7 +2073,9 @@ def bake_threshold_map(  # noqa: PLR0913
     bleed_radius: NonNegativeInt = 0,
     dtype: _BakeDtype = "float32",
 ) -> tuple[Image, dict[str, Any]]:
-    """Bake a linear `[0, 1]` exact-EDT monotonic threshold map from ordered binary sweep masks.
+    """Merge painted shadow shapes for several light angles into one face shadow map (SDF) that blends between them.
+
+    Bake a linear `[0, 1]` exact-EDT monotonic threshold map from ordered binary sweep masks.
 
     Computes the exact Felzenszwalb-Huttenlocher $O(HW)$ signed Euclidean distance transform across
     an ordered lit-to-shadow sweep (`masks` with strictly increasing `thresholds` in `[0, 1]` or
@@ -2224,7 +2254,9 @@ def bake_maps(  # noqa: PLR0913
     seed: UInt64 = 0,
     dtype: _BakeDtype = "uint8",
 ) -> tuple[dict[str, Image], dict[str, Any]]:
-    """Bake texel-space high-to-low and geometric texture maps onto a low-poly mesh's primary `[0, 1]^2` UV tile.
+    """Bake the detail of a high-poly mesh into textures of a low-poly one: normal map, occlusion, curvature, thickness.
+
+    Bake texel-space high-to-low and geometric texture maps onto a low-poly mesh's primary `[0, 1]^2` UV tile.
 
     Supported `maps`:
     - `"normal"`: MikkTSpace / OpenGL tangent-space normal map (`0.5 * n + 0.5`, neutral `[0.5, 0.5, 1.0]`).
@@ -2402,7 +2434,9 @@ def image_ramp(  # noqa: PLR0913
     colorspace: _Colorspace = "srgb",
     dtype: _BakeDtype | None = None,
 ) -> Image:
-    """Generate a deterministic 1D or multi-row 2D shadow ramp LUT `Image` from declarative `{at, color}` stops.
+    """Make a toon ramp texture: the color steps from light to shadow.
+
+    Generate a deterministic 1D or multi-row 2D shadow ramp LUT `Image` from declarative `{at, color}` stops.
 
     Accepts either a single row of `{at: float, color: [r, g, b]}` stops or a sequence of rows (each a sequence of
     stops or a `{"stops": [...], "interpolation": ...}` mapping). Supports `"linear"`, `"smooth"` (Hermite
@@ -2623,7 +2657,9 @@ def bake_shadow_sdf(  # noqa: PLR0913
     stitch_seams: bool = False,
     dtype: _BakeDtype = "float32",
 ) -> tuple[Image, dict[str, Any]]:
-    """Bake a linear `[0, 1]` directional shadow threshold SDF map from 3D geometry and optional 2D keyframes.
+    """Bake the face shadow map of an anime shader: where the shadow falls on the face as the light goes round.
+
+    Bake a linear `[0, 1]` directional shadow threshold SDF map from 3D geometry and optional 2D keyframes.
 
     `angles` and `keyframe_angles` also accept one-dimensional NumPy arrays.
     Rasterizes primary `[0, 1]^2` UV texels (ignoring `+1.0` U shifted stacked islands), sweeps directional
