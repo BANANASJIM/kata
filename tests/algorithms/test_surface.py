@@ -2145,9 +2145,9 @@ def test_named_curves_locate_failures_and_mix_open_and_closed_lines() -> None:
     assert fits["neck"]["curve"]["closed"]
     assert surface.curve_sample(fits["side"]) == surface.curve_sample(fits)["side"]
     assert len(surface.curve_sample(fits["neck"], count=5)["samples"]) == 5
-    with pytest.raises(ValueError, match=r"bad.*too few"):
+    with pytest.raises(ValueError, match=r"bad.*too few.*at least 2"):
         surface.curve_fit({"side": line, "bad": line[:1]})
-    with pytest.raises(ValueError, match=r"neck.*distance"):
+    with pytest.raises(ValueError, match=r"neck.*distance.*s_m between 0"):
         surface.curve_sample(fits, s_m={"side": [0.0], "neck": [999.0]})
     with pytest.raises(ValueError, match=r"broken.*control"):
         surface.curve_sample(

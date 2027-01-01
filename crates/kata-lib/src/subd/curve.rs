@@ -32,8 +32,12 @@ pub struct Path<'a> {
 }
 
 pub fn chord(points: &[[f64; 3]], closed: bool) -> Result<Vec<f64>, String> {
-    if points.len() < 2 + usize::from(closed) {
-        return Err("too few curve points".into());
+    let minimum = 2 + usize::from(closed);
+    if points.len() < minimum {
+        return Err(format!(
+            "too few curve points ({}): supply at least {minimum} distinct points",
+            points.len()
+        ));
     }
     let mut distances = vec![0.];
     for (a, b) in points
@@ -283,7 +287,10 @@ impl ArcTable {
 
     pub fn parameter(&self, s: f64) -> Result<f64, String> {
         if !(0. ..=self.length()).contains(&s) {
-            return Err("distance outside the curve".into());
+            return Err(format!(
+                "distance outside the curve: choose s_m between 0 and {} metres, got {s}",
+                self.length()
+            ));
         }
         Ok(interpolate(&self.s, &self.t, s))
     }
