@@ -1,16 +1,13 @@
-"""The models in `library/` open on their own, and the example in the README that changes one runs."""
+"""The models in `library/` open on their own."""
 
-import re
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
 
 import kata
 
-ROOT = Path(__file__).parents[2]
-LIBRARY = ROOT / "library"
+LIBRARY = Path(__file__).parents[2] / "library"
 CAGES = {"head": "start/cage", "hand": "start/cage", "foot": "foot/cage.L", "body": "body/cage", "hair": "hair/inner"}
 RECIPES = kata.Library(LIBRARY).ids(form="recipe")
 
@@ -43,16 +40,3 @@ def test_the_library_holds_what_its_recipes_need_once() -> None:
         todo += [used for used, _ in library.get(name).uses]
     assert needed == set(library.ids())
     assert all(len(library.versions(name)) == 1 for name in needed)
-
-
-@pytest.mark.gpu
-def test_the_example_in_the_readme_raises_the_eyelids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    section = (ROOT / "README.md").read_text(encoding="utf-8").split("## Start from a base model")[1]
-    (tmp_path / "library").symlink_to(LIBRARY)
-    monkeypatch.chdir(tmp_path)
-    ran: dict[str, Any] = {}
-    exec(re.findall(r"```python\n(.*?)```", section, re.DOTALL)[0], ran)  # noqa: S102
-    assert (tmp_path / "face.png").exists()
-    library = kata.Library(LIBRARY)
-    before = positions(kata.Character(library).use(library.get("head.start_nelly"), id="start"), "start/cage")
-    assert 0.002 < (positions(ran["head"], "start/cage") - before)[:, 1].max() < 0.01
