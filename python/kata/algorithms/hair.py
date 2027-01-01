@@ -62,6 +62,8 @@ _GUIDE_SPEC_KEYS = frozenset(
     {"points", "parent", "branch_at", "width", "thickness", "twist", "normal", "taper_from", "tip_width", "cut"}
 )
 
+# A probe.
+
 
 # What a guide says of its own tip, and the point column that holds 1 more than it, or 0 where a guide says nothing: so
 # do guides that come from another part without the column.
