@@ -347,6 +347,8 @@ const SETTLING: usize = 4;
 const STEPS: u32 = 200;
 /// Places a curve has to keep to for each control.
 const HELD: u32 = 4;
+/// Keep noisy, densely sampled paths editable and bound the number of solves.
+const MOST_CONTROLS: usize = 100;
 
 /// A curve fitted to points, with the parameter of each and the distances left between them.
 #[derive(Serialize)]
@@ -478,15 +480,45 @@ pub fn fit_within(
     if !(tolerance.is_finite() && tolerance > 0.) {
         return Err("tolerance_m must be positive".into());
     }
-    let (line, rows) = filled(given, &chord(given, closed)?, closed, HELD);
-    let tangents = paced(tangents, &line)?;
-    let points = line.as_slice();
+    let distances = chord(given, closed)?;
+    let (line, rows) = filled(given, &distances, closed, 1);
+    let mut best = fit_samples(&line, &rows, name, closed, tangents, tolerance)?;
+    if best.max_m > tolerance {
+        let (dense, indices) = filled(given, &distances, closed, HELD);
+        if dense.len() > line.len() {
+            let retry = fit_samples(&dense, &indices, name, closed, tangents, tolerance)?;
+            if retry.max_m < best.max_m {
+                best = retry;
+            }
+        }
+    }
+    best.warnings = Some(Vec::new());
+    if best.max_m > tolerance {
+        best.warnings = Some(vec![format!(
+            "{} controls leave the curve {:.2} mm off near point {}, more than tolerance_m allows; cut the line there into two curves, or raise tolerance_m",
+            best.curve.order.len(),
+            best.max_m * 1e3,
+            best.worst
+        )]);
+    }
+    Ok(best)
+}
+
+fn fit_samples(
+    points: &[[f64; 3]],
+    rows: &[usize],
+    name: &str,
+    closed: bool,
+    tangents: Option<[[f64; 3]; 2]>,
+    tolerance: f64,
+) -> Result<Fitted, String> {
+    let tangents = paced(tangents, points)?;
     let chord = chord(points, closed)?;
     let least = 2 + usize::from(closed);
     let mut best: Option<Fitted> = None;
     // Index spacing keeps short, sharply turning spans at the ends of long pleats represented.
     let mut uniform = Vec::with_capacity(points.len());
-    let spans = given.len() - usize::from(!closed);
+    let spans = rows.len() - usize::from(!closed);
     for i in 0..spans {
         let steps = rows.get(i + 1).copied().unwrap_or(points.len()) - rows[i];
         uniform.extend((0..steps).map(|j| (i as f64 + j as f64 / steps as f64) / spans as f64));
@@ -494,7 +526,7 @@ pub fn fit_within(
     if !closed {
         uniform.push(1.);
     }
-    for count in least..=(points.len() / HELD as usize).max(least) {
+    for count in least..=(points.len() / HELD as usize).clamp(least, MOST_CONTROLS) {
         let names: Vec<_> = (0..count).map(|i| format!("{name}.{i}")).collect();
         for mut t in [
             chord.clone(),
@@ -530,15 +562,6 @@ pub fn fit_within(
     let mut best = best.ok_or("too few curve points")?;
     best.t = rows.iter().map(|&row| best.t[row]).collect();
     best.worst = rows.partition_point(|&row| row <= best.worst) - 1;
-    best.warnings = Some(Vec::new());
-    if best.max_m > tolerance {
-        best.warnings = Some(vec![format!(
-            "{} controls leave the curve {:.2} mm off near point {}, more than tolerance_m allows; cut the line there into two curves, or raise tolerance_m",
-            best.curve.order.len(),
-            best.max_m * 1e3,
-            best.worst
-        )]);
-    }
     Ok(best)
 }
 

@@ -106,8 +106,9 @@ def curve_fit(
     Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit.
 
     Give one name for all `controls` to get as few as keep the curve within `tolerance_m` (0.00015) of the points and
-    of a smooth line through them. "a" gives "a.0", "a.1", ... The search grows with the number of observations
-    and tries spacing by length, turn and input order. Check `warnings` for a tolerance it could not reach.
+    of a smooth line through them. "a" gives "a.0", "a.1", ... The search tries up to 100 controls, spacing them
+    by length, turn and input order. If needed, it samples short spans more densely.
+    Check `warnings` for a tolerance it could not reach.
     A list of names gives that many, evenly spaced, and looks at the points only.
     An open curve passes its `controls`, but a closed one stays inside them, so a ring written as its controls comes out
     smaller. Fit places here, or give them to `subd_fit` as `points`.
