@@ -35,6 +35,7 @@ from kata.geometry import curve_schema
 from kata.kernels import lift as lift_kernel
 from kata.kernels import native, strands
 from kata.kernels import normals as normals_kernel
+from kata.kernels.mesh import hem
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import topology as mesh_topology
 from kata.kernels.mesh.topology import welded_maximum
@@ -2419,19 +2420,59 @@ def surface_offset(cage: Geometry, *, distance_m: Finite, scale: str | None = No
     return packing.to_geometry(mesh, cage.whole), report
 
 
+def _roll_edges(  # noqa: PLR0913
+    cage: Geometry, pairs: Any, *, thickness: float, height: float, seams: Mapping[str, float], scale: str | None
+) -> Geometry:
+    def rows(edges: Any) -> NDArray[np.intp]:
+        return packing.id_rows(cage.point["id"], np.asarray(edges, dtype=np.uint64))
+
+    # A seam can span several named runs. Lift their common endpoint only once.
+    groups: dict[float, list[str]] = {}
+    for name, lift in seams.items():
+        groups.setdefault(lift, []).append(name)
+    lines = [(rows(selection.edge_ids(cage, names)), lift) for lift, names in groups.items()]
+    positions, extra = hem.roll(
+        cage.point["position"],
+        cage.corner["point"],
+        cage.face["size"],
+        cage.corner.get("normal"),
+        rim=None if pairs is None else rows(pairs),
+        height=height,
+        seams=lines,
+    )
+    if scale is not None:
+        if scale not in cage.point or cage.point[scale].ndim != 1 or not np.all(cage.point[scale] > 0):
+            msg = "shell scale must name a positive scalar point attribute"
+            raise ValueError(msg)
+        extra *= cage.point[scale]
+    if "_hem_scale" in cage.point:
+        msg = "roll needs a free point attribute named _hem_scale"
+        raise ValueError(msg)
+    local = (1 if scale is None else cage.point[scale]) + extra / thickness
+    return cage.replace(point={"position": positions, "_hem_scale": local.astype(np.float32)})
+
+
 @register(id="surface_shell")
-def surface_shell(
+def surface_shell(  # noqa: PLR0913
     cage: Geometry,
     *,
     thickness_m: Positive,
     scale: str | None = None,
     rim: str | Sequence[str | tuple[int, int]] | selection.Selector | None = None,
+    roll_m: NonNegative = 0.0,
+    seams_m: Mapping[str, NonNegative] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Thicken a polygon cage inward by `thickness_m` into a manifold shell with front, lining and rim regions.
+    """Give a sheet thickness: an inner side and a closed rim, as for a collar, armor or a hat.
+
+    Thicken a polygon cage inward by `thickness_m` into a manifold shell with front, lining and rim regions.
 
     Optional `scale` names a positive scalar point attribute multiplying `thickness_m`. Optional `rim`
     names the lines, lists the pairs of stable point IDs, or gives an edge `Selector` for the boundary edges to close
     (omit to close all). Named lines stay on the outer sheet, which keeps its IDs.
+    Set `roll_m` for a raised hem at the closed edges, and `seams_m` for raised lines such as
+    `{"placket": 0.001}`. Lines at the same height form one seam. Both heights fade across the
+    surface and ease off at tight turns. Use a fine grid (a few millimetres between points) to resolve
+    the roll. It adds thickness and lifts the outer face.
     Textured cages keep front UV0. Lining and rim UV0 charts sit to its right, and UV1 packs the walls
     and rim into one tile for baking.
     Reports offset diagnostics, omitted attributes and level-1 Catmull-Clark limit thickness.
@@ -2444,8 +2485,13 @@ def surface_shell(
     (4, 1)
     """
     pairs = None if rim is None else selection.edge_ids(cage, rim, label="rim")
+    if roll_m or seams_m:
+        cage = _roll_edges(cage, pairs, thickness=thickness_m, height=roll_m, seams=seams_m or {}, scale=scale)
+        scale = "_hem_scale"
     mesh, report = native.surface_shell(packing.from_geometry(cage), thickness_m, scale=scale, rim=pairs)
     shell = packing.to_geometry(mesh, cage.whole)
+    if roll_m or seams_m:
+        shell = shell.replace(point={"_hem_scale": None})
     lines = [name for name in shell.edge if name.startswith(selection.REGION_PREFIX)]
     outer = np.isin(shell.point["id"], cage.point["id"])[shell.edge["point"]].all(axis=1) if lines else None
     return shell.replace(edge={name: shell.edge[name] & outer for name in lines}), report

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from kata.algorithms import surface
+from kata.algorithms import mesh, surface
 from kata.core import packing
 
 
@@ -33,3 +33,31 @@ def test_quad_panel_rejects_lining_and_collapsed_tips() -> None:
         surface.surface_panels({"a": {"rows": rows}}, quads=True)
     with pytest.raises(ValueError, match="surface_shell"):
         surface.surface_panels({"a": {"rows": rows}}, quads=True, thickness=0.02)
+
+
+def test_roll_follows_selected_rim_and_raised_line() -> None:
+    g = surface.subd_cage([[[x * 0.002, y * 0.002, 0.0] for x in range(15)] for y in range(10)])
+    ids = g.point["id"].reshape(10, 15)
+    g, _ = mesh.tag_region(g, "hem", line=ids[0].tolist())
+    g, _ = mesh.tag_region(g, "stitch", line=ids[:, 7].tolist())
+    shell, _ = surface.surface_shell(g, thickness_m=0.001, roll_m=0.001, rim="hem", seams_m={"stitch": 0.001})
+    z = shell.point["position"][:150, 2].reshape(10, 15)
+    assert z[0, 0] > 0
+    assert z[1, 0] > z[0, 0] > z[-1, 0]
+    assert z[6, 7] > z[6, 2] + 0.0008
+    assert "_hem_scale" not in shell.point
+    assert shell.face["region/rim"].sum() == 14
+    g, _ = mesh.tag_region(g, "upper", line=ids[:6, 7].tolist())
+    g, _ = mesh.tag_region(g, "lower", line=ids[5:, 7].tolist())
+    split, _ = surface.surface_shell(
+        g, thickness_m=0.001, roll_m=0.001, rim="hem", seams_m={"upper": 0.001, "lower": 0.001}
+    )
+    np.testing.assert_array_equal(split.point["position"], shell.point["position"])
+
+
+def test_hem_eases_off_at_a_tight_turn() -> None:
+    ring = surface.subd_cage(
+        [[[0.001, 0, z], [0, 0.001, z], [-0.001, 0, z], [0, -0.001, z]] for z in (0, 0.003)], closed=True
+    )
+    rolled, _ = surface.surface_shell(ring, thickness_m=0.0001, roll_m=0.001)
+    np.testing.assert_allclose(rolled.point["position"][:8], ring.point["position"], atol=1e-8)
