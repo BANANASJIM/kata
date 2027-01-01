@@ -76,7 +76,8 @@ def panel_curves(geometry: Geometry, assembly: Mapping[str, Any]) -> dict[str, A
     Pass the geometry after draping (with the original point IDs) and the report of `garment_assemble`
     with welded rectangular grids. The result goes straight to `surface.surface_panels`. Each column in
     `panels[name]["lines"]` lists anchor names from top to bottom. Edit a position in `anchors` once for
-    every line that uses it. All stations are kept exactly. Only shared point IDs define seams, so a
+    every line that uses it. All stations are kept exactly. Columns may reverse to keep face winding
+    consistent across each connected set of panels. Only shared point IDs define seams, so a
     slit stays open even when its edges touch. Outline cuts and unwelded seams need a grid first.
 
     >>> from kata.algorithms import garment, surface
@@ -100,8 +101,9 @@ def panel_curves(geometry: Geometry, assembly: Mapping[str, Any]) -> dict[str, A
     used = np.unique(np.concatenate([grid.ravel() for grid in grids.values()]))
     positions = geometry.point["position"][packing.id_rows(geometry.point["id"], used)]
     anchors = {str(key): point.tolist() for key, point in zip(used, positions, strict=True)}
+    grids, seams = panel_borders.sewn(grids)
     panels = {name: {"lines": grid.T.astype(str).tolist()} for name, grid in grids.items()}
-    return {"panels": panels, "anchors": anchors, "seams": panel_borders.sewn(grids), "quads": True}
+    return {"panels": panels, "anchors": anchors, "seams": seams, "quads": True}
 
 
 @register(id="garment_prepare_soft")

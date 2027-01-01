@@ -624,3 +624,20 @@ def test_panel_curves_keep_the_unsewn_end_of_a_reversed_seam_open() -> None:
     a, b = (layout["charts"][name]["point_ids"][:, -1] for name in ("a", "b"))
     np.testing.assert_array_equal(a[:3], b[:0:-1])
     assert a[-1] != b[0]
+
+
+def test_panel_curves_orient_shirt_panels_across_both_side_seams() -> None:
+    panels = {
+        name: {"rows": [[[-1, y, 0], [0, y, z], [1, y, 0]] for y in (1, 0)], "rest": [2, 1]}
+        for name, z in (("front", 0.3), ("back", -0.3))
+    }
+    interfaces = {
+        name + edge: {"edges": [{"panel": name, "edge": edge}]} for name in panels for edge in ("left", "right")
+    }
+    seams = {edge: [name + edge for name in panels] for edge in ("left", "right")}
+    g, info = garment.garment_assemble(pattern={"panels": panels, "interfaces": interfaces, "seams": seams})
+    drawing = garment.panel_curves(g, info)
+    out, result = surface.surface_panels(**drawing)
+    assert len(out.point["id"]) == len(g.point["id"])
+    front, back = (result["charts"][key]["point_ids"] for key in ("front", "back"))
+    np.testing.assert_array_equal(front[:, [0, -1]], back[:, [-1, 0]])

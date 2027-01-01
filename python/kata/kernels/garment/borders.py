@@ -52,10 +52,37 @@ def _banks(
     return open_edges, shared
 
 
-def sewn(grids: Mapping[str, NDArray[Any]]) -> list[list[dict[str, Any]]]:
-    """Recover shared edges by identity even where unrelated edges occupy the same place."""
+def sewn(
+    grids: Mapping[str, NDArray[Any]],
+) -> tuple[dict[str, NDArray[Any]], list[list[dict[str, Any]]]]:
+    """Orient connected panels so the two faces at each shared edge traverse it in opposite directions."""
     _, matches = _banks(grids)
-    return [run["seam"] for run in _runs(matches)]
+    neighbors: dict[str, set[tuple[str, bool]]] = {name: set() for name in grids}
+    forward = {"left", "bottom"}
+    for a, b, step in matches:
+        same_direction = (a[1] in forward) == ((b[1] in forward) ^ (step < 0))
+        neighbors[a[0]].add((b[0], same_direction))
+        neighbors[b[0]].add((a[0], same_direction))
+    flips: dict[str, bool] = {}
+    for root in grids:
+        if root in flips:
+            continue
+        flips[root] = False
+        pending = [root]
+        while pending:
+            panel = pending.pop()
+            for other, same_direction in neighbors[panel]:
+                flip = flips[panel] ^ same_direction
+                if other not in flips:
+                    flips[other] = flip
+                    pending.append(other)
+                elif flips[other] != flip:
+                    message = f"cannot orient panels {panel!r} and {other!r} consistently across their seams"
+                    raise ValueError(message)
+    oriented = {name: grid[:, ::-1] if flips[name] else grid for name, grid in grids.items()}
+    if any(flips.values()):
+        _, matches = _banks(oriented)
+    return oriented, [run["seam"] for run in _runs(matches)]
 
 
 def unsewn(grids: Mapping[str, NDArray[Any]], positions: NDArray[Any], tolerance: float) -> list[dict[str, Any]]:
