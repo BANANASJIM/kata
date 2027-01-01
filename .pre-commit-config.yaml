@@ -1,5 +1,5 @@
 # Fast checks on the files being committed. Install once per clone: pixi run prek install
-# The full gate is still pixi run check.
+# The checks before a merge are in docs/CONTRIBUTING.md.
 exclude: ^third_party/
 repos:
   - repo: builtin
