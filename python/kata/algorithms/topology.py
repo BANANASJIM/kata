@@ -325,6 +325,15 @@ def _view_level(cage: Geometry, view: Geometry) -> int:
     if not count or count != len(sizes) or not np.all(sizes == _QUAD_SIZE):
         message = "surface must have the quads from subd_evaluate on this cage"
         raise ValueError(message)
+    expected = inspection.limit(cage, level, regions=False)
+    if not (
+        np.array_equal(view.point["position"], expected.point["position"])
+        and np.array_equal(view.corner["point"], expected.corner["point"])
+        and np.array_equal(view.point["id"], expected.point["id"])
+        and np.array_equal(view.face["id"], expected.face["id"])
+    ):
+        message = "surface does not match this cage. Run subd_evaluate again or give level instead"
+        raise ValueError(message)
     return level
 
 
@@ -358,7 +367,7 @@ def cage_topology(
     independent of winding and does not change `valid`. Pass the face IDs to `mesh.locate` for a view.
 
     Give `level` to sample the limit, or pass the `surface` already returned by `subd_evaluate` on this cage
-    in its original face order. Only the face counts and sizes are checked when inferring the level.
+    in its original order. The inferred level is sampled again to check positions, connectivity and IDs.
 
     The cage report then also lists `crossing` and `touching` pairs of face IDs as in
     `mesh.intersecting_faces`. The same checks on the subdivided geometry are under `surface`, where
