@@ -429,10 +429,12 @@ impl Goal<'_> {
     /// wall is, and which way the wall under the curve faces.
     fn other_wall(&self, site: &Site, facing: &[Vec<DVec3>; 2]) -> Option<(f64, DVec3)> {
         let edge = self.edge_at(&site.row);
-        let limit = (STRANGE * edge).max(OFF_TARGET_TOL * self.tolerance(&self.lines[site.line], &site.row));
+        let tolerance = OFF_TARGET_TOL * self.tolerance(&self.lines[site.line], &site.row);
         let beside = |&face: &usize| {
             let (here, way) = self.wall(site, -facing[0][face])?;
             let (own, _) = self.wall(site, -way)?;
+            // At a thin tip the two walls can both be within a fraction of one cage edge.
+            let limit = (STRANGE * edge.min(here + own)).max(tolerance);
             (here < limit && limit < own && facing[1][face].dot(way) < 0.).then_some((own, way))
         };
         let q = self.lines[site.line].station(site.home);

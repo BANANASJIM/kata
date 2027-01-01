@@ -417,3 +417,19 @@ def test_pieces_that_pass_through_each_other_elsewhere_change_nothing() -> None:
     laid, report = surface.subd_fit(layer(-1.5, 60, 9), target, settings=inner)
     np.testing.assert_allclose(laid.point["position"][:, 2], 0, atol=1e-5)
     assert report["regions"]["unmarked"].get("beside", 0) == 0
+
+
+@pytest.mark.parametrize("slips", [False, True])
+def test_a_curve_can_slip_between_walls_closer_than_a_cage_row(*, slips: bool) -> None:
+    cage = _slab((30, 40, 1.2), 9, 13)
+    plate = _slab((30, 40, 0.4), 31, 21)
+    y = np.linspace(-20, 20, 41)
+    z = np.interp(y, [5, 8], [0.2, -0.2]) if slips else np.full_like(y, 0.2)
+    front = np.c_[np.full_like(y, 15), y, z] / 1e3
+    ids = cage.point["id"].reshape(13, -1)
+    curves = {"front": {"points": front.tolist(), "start": ids[:, 8]}}
+    settings = {"backend": "cpu", "curves": curves, "tolerance_m": 1e-4}
+    laid, report = surface.subd_fit(cage, plate, settings=settings)
+    assert any("slip to the wall" in word for word in report["warnings"]) == slips
+    skin = surface.subd_evaluate(laid, level=2)[0].point["position"][: ids.size].reshape(13, -1, 3)
+    assert skin[:, 8, 2].min() > 0
