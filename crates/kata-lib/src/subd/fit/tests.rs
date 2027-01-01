@@ -1900,17 +1900,23 @@ fn a_distance_just_below_a_round_one_reads_like_it() {
     assert_eq!(report::about(0.097), "about 100 mm");
 }
 
+thread_local! {
+    pub(super) static FINE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[test]
 fn only_crossings_within_reach_need_a_finer_surface() {
     let cage = Cage::new(&grid_mesh(3, 1.)).expect("grid");
-    let settings = Settings {
-        points: vec![(0, [0.; 3])],
-        ..Settings::default()
-    };
-    let mut goal = Goal::new(&cage, None, &settings).expect("grid goal");
-    let line = |z| [DVec3::new(-5., 1., z), DVec3::new(5., 1., z)];
-    goal.seams = vec![line(2.)];
-    assert!(!goal.near_seam(&cage.positions));
-    goal.seams.push(line(0.5));
-    assert!(goal.near_seam(&cage.positions));
+    let settings = Settings::default();
+    for (at, checks) in [(5.5, 0), (2.5, 1)] {
+        let mut target = two_sheet_mesh(7, 7, 1., 0., false);
+        for p in &mut std::sync::Arc::make_mut(&mut target.positions)[49..] {
+            p[2] = p[0] - at;
+        }
+        let mut goal = Goal::new(&cage, Some(&target), &settings).expect("two sheets");
+        FINE_CHECKS.set(0);
+        goal.pull(Some(&target)).expect("pull");
+        assert_ne!(goal.seams.len(), 0);
+        assert_eq!(FINE_CHECKS.get(), checks);
+    }
 }

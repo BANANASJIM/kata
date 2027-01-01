@@ -65,6 +65,8 @@ impl Goal<'_> {
             .map(|&patch| self.patches[patch].weight > 0.)
             .collect();
         let drawn: BTreeSet<_> = sites.iter().flat_map(|site| &site.faces).collect();
+        #[cfg(test)]
+        super::tests::FINE_CHECKS.update(|n| n + 1);
         let surface = self.cage.surface(level + 1, Vec::new(), false)?;
         let triangles = crossings::Triangles::new(&surface.faces, |f| surface.parents[f], |_, owner| laid[owner])?;
         let passing = |x| triangles.pairs(&surface.positions(x));
