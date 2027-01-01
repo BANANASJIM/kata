@@ -20,8 +20,8 @@ WEBS = [[13, 247], [358, 357], [250, 6], [75, 74], [74, 76]]  # edges between th
 
 
 def body_library(folder: str | Path, *more: str | Path) -> kata.Library:
-    """Your own library in `folder`, with any others and the base models of Kata behind it."""
-    return kata.Library(folder, *more, BASE)
+    """Your own library in `folder`, then the base models of Kata, then any others."""
+    return kata.Library(folder, BASE, *more)
 
 
 def load_neutral(c: kata.Character, kind: str, slot: str, step: str) -> kata.Character:
