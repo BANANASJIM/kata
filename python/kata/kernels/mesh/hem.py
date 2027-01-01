@@ -84,8 +84,14 @@ def roll(  # noqa: PLR0913
         0.82 * np.exp(-(((border - _PEAK) / _SPREAD) ** 2)) + 0.17 * np.exp(-((border / _SHOULDER) ** 2))
     )
     extra = 0.48 * raised * fade
+    # Each point gets one crest and one groove, even at a junction.
+    crest = np.zeros_like(raised)
+    groove = np.zeros_like(raised)
     for rows, lift in seams:
         x = distance(rows)
         profile = np.exp(-((x / _WELT) ** 2)) - 0.14 * np.exp(-(((x - _GROOVE) / _GROOVE_WIDTH) ** 2))
-        raised += lift * profile * np.minimum(1, border / _END_FADE)
+        relief = lift * profile * np.minimum(1, border / _END_FADE)
+        np.maximum(crest, relief, out=crest)
+        np.minimum(groove, relief, out=groove)
+    raised += crest + groove
     return (p + n * (raised * fade)[:, None]).astype(np.float32), extra

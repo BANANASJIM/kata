@@ -119,3 +119,16 @@ def test_quad_seam_explains_reversed_faces_and_overlapping_runs() -> None:
             ],
             quads=True,
         )
+
+
+@pytest.mark.parametrize("lower", [0.0009, np.nextafter(0.001, 0.0)])
+def test_joined_seams_use_the_higher_crest(lower: float) -> None:
+    g = surface.subd_cage([[[x * 0.001, y * 0.001, 0.0] for x in range(15)] for y in range(31)])
+    ids = g.point["id"].reshape(31, 15)
+    g, _ = mesh.tag_region(g, "upper", line=ids[:16, 7].tolist())
+    g, _ = mesh.tag_region(g, "lower", line=ids[15:, 7].tolist())
+    shell, _ = surface.surface_shell(g, thickness_m=0.001, seams_m={"upper": 0.001, "lower": lower})
+    z = shell.point["position"][: ids.size, 2].reshape(ids.shape)
+    assert z[15, 7] == pytest.approx(z[6, 7])
+    assert z[24, 7] == pytest.approx(z[6, 7] * lower / 0.001)
+    assert z.max() <= 0.001
