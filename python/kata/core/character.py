@@ -993,6 +993,11 @@ class Character:
     def revise(self, id: str | Mapping[str, Mapping[str, Any]], **parameters: Any) -> Character:
         """Change the parameters of an earlier step; what depends on it is made again. Several at once as a mapping:
         `c.revise({"shell": {"curves": curves}, "locks": {"strips": strips}})`.
+
+        A step that came with a shared recipe goes by the ID of its use and its own, as `"rig/arms"`, and only this
+        character changes. `kata.spec("body.rig", library=c.library)` lists the steps of one with their parameters. A
+        parameter is replaced as a whole. To change one entry of a mapping, give all of it:
+        `rows={**c.parameters("rig/arms")["rows"], "forearm.L": 4}`.
         """
         self._require_editable("revise")
         changes = {id: parameters} if isinstance(id, str) else id
@@ -1004,7 +1009,11 @@ class Character:
             raise Refused(message)
         recipe = self.recipe
         for name, given in changes.items():
-            recipe = recipe.revise(name, parameters=self._revised(name, given))
+            used = next((e for e in recipe.entries if isinstance(e, Use) and name.startswith(f"{e.id}/")), None)
+            if used is None:
+                recipe = recipe.revise(name, parameters=self._revised(name, given))
+            else:
+                recipe = recipe.revise(used.id, changes=self._revised_inside(used, name, given))
         try:
             return self.changed(recipe, op="revise", id=", ".join(changes))
         except Failed as error:
@@ -1205,32 +1214,35 @@ class Character:
             writes=writes,
         )
 
+    def _check_revision(self, id: str, entry: Step, parameters: Mapping[str, Any]) -> None:
+        found = evaluate.resolve_step(entry, self.library)
+        slot_inputs = entry.previous.keys() | entry.at.keys() | entry.live.keys() | entry.sequences.keys()
+        for name, given in parameters.items():
+            if (
+                name in slot_inputs
+                or _has_slot_read(given)
+                or (
+                    found is not None
+                    and found.takes(name) is not None
+                    and not (isinstance(given, asset.Asset) or asset.is_ref(given))
+                    and not _is_hybrid_parameter(found, name, given)
+                    and not (given is None and found.allows_none(name))
+                )
+            ):
+                where = f" ({entry.source[0]})" if entry.source else ""
+                message = (
+                    f"step {id!r}{where} input {name!r} is a data input; "
+                    "revise updates step parameters only (use Character.replace to edit slot inputs)"
+                )
+                raise Refused(message)
+            if found is not None:
+                _validate_argument(found, name, given)
+
     def _revised(self, id: str, parameters: Mapping[str, Any]) -> dict[str, Any]:
         """The parameters of a step or a use with some of them given anew."""
         entry = self.recipe.get(id)
         if isinstance(entry, Step):
-            found = evaluate.resolve_step(entry, self.library)
-            slot_inputs = entry.previous.keys() | entry.at.keys() | entry.live.keys() | entry.sequences.keys()
-            for name, given in parameters.items():
-                if (
-                    name in slot_inputs
-                    or _has_slot_read(given)
-                    or (
-                        found is not None
-                        and found.takes(name) is not None
-                        and not (isinstance(given, asset.Asset) or asset.is_ref(given))
-                        and not _is_hybrid_parameter(found, name, given)
-                        and not (given is None and found.allows_none(name))
-                    )
-                ):
-                    where = f" ({entry.source[0]})" if entry.source else ""
-                    message = (
-                        f"step {id!r}{where} input {name!r} is a data input; "
-                        "revise updates step parameters only (use Character.replace to edit slot inputs)"
-                    )
-                    raise Refused(message)
-                if found is not None:
-                    _validate_argument(found, name, given)
+            self._check_revision(id, entry, parameters)
         else:
             for name, given in parameters.items():
                 if _has_slot_read(given):
@@ -1241,6 +1253,21 @@ class Character:
                     raise Refused(message)
         updates = {name: self._parameter(given) for name, given in parameters.items()}
         return {**entry.parameters, **updates}
+
+    def _revised_inside(self, used: Use, id: str, parameters: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
+        """The changes of a use with parameters of one of its steps given anew."""
+        inner = id.removeprefix(f"{used.id}/")
+        own = [item["id"] for item in self.library.get(used.recipe, used.version).content["entries"]]
+        step = next((step for step in self.steps if step.id == id), None)
+        if inner not in own or step is None:
+            message = f"{used.recipe} has no step {inner!r} of its own; it has {own}"
+            raise Refused(message)
+        self._check_revision(id, step, parameters)
+        none: Mapping[str, Any] = {"parameters": {}}
+        before = next((change for change in used.changes if change.get("revise") == inner), none)
+        given = {name: self._parameter(value) for name, value in parameters.items()}
+        rest = tuple(change for change in used.changes if change is not before)
+        return (*rest, {"revise": inner, "parameters": {**before["parameters"], **given}})
 
     def remove(self, id: str) -> Character:
         """Delete a step or use from the recipe of a character, as to undo one edit and keep the later ones."""
@@ -1334,6 +1361,11 @@ class Character:
     def writers(self, slot: str) -> list[str]:
         """Tell which steps write or edit a slot, in order."""
         return [step.id for step in self.steps if slot in step.writes.values()]
+
+    def parameters(self, step_id: str) -> dict[str, Any]:
+        """See which settings a step has now, also inside a shared recipe, to change a part of them with `revise`."""
+        step = self._step(step_id)
+        return dict(thaw(self.store.resolve(step.parameters, extra=self._expanded[1])))
 
     def report(self, step_id: str) -> dict[str, Any] | None:
         """Read what one step reported: what it measured and warned about. None when that step returns none.

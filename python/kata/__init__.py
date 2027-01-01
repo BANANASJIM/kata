@@ -30,6 +30,7 @@ from kata.core.character import tell as _tell
 from kata.core.error import Failed, Refused, StepWarning
 from kata.core.receipt import Receipt
 from kata.core.recipe import Recipe, Step, Use, frozen_notes, local_freezes
+from kata.core.store import refs as _store_refs
 from kata.core.value import Data, Geometry, Image, Skeleton
 from kata.inspect import (
     CompareMode,
@@ -141,6 +142,13 @@ def _recipe_frozen(content: Mapping[str, Any], library: Library | None) -> dict[
     return {item["id"]: item.get("note") for item in content["entries"] if item.get("freeze")}
 
 
+def _recipe_step(item: Mapping[str, Any]) -> dict[str, Any]:
+    """What a step of a shared recipe does and with which parameters, without large ones and where it reads."""
+    shown = {name: given for name, given in item.get("parameters", {}).items() if not _store_refs(given)}
+    out = {"id": item["id"], "does": item.get("algorithm", item.get("recipe"))}
+    return out | {key: given for key, given in (("note", item.get("note")), ("parameters", shown)) if given}
+
+
 def _spec_asset(asset: Asset, version: int | None, library: Library | None = None) -> dict[str, Any]:
     if version is not None and version != asset.version:
         message = f"asset {asset.id!r} is version {asset.version}, not {version}"
@@ -153,6 +161,7 @@ def _spec_asset(asset: Asset, version: int | None, library: Library | None = Non
             "parameters": asset.content.get("parameters", {}),
             "outer": asset.content.get("outer", {}),
             "frozen": list(frozen),
+            "steps": [_recipe_step(item) for item in asset.content["entries"]],
         }
         if notes := {name: note for name, note in frozen.items() if note is not None}:
             out["frozen_notes"] = notes
@@ -171,6 +180,7 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
     "apply",
     "apply_steps",
     "revise",
+    "parameters",
     "replace",
     "insert",
     "remove",
