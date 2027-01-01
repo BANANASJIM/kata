@@ -414,6 +414,7 @@ impl CardBuilder {
         half_width: f64,
         half_thickness: f64,
         curve_u: f64,
+        crest_offset: f64,
         left_morphs: &[[f32; 3]],
         right_morphs: &[[f32; 3]],
         root_uv_pair: Option<([f32; 2], [f32; 2])>,
@@ -421,7 +422,8 @@ impl CardBuilder {
         let mut ids = Vec::with_capacity(section.vertices.len());
         let mut blended = vec![[0.0_f32; 3]; self.morph_names.len()];
         for pv in &section.vertices {
-            let p = center + binormal * (pv.x * half_width) + normal * (pv.y * half_thickness);
+            let across = crest_offset.mul_add(1.0 - pv.x.abs(), pv.x * half_width);
+            let p = center + binormal * across + normal * (pv.y * half_thickness);
             let t = to_f32(pv.u_s);
             if let Some((l_uv, r_uv)) = root_uv_pair {
                 self.active_root_uv = [

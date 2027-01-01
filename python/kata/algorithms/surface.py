@@ -3358,7 +3358,9 @@ def coverage_raycast(
     For skin that shows where hair or cloth should hide it, such as a bald spot on a scalp.
     Pure read-only diagnostic returning `total_count`, `covered_count`, `uncovered_count`, `uncovered_ratio`,
     `max_gap_pos` (world XYZ of the deepest uncovered sample, or `None` when fully covered), and
-    `max_gap_distance_m`.
+    `max_gap_distance_m`. Each entry in `uncovered` gives the base `vertex` index, world `position` and
+    outward `direction` toward a possible viewing position. These are missed rays within the given distance,
+    without testing the base for self-occlusion. A zero direction means the vertex has no usable normal.
 
     >>> from kata.core.value import Geometry
     >>> base = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)

@@ -604,3 +604,50 @@ def test_feathered_cuts_arched_wide_and_canopy_no_self_intersection(section: Any
     assert c_rep["diagnostics"]["nonmanifold_edges"] == 0
     _assert_clean_uvs(canopy_mesh, f"canopy_arch_feathered/{section}")
     _assert_no_self_intersections(canopy_mesh, f"canopy_arch_feathered/{section}")
+
+
+def test_sheet_crest_moves_across_the_lock_and_preserves_corresponding_edges() -> None:
+    left: list[list[float]] = [[0, 0.1, 0], [-0.01, 0.08, 0], [-0.02, 0.03, 0], [0, 0, 0]]
+    right = [[-x, y, z] for x, y, z in left]
+    crest = [[0, 0.1, 0], [-0.004, 0.08, 0.003], [0.007, 0.03, 0.008], [0, 0, 0]]
+    rails = hair.hair_guides(guides={"a": {"points": left}, "b": {"points": right}, "t": {"points": crest}})
+    for pair in ((0, 1, 2), (1, 0, 2)):
+        result, report = hair.hair_sheet(rails, pairs=[pair], samples=7)
+        assert report["pairs"] == 1
+        assert result.face["region/t"].all()
+        assert _signed_volume(result) > 0
+        for pt in [*left[1:], *right[1:], *crest[1:]]:
+            assert np.linalg.norm(result.point["position"] - pt, axis=1).min() < 1e-8
+
+
+def test_sheet_crest_rejects_a_local_flip() -> None:
+    rails = hair.hair_guides(
+        guides={
+            "a": {"points": [[-0.01, 0.1, 0], [-0.01, 0.05, 0], [0, 0, 0]]},
+            "b": {"points": [[0.01, 0.1, 0], [0.01, 0.05, 0], [0, 0, 0]]},
+            "t": {"points": [[0, 0.1, 0.01], [0, 0.05, -0.005], [0, 0, 0]]},
+        },
+    )
+    with pytest.raises(ValueError, match="pair 0, station 1"):
+        hair.hair_sheet(rails, pairs=[(0, 1, 2)])
+
+
+def test_sheet_mixes_a_pair_and_a_crest_and_checks_correspondence() -> None:
+    rails = hair.hair_guides(
+        guides={
+            "a": {"points": [[-0.01, 0.1, 0], [-0.01, 0.05, 0], [0, 0, 0]]},
+            "b": {"points": [[0.01, 0.1, 0], [0.01, 0.05, 0], [0, 0, 0]]},
+            "c": {"points": [[0, 0.1, 0.002], [0.003, 0.05, 0.005], [0, 0, 0]]},
+            "d": {"points": [[0.02, 0.1, 0], [0.03, 0, 0]]},
+            "e": {"points": [[0.04, 0.1, 0], [0.03, 0, 0]]},
+        },
+    )
+    for section in ("diamond", "blade"):
+        result, report = hair.hair_sheet(rails, pairs=[(3, 4), (0, 1, 2)], section=section)
+        assert report["pairs"] == 2
+        np.testing.assert_array_equal(result.face["region/a"], result.face["region/c"])
+        assert not np.any(result.face["region/d"] & result.face["region/c"])
+    with pytest.raises(ValueError, match="same point count"):
+        hair.hair_sheet(rails, pairs=[(0, 1, 3)])
+    with pytest.raises(ValueError, match="no thickness_m"):
+        hair.hair_sheet(rails, pairs=[(0, 1, 2)], thickness_m=0.003)

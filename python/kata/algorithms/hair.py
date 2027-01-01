@@ -844,7 +844,7 @@ def hair_canopy(  # noqa: PLR0913
 def hair_sheet(  # noqa: PLR0913
     rails: Geometry,
     *,
-    pairs: Sequence[tuple[int, int]] | None = None,
+    pairs: Sequence[tuple[int, int] | tuple[int, int, int]] | None = None,
     section: _Section = "crescent",
     tip: _Tip = "welded_point",
     thickness_m: NonNegative | None = None,
@@ -860,9 +860,16 @@ def hair_sheet(  # noqa: PLR0913
     custom_closed: bool = True,
     custom_creases: Sequence[NonNegativeInt] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Loft paired left/right directed edge-curve rails sharing the `hair_cards` section, tip, and dual UV core.
+    """Loft two edge rails and an optional third crest rail for varying thickness and ridge position.
 
-    Pairs consecutive chains `(0, 1), (2, 3), ...` unless explicit 0-based `pairs` are provided. Shares
+    Pairs consecutive chains `(0, 1), (2, 3), ...` unless explicit 0-based `pairs` are provided.
+    For a three-line lock pass `(left, right, crest)` with the same number of points on each rail.
+    Points correspond by index, including when resampling. The crest projected into each cross-section
+    sets its outer peak between the edges, replacing rail thickness and normal. Keep it on the same
+    side throughout. The ends may meet. Use crescent, diamond or blade and omit `thickness_m`.
+    With `hair_guides`, unbranched chains follow sorted guide names.
+
+    Shares
     all `hair_cards` cross-sections (`"crescent"`, `"diamond"`, `"blade"`, `"m_ridge"`, `"wedge"`, `"flat"`,
     `custom_section` + `custom_creases`), `root_flatness`, `uv_layout` (`"single_row"`, `"atlas_rows"`, or
     `"shared_slots"`), `uv_density` (`"area"` or `"equal"`), and `uv_slots`, emits padded multi-row `uv1`
@@ -883,7 +890,7 @@ def hair_sheet(  # noqa: PLR0913
     spec: dict[str, Any] = {
         "pairs": None
         if pairs is None
-        else [[integer(a, "pairs", AT_LEAST_ZERO), integer(b, "pairs", AT_LEAST_ZERO)] for a, b in pairs],
+        else [[integer(index, "pairs", AT_LEAST_ZERO) for index in pair] for pair in pairs],
         "section": section,
         "custom_section": _parse_custom_section(custom_section),
         "custom_closed": custom_closed,
