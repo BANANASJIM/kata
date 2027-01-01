@@ -109,6 +109,23 @@ platforms = ["linux-64-glibc-2-34"]
 [feature.cuda.pypi-dependencies]
 pyuipc = "==1.0.1"
 
+# The documentation site. It reads Kata's source instead of importing it, so nothing here compiles.
+[feature.docs]
+platforms = ["linux-64", "osx-arm64"]
+
+[feature.docs.dependencies]
+python = "3.12.*"
+zensical = "==0.1.8"
+griffelib = "==2.5.0"
+nodejs = "==24.22.3"
+
+[feature.docs.tasks]
+site-deps = "npm ci --ignore-scripts --prefix tools/site"
+site-pages = { cmd = "python tools/site/build.py", depends-on = ["site-deps"] }
+site = { cmd = "zensical build --strict --config-file .cache/site/zensical.toml", depends-on = ["site-pages"] }
+site-serve = { cmd = "zensical serve --config-file .cache/site/zensical.toml", depends-on = ["site-pages"] }
+
 [environments]
 default = { features = ["cross"], solve-group = "default" }
 cuda = { features = ["cuda"], solve-group = "cuda" }
+docs = { features = ["docs"], no-default-feature = true }
