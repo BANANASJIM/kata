@@ -1115,11 +1115,11 @@ def _part_numbering(tables: dict[str, Any], part: str) -> Mapping[str, Any]:
     if record is None:
         message = f"no original numbering for {part!r}. Use a tagged weld from mesh.combine"
         raise ValueError(message)
-    if not (level := record.get("level")):
+    if not (levels := record.get("levels")):
         return cast("Mapping[str, Any]", record)
     # Each refinement starts the children of a corner at the old point. Recover just this
     # part's cage and let the same subdivision kernel assign the stand-alone sample IDs.
-    corners = tables["corner"]["point"][:: 4**level]
+    corners = tables["corner"]["point"][:: 4 ** sum(levels)]
     rows = part_ids.ordered_points(corners, np.asarray(record["first"], dtype=np.intp))
     local = np.empty(len(tables["point"]["id"]), dtype=np.uint32)
     local[rows] = np.arange(len(rows))
@@ -1130,8 +1130,10 @@ def _part_numbering(tables: dict[str, Any], part: str) -> Mapping[str, Any]:
         point_ids=record["points"],
         face_ids=record["faces"],
     )
-    view, _ = native.subd_evaluate(packing.from_geometry(cage), level, derivatives=False)
-    return {**record, **part_ids.numbering(transfer.tables(packing.to_geometry(view)))}
+    for level in levels:
+        view, _ = native.subd_evaluate(packing.from_geometry(cage), level, derivatives=False)
+        cage = packing.to_geometry(view)
+    return {**record, **part_ids.numbering(transfer.tables(cage))}
 
 
 @register(id="extract_faces", point_sources=_extract_sources)

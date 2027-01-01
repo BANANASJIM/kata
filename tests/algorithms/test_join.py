@@ -47,14 +47,16 @@ def test_stitch_counts_name_the_bad_pair() -> None:
         mesh.combine(base=_tube([-0.1, 0]), cap=_tube([0, 0.1], sides=9), stitch="base")
 
 
-@pytest.mark.parametrize("level", [1, 2])
-def test_part_numbering_on_subdivision(level: int) -> None:
+@pytest.mark.parametrize("levels", [(1,), (2,), (1, 1), (2, 1)])
+def test_part_numbering_on_subdivision(levels: tuple[int, ...]) -> None:
     tip = _tube([0.01, 0.1, 0.2, 0.3], phase=math.pi / 4)
     tip, _ = mesh.tag_region(tip, "rim", line=tip.point["id"][:8], closed=True)
     base = _tube([-0.3, -0.2, -0.1, 0])
     joined, _ = mesh.combine(base=base, tip=tip, stitch="base")
-    view, _ = surface.subd_evaluate(joined, level=level)
-    ref, _ = surface.subd_evaluate(tip, level=level)
+    view, ref = joined, tip
+    for level in levels:
+        view, _ = surface.subd_evaluate(view, level=level)
+        ref, _ = surface.subd_evaluate(ref, level=level)
     out, info = mesh.extract_faces(view, part="tip")
     np.testing.assert_array_equal(out.point["id"], ref.point["id"])
     np.testing.assert_array_equal(out.face["id"], ref.face["id"])
