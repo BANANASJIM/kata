@@ -1144,7 +1144,7 @@ def render_orbit(  # noqa: PLR0913
     roll = _finite_float("roll_deg", roll_deg)
     fov = _resolve_fov(fov_deg, lens_mm)
     aspect = width / height
-    visible = (part for look in look_list for part in visible_geometry(resolve_values(values), look))
+    visible = (part for look in look_list for _, part in visible_geometry(resolve_values(values), look))
     resolved_target, resolved_distance = _infer_framing(
         visible,
         target=target,

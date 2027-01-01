@@ -579,9 +579,10 @@ def test_surface_shell_rim_regions_ids_and_limit() -> None:
     with pytest.raises(ValueError, match="positive"):
         surface.surface_shell(zero_scale, thickness_m=0.05, scale="t")
 
-    # Reject input that already owns front/lining/rim region.
+    # Both names for the same region are already occupied.
+    taken = cage.replace(face={"region/front": [True] * 4, "region/shell.front": [False] * 4})
     with pytest.raises(ValueError, match="free region"):
-        surface.surface_shell(shell, thickness_m=0.01)
+        surface.surface_shell(taken, thickness_m=0.01)
 
 
 def test_clearance_untouched_ids_region_and_morph_transport() -> None:
@@ -2119,3 +2120,38 @@ def test_surface_parting_edges_and_shell_selectors() -> None:
         "surface_trace_guides",
     ):
         assert "Selector" in kata.spec(algo_id)["schemas"], algo_id
+
+
+def test_named_curves_keep_their_own_sample_places() -> None:
+    lines = {"hem": [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [1.0, 0.0, 0.0]], "cuff": [[0.0, 1.0, 0.0], [0.0, 2.0, 0.0]]}
+    fits = surface.curve_fit(lines)
+    assert fits == {name: surface.curve_fit(line, name) for name, line in lines.items()}
+    curves = {k: f["curve"] for k, f in fits.items()}
+    params = {k: f["t"] for k, f in fits.items()}
+    sampled = surface.curve_sample(fits)
+    assert sampled == surface.curve_sample(curves, t=params)
+    assert sampled == {k: surface.curve_sample(c, t=params[k]) for k, c in curves.items()}
+    assert len(surface.curve_sample(fits, count=5)["cuff"]["samples"]) == 5
+    with pytest.raises(ValueError, match="match"):
+        surface.curve_sample(curves, t={"hem": [0.0, 1.0]})
+    with pytest.raises(ValueError, match="match"):
+        surface.curve_fit(lines, controls="one")
+
+
+def test_named_curves_locate_failures_and_mix_open_and_closed_lines() -> None:
+    line = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]
+    fits = surface.curve_fit({"side": line, "neck": line}, closed={"neck": True})
+    assert not fits["side"]["curve"]["closed"]
+    assert fits["neck"]["curve"]["closed"]
+    assert surface.curve_sample(fits["side"]) == surface.curve_sample(fits)["side"]
+    assert len(surface.curve_sample(fits["neck"], count=5)["samples"]) == 5
+    with pytest.raises(ValueError, match=r"bad.*too few.*at least 2"):
+        surface.curve_fit({"side": line, "bad": line[:1]})
+    with pytest.raises(ValueError, match=r"neck.*distance.*s_m between 0"):
+        surface.curve_sample(fits, s_m={"side": [0.0], "neck": [999.0]})
+    with pytest.raises(ValueError, match=r"broken.*control"):
+        surface.curve_sample(
+            {"side": fits["side"], "broken": {"order": ["a", "b"], "controls": {"a": [0.0, 0.0, 0.0]}}}
+        )
+    with pytest.raises(ValueError, match="sleeve"):
+        surface.curve_fit({"side": line}, closed={"sleeve": True})

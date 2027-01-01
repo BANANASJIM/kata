@@ -52,7 +52,7 @@ def _pieces(geometry: Geometry) -> dict[str, NDArray[np.bool_]]:
 
 
 def comparison_regions(
-    geometry: Geometry, regions: Mapping[str, Any] | None
+    geometry: Geometry, regions: Mapping[str, Any] | None, *, multipart: bool = False
 ) -> Iterator[tuple[str, NDArray[np.bool_], NDArray[np.bool_] | None]]:
     """Point and optional face masks. Keep face membership exact at a boundary shared by two regions."""
     pieces = _pieces(geometry)
@@ -71,6 +71,12 @@ def comparison_regions(
                 raise ValueError(message)
             yield name, given, None
         else:
+            if multipart:
+                msg = (
+                    f"{label} needs slot names, slot:region names or a boolean mask. "
+                    f"Choose from {list(pieces)} or set look['only'] to one slot for local IDs"
+                )
+                raise ValueError(msg)
             ids = selection.point_ids(geometry, given, label=label, allow_face_regions=True)
             rows, _ = selection.lookup_ids(geometry.point["id"], ids, name=label)
             points = np.zeros(len(geometry.point["id"]), dtype=bool)

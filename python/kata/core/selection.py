@@ -330,7 +330,7 @@ def _region_edges(geometry: Geometry, region: str, *, label: str) -> NDArray[np.
         face_hint = f" (note: {name!r} exists as a face region, not an edge region)" if key in geometry.face else ""
         message = (
             f"{label}: no edge region {region!r} in target geometry{face_hint}{did_you_mean(name, known)}; "
-            f"available edge regions: {known}"
+            f"available edge regions: {known}. Choose a listed line or name one with mesh.tag_region(..., line=...)"
         )
         raise ValueError(message)
 

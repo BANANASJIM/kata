@@ -650,8 +650,9 @@ class Query(_Registered):
 class Algorithm(_Registered):
     """A registered function. Parameters annotated with a value type are data inputs; the rest are JSON parameters.
 
-    It returns a value, or a mapping of output name to value, or either of those with a report (plain data) in a
-    pair. Inputs named in `live` are read live unless a step says otherwise.
+    It returns a value, a mapping of output names to values, or either with a report in a
+    pair. Reports hold plain data. Arrays in direct reports become lists in receipts.
+    Inputs named in `live` are read live unless a step says otherwise.
     """
 
     id: str

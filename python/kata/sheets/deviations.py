@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 
 from kata.core import packing
+from kata.core.value import Geometry
 from kata.kernels import native
 from kata.kernels.camera import positive_number
 from kata.kernels.mesh.locate import region_names
@@ -18,15 +19,47 @@ from kata.view import clip, named, visible_geometry
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-    from kata.core.value import Geometry
     from kata.sheets.pictures import Model
 
 _RULES = SETTINGS["overlay"]
 _PAIR = 2
 
 
+def _together(parts: Mapping[str, Geometry]) -> Geometry:
+    """Only the columns used for measuring. Parts need not agree on materials or skeletons."""
+    if len(parts) == 1:
+        return next(iter(parts.values()))
+    positions = []
+    corners = []
+    sizes = []
+    points = 0
+    for g in parts.values():
+        positions.append(g.point["position"])
+        corners.append(g.corner["point"] + points)
+        sizes.append(g.face["size"])
+        points += len(g.point["id"])
+    combined = Geometry.polygons(np.concatenate(positions), np.concatenate(corners), np.concatenate(sizes))
+    regions = {}
+    offset = 0
+    for slot, g in parts.items():
+        end = offset + len(g.face["id"])
+        mask = np.zeros(len(combined.face["id"]), dtype=bool)
+        mask[offset:end] = True
+        regions["region/" + slot] = mask
+        for name, values in g.face.items():
+            if name.startswith("region/"):
+                part = mask.copy()
+                part[offset:end] = values
+                regions["region/" + slot + ":" + name.removeprefix("region/")] = part
+        offset = end
+    return combined.replace(face=regions)
+
+
 class Surface(NamedTuple):
     geometry: Geometry
+    multipart: bool
+    face_ids: NDArray[np.uint64]
+    point_ids: NDArray[np.uint64]
     plane: NDArray[np.float32] | None
     positions: NDArray[np.float32]
     triangles: NDArray[np.uint32]
@@ -35,16 +68,20 @@ class Surface(NamedTuple):
     @classmethod
     def read(cls, name: str, model: Model, look: Mapping[str, Any]) -> Surface:
         shown = model.row.look(look)
-        parts = [part for part in visible_geometry(model.values, shown) if packing.has_faces(part)]
-        if len(parts) != 1:
-            message = f"overlay needs one surface in {name!r}, got {len(parts)}. Pass one mesh or use only"
+        parts = {slot: part for slot, part in visible_geometry(model.values, shown) if packing.has_faces(part)}
+        if not parts:
+            message = f"overlay needs a visible polygon surface in {name!r}"
             raise ValueError(message)
-        g = parts[0]
+        g = _together(parts)
+        face_ids = np.concatenate([part.face["id"] for part in parts.values()])
+        point_ids = np.concatenate([part.point["id"] for part in parts.values()])
         positions = model.row.placed(g.point["position"]).astype(np.float32, copy=False)
         plane = clip.plane(shown.get("clip"))
         if plane is not None:
             plane[3] = (plane[:3] @ model.row.origin + plane[3]) * model.row.scale
-        return cls(g, plane, positions, packing.triangles(g), packing.triangle_faces(g))
+        return cls(
+            g, len(parts) > 1, face_ids, point_ids, plane, positions, packing.triangles(g), packing.triangle_faces(g)
+        )
 
     def samples(self, *, interior: bool) -> tuple[NDArray[np.float32], NDArray[np.intp], NDArray[np.intp]]:
         """Used vertices, plus three probes just inside each reference triangle to catch narrow folds."""
@@ -123,13 +160,13 @@ class _Gaps:
             "max_m": float(self.hit["distance"][peak]),
             "at": self.at[peak].tolist(),
             "nearest": self.hit["point"][peak].tolist(),
-            "face_id": int(self.source.geometry.face["id"][face]),
-            "nearest_face_id": int(self.target.geometry.face["id"][self.faces[peak]]),
+            "face_id": int(self.source.face_ids[face]),
+            "nearest_face_id": int(self.target.face_ids[self.faces[peak]]),
             "regions": region_names(self.source.geometry.face, np.array([face])),
             "nearest_regions": region_names(self.target.geometry.face, np.array([self.faces[peak]])),
         }
         if peak < len(self.rows) and self.rows[peak] >= 0:
-            result["point_id"] = int(self.source.geometry.point["id"][self.rows[peak]])
+            result["point_id"] = int(self.source.point_ids[self.rows[peak]])
         if tolerance is not None:
             result["over"] = int(np.count_nonzero(distances > tolerance))
         return result
@@ -159,7 +196,7 @@ def _sections(
             entry = {"index": int(j), "at": planes.origins[i, j, 0].tolist()}
             for key, side in (("reference", reverse), ("result", forward)):
                 rows = side.source.faces[side.cuts.triangles[i, j]]
-                entry[key] = side.cuts.details(i, j, side.source.geometry.face["id"][rows])
+                entry[key] = side.cuts.details(i, j, side.source.face_ids[rows])
             excluded.append(entry)
         angle = sections.angle(ref, result, i, valid)
         if angle is not None and angle > limit:
@@ -188,7 +225,7 @@ def distances(
     hit = reverse.hit
     corners = result.triangles[hit["triangle"], hit["barycentric"].argmax(axis=1)]
     groups = {}
-    for name, points, mask in named.comparison_regions(result.geometry, regions):
+    for name, points, mask in named.comparison_regions(result.geometry, regions, multipart=result.multipart):
         back = points[corners] if mask is None else mask[reverse.faces]
         groups[name] = _comparison(
             forward.summary(np.flatnonzero(points[forward.rows]), tolerance),

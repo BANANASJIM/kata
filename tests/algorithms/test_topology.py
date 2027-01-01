@@ -1911,3 +1911,17 @@ def test_cage_topology_maps_mixed_face_sizes_and_rejects_an_unrelated_view() -> 
         topo.cage_topology(cage, view.replace(face={"id": view.face["id"][::-1]}))
     with pytest.raises(ValueError, match="level"):
         topo.cage_topology(cage, view, level=2)
+
+
+def test_crease_named_strengths_share_an_edit() -> None:
+    g, _ = mesh.tag_region(_grid(3), "hem", line=[100, 101, 102])
+    g, _ = mesh.tag_region(g, "corner", line=[101, 102, 105])
+    one, _ = topo.crease(g, edges="hem", sharpness=0.75)
+    expected, _ = topo.crease(one, edges="corner", sharpness=3)
+    folded, r = topo.crease(g, sharpness={"corner": 3, "hem": 0.75})
+    np.testing.assert_array_equal(folded.edge["crease"], expected.edge["crease"])
+    assert r["edges"] == 3
+    with pytest.raises(ValueError, match="sharpness"):
+        topo.crease(g, sharpness={"hem": 4})
+    with pytest.raises(ValueError, match="mapping"):
+        topo.crease(g, sharpness={"hem": 0}, vertices=[104])

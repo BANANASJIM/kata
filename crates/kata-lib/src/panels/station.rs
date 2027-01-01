@@ -100,11 +100,17 @@ impl Station {
 
 pub fn identify(mesh: &mut Mesh, samples: impl IntoIterator<Item = u64>) {
     let ids: Vec<_> = samples.into_iter().collect();
-    let faces: Vec<_> = mesh
-        .indices
-        .iter()
-        .map(|f| element_id(&f.map(|i| ids[i as usize])))
-        .collect();
+    let faces: Vec<_> = if mesh.polygon_sizes.is_some() {
+        mesh.polygons()
+            .into_iter()
+            .map(|f| element_id(&f.corners.iter().map(|&i| ids[i as usize]).collect::<Vec<_>>()))
+            .collect()
+    } else {
+        mesh.indices
+            .iter()
+            .map(|f| element_id(&f.map(|i| ids[i as usize])))
+            .collect()
+    };
     mesh.point_ids = Some(ids.into());
     mesh.face_ids = Some(faces.into());
 }

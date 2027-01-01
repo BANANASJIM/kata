@@ -35,6 +35,7 @@ from kata.geometry import curve_schema
 from kata.kernels import lift as lift_kernel
 from kata.kernels import native, strands
 from kata.kernels import normals as normals_kernel
+from kata.kernels.mesh import hem
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import topology as mesh_topology
 from kata.kernels.mesh.topology import welded_maximum
@@ -86,14 +87,22 @@ class CurveSpec(TypedDict, total=False):
 
 @query(id="curve_fit")
 def curve_fit(
-    points: _Points,
-    controls: Sequence[str] | str,
+    points: _Points | Mapping[str, _Points],
+    controls: Sequence[str] | str | Mapping[str, Sequence[str] | str] | None = None,
     *,
-    closed: bool = False,
+    closed: bool | Mapping[str, bool] = False,
     tangents: _Tangents | None = None,
     tolerance_m: Positive | None = None,
 ) -> dict[str, Any]:
-    """Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit.
+    """Turn a row of 3D points into a smooth curve with a few controls. Omit the repeated end of a closed one.
+
+    For several lines, give `points={name: row}`. Each name supplies the control prefix unless you give
+    `controls={name: prefix_or_names}`. Results are keyed by the same names. Give them straight to
+    `curve_sample` to see each fitted line at its own observation parameters. Use `closed=True`
+    for all loops or `closed={"waist": True}` to close only selected lines. Omitted lines stay open.
+    Each line has its own control namespace. Matching control names alone do not join curves.
+
+    Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit.
 
     Give one name for all `controls` to get as few as keep the curve within `tolerance_m` (0.00015) of the points and
     of a smooth line through them, closer together where it turns: "a" gives "a.0", "a.1", ... Where 50 are too few,
@@ -111,6 +120,29 @@ def curve_fit(
     >>> curve_fit([[0, 0, 0], [0.5, 0, 0], [1, 0, 0]], "a")["curve"]["order"]
     ['a.0', 'a.1']
     """
+    if isinstance(points, Mapping):
+        if controls is not None and (not isinstance(controls, Mapping) or controls.keys() != points.keys()):
+            msg = f"controls must match the names in points {list(points)}. Omit controls to use the line names"
+            raise ValueError(msg)
+        if isinstance(closed, Mapping) and (unknown := closed.keys() - points.keys()):
+            msg = f"closed names unknown lines {sorted(unknown)}. Choose from {list(points)}"
+            raise ValueError(msg)
+        reports = {}
+        for name, row in points.items():
+            loop = closed.get(name, False) if isinstance(closed, Mapping) else closed
+            names = name if controls is None else controls[name]
+            try:
+                reports[name] = public_report(native.curve_fit(row, names, loop, tangents, tolerance_m))
+            except (TypeError, ValueError) as exc:
+                msg = f"curve_fit[{name!r}]: {exc}"
+                raise type(exc)(msg) from exc
+        return reports
+    if isinstance(closed, Mapping):
+        msg = "give closed as a bool for one line"
+        raise TypeError(msg)
+    if controls is None or isinstance(controls, Mapping):
+        msg = 'give a control name or a sequence of names for one line, e.g. curve_fit(points, "hem")'
+        raise ValueError(msg)
     return public_report(native.curve_fit(points, controls, closed, tangents, tolerance_m))
 
 
@@ -568,11 +600,18 @@ def curve_sample(
     curve: CurveSpec | Mapping[str, Any],
     *,
     count: Annotated[int, Range(ge=2, le=np.iinfo(np.uint32).max)] | None = None,
-    t: Sequence[UnitInterval] | None = None,
-    s_m: Sequence[NonNegative] | None = None,
+    t: Sequence[UnitInterval] | Mapping[str, Sequence[UnitInterval]] | None = None,
+    s_m: Sequence[NonNegative] | Mapping[str, Sequence[NonNegative]] | None = None,
     tolerance_m: Positive | None = None,
 ) -> dict[str, Any]:
-    """Sample a curve by `count`, normalized parameters `t` in [0, 1], or arc distances `s_m` in metres.
+    """Get points along a curve: evenly spaced, or at given fractions or distances.
+
+    Pass one `curve_fit` result directly to sample at its original parameters.
+    For several lines, give `curve={name: curve}` and either shared settings or a mapping by name
+    for `t` or `s_m`. Each value can also be a `curve_fit` result. Its own `t` is used unless overridden.
+    The result maps the same names to sample reports.
+
+    Sample a curve by `count`, normalized parameters `t` in [0, 1], or arc distances `s_m` in metres.
 
     Give at most one of:
 
@@ -599,7 +638,41 @@ def curve_sample(
     >>> out["length_m"], out["samples"][1]["point"]
     (1.0, [0.5, 0.0, 0.0])
     """
-    return native.curve_sample(curve, tolerance_m, count, t, s_m)
+
+    def sample(
+        line: Mapping[str, Any], at: Sequence[float] | None, distances: Sequence[float] | None
+    ) -> dict[str, Any]:
+        if "curve" in line and count is None and at is None and distances is None:
+            at = line.get("t")
+        return native.curve_sample(line.get("curve", line), tolerance_m, count, at, distances)
+
+    single = "order" in curve and not isinstance(curve["order"], Mapping)
+    fit = "curve" in curve and "t" in curve and not isinstance(curve.get("t"), Mapping)
+    if single or fit:
+        if isinstance(t, Mapping) or isinstance(s_m, Mapping):
+            msg = "named sample places need named curves"
+            raise ValueError(msg)
+        return sample(curve, t, s_m)
+    for places in (t, s_m):
+        if isinstance(places, Mapping) and places.keys() != curve.keys():
+            msg = (
+                f"sample places must match the curve names {list(curve)}. "
+                "Give a value for every line or one sequence shared by all"
+            )
+            raise ValueError(msg)
+    reports = {}
+    for name, line in curve.items():
+        if not isinstance(line, Mapping):
+            msg = f"expected a curve or a fit result for {name!r}. For raw points use curve_sample(curve_fit(lines))"
+            raise TypeError(msg)
+        at = t[name] if isinstance(t, Mapping) else t
+        distances = s_m[name] if isinstance(s_m, Mapping) else s_m
+        try:
+            reports[name] = sample(line, at, distances)
+        except (TypeError, ValueError) as exc:
+            msg = f"curve_sample[{name!r}]: {exc}"
+            raise type(exc)(msg) from exc
+    return reports
 
 
 @query(id="surface_basis")
@@ -2351,6 +2424,7 @@ def surface_panels(  # noqa: PLR0913
     panels: Mapping[str, PanelSpec],
     *,
     seams: Sequence[Sequence[PanelBoundary]] = (),
+    quads: bool = False,
     thickness: NonNegative = 0.0,
     flow_attribute: str | None = None,
     body: Geometry | None = None,
@@ -2358,7 +2432,21 @@ def surface_panels(  # noqa: PLR0913
     blend: Mapping[str, Any] | None = None,
     skeleton: Skeleton | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Sew named 3D panels into one surface with face regions, UV islands and optional inward lining.
+    """Build clothes from panels placed in 3D: sewn into one mesh with regions, UVs and a lining.
+
+    Sew named 3D panels into one surface with face regions, UV islands and optional inward lining.
+
+    Use `quads=True` to keep the grid for subdivision. Only sewn edges share points. Each chart gives
+    a grid of stable `point_ids` in row order. Direct calls return a uint64 array. For a saved step,
+    use `np.asarray(chart["point_ids"], dtype=np.uint64)` to keep all bits. UVs stay separate.
+    To write a direct report as JSON, call `.tolist()` on each ID array. Add thickness afterwards
+    with `surface_shell`.
+    Each seam pairs two boundaries. Give `range=[first, last]` on either side to sew only that run of points,
+    including both ends. Top is the first row, left the first column. A descending range reverses the
+    pairing of samples, not the face winding. Adjacent faces must traverse their shared edge in opposite
+    directions. To flip a panel while keeping the seam points in place, reverse its columns for a vertical
+    seam and swap left with right, or reverse the row order for a horizontal seam and swap top with bottom.
+    A quad seam needs at least two samples. Runs can meet at a corner but cannot reuse an edge.
 
     Each panel supplies `rows` or a body-projected `band`, with optional `columns`, `uvs` and `normals`.
     Optional `body` transfers skin weights (remapped to `skeleton.names` when `skeleton` is given) and
@@ -2376,12 +2464,18 @@ def surface_panels(  # noqa: PLR0913
     spec: dict[str, Any] = {
         "panels": panels,
         "seams": seams,
+        "quads": quads,
         "thickness": thickness,
         "flow_attribute": flow_attribute,
         "region": region,
         "blend": blend,
     }
     mesh, layout = native.surface_panels(spec, body=body_mesh, names=names)
+    if quads:
+        for chart in layout.values():
+            start = chart.pop("start")
+            rows, cols = chart["rows"], chart["columns"]
+            chart["point_ids"] = mesh["point_ids"][start : start + rows * cols].reshape(rows, cols)
     whole: dict[str, Any] = {"joints": names} if mesh.get("joints") is not None else {}
     return packing.to_geometry(mesh, whole), {"charts": layout}
 
@@ -2405,19 +2499,62 @@ def surface_offset(cage: Geometry, *, distance_m: Finite, scale: str | None = No
     return packing.to_geometry(mesh, cage.whole), report
 
 
+def _roll_edges(  # noqa: PLR0913
+    cage: Geometry, pairs: Any, *, thickness: float, height: float, seams: Mapping[str, float], scale: str | None
+) -> Geometry:
+    def rows(edges: Any) -> NDArray[np.intp]:
+        return packing.id_rows(cage.point["id"], np.asarray(edges, dtype=np.uint64))
+
+    # A seam can span several named runs. Lift their common endpoint only once.
+    groups: dict[float, list[str]] = {}
+    for name, lift in seams.items():
+        groups.setdefault(lift, []).append(name)
+    lines = [(rows(selection.edge_ids(cage, names)), lift) for lift, names in groups.items()]
+    positions, extra = hem.roll(
+        cage.point["position"],
+        cage.corner["point"],
+        cage.face["size"],
+        cage.corner.get("normal"),
+        rim=None if pairs is None else rows(pairs),
+        height=height,
+        seams=lines,
+    )
+    if scale is not None:
+        if scale not in cage.point or cage.point[scale].ndim != 1 or not np.all(cage.point[scale] > 0):
+            msg = f"shell scale {scale!r} must name a positive scalar point attribute. Omit scale for uniform thickness"
+            raise ValueError(msg)
+        extra *= cage.point[scale]
+    if "_hem_scale" in cage.point:
+        msg = "roll needs a free point attribute named _hem_scale. Rename that input column"
+        raise ValueError(msg)
+    local = (1 if scale is None else cage.point[scale]) + extra / thickness
+    return cage.replace(point={"position": positions, "_hem_scale": local.astype(np.float32)})
+
+
 @register(id="surface_shell")
-def surface_shell(
+def surface_shell(  # noqa: PLR0913
     cage: Geometry,
     *,
     thickness_m: Positive,
     scale: str | None = None,
     rim: str | Sequence[str | tuple[int, int]] | selection.Selector | None = None,
+    roll_m: NonNegative = 0.0,
+    seams_m: Mapping[str, NonNegative] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Thicken a polygon cage inward by `thickness_m` into a manifold shell with front, lining and rim regions.
+    """Give a sheet or mesh thickness: an inner side and a closed rim, as for a jacket, collar, armor or hat.
+
+    Thicken a polygon cage inward by `thickness_m`. The generated face regions are `front`, `lining` and
+    `rim`. An input panel keeps its name: if `front` is taken, the new region is `shell.front`, and likewise
+    for the other two. The report gives the generated names in `regions`. Edge names never conflict.
 
     Optional `scale` names a positive scalar point attribute multiplying `thickness_m`. Optional `rim`
     names the lines, lists the pairs of stable point IDs, or gives an edge `Selector` for the boundary edges to close
     (omit to close all). Named lines stay on the outer sheet, which keeps its IDs.
+    Set `roll_m` for a raised hem at the closed edges, and `seams_m` for raised lines such as
+    `{"placket": 0.001}`. At a junction the highest crest wins. The roll adds thickness and lifts the
+    outer face. Its height falls off in metres along edges and eases off at tight turns. Start with
+    `roll_m` between 0.5 and 1.5 times `thickness_m`, and no more than 1.5 mm, on a millimetre grid. Even
+    a small roll can cross a nearby fold. Check `warnings`, `crossings` and `limit` before increasing the height.
     Textured cages keep front UV0. Lining and rim UV0 charts sit to its right, and UV1 packs the walls
     and rim into one tile for baking.
     Reports offset diagnostics, omitted attributes and level-1 Catmull-Clark limit thickness.
@@ -2430,8 +2567,41 @@ def surface_shell(
     (4, 1)
     """
     pairs = None if rim is None else selection.edge_ids(cage, rim, label="rim")
+    if roll_m or seams_m:
+        cage = _roll_edges(cage, pairs, thickness=thickness_m, height=roll_m, seams=seams_m or {}, scale=scale)
+        scale = "_hem_scale"
+    regions = {}
+    swaps = {}
+    for name in ("front", "lining", "rim"):
+        regions[name] = name
+        key = "region/" + name
+        if key in cage.face:
+            regions[name] = "shell." + name
+            other = "region/" + regions[name]
+            if other in cage.face:
+                msg = (
+                    f"shell needs a free region named {name} or {regions[name]}. "
+                    "Rename one input region or start from the sheet before thickening"
+                )
+                raise ValueError(msg)
+            swaps[key] = other
+    # The thickness measurement uses the canonical names on both sides.
+    if swaps:
+        cage = cage.replace(face={**dict.fromkeys(swaps), **{other: cage.face[key] for key, other in swaps.items()}})
     mesh, report = native.surface_shell(packing.from_geometry(cage), thickness_m, scale=scale, rim=pairs)
+    report["regions"] = regions
     shell = packing.to_geometry(mesh, cage.whole)
+    if roll_m or seams_m:
+        shell = shell.replace(point={"_hem_scale": None})
+        # Folds can cross at level 1 without any roll, so that count stays in the report.
+        if direct := report["crossings"]["count"]:
+            report.setdefault("warnings", []).append(
+                f"Raised shell self-intersections: {direct}. "
+                "Reduce roll_m or seams_m and check the first crossing faces. If they persist at zero, "
+                "check thickness_m and the space between folds."
+            )
+    if swaps:
+        shell = shell.replace(face={k: shell.face[v] for a, b in swaps.items() for k, v in ((a, b), (b, a))})
     lines = [name for name in shell.edge if name.startswith(selection.REGION_PREFIX)]
     outer = np.isin(shell.point["id"], cage.point["id"])[shell.edge["point"]].all(axis=1) if lines else None
     return shell.replace(edge={name: shell.edge[name] & outer for name in lines}), report

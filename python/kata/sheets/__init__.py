@@ -339,7 +339,7 @@ def sheet(  # noqa: PLR0913
     height_m: float | None = None,
     size: tuple[int, int] | None = None,
 ) -> Sheet:
-    """Show several models from the same views in one labelled picture, a row for each model.
+    """Compare models side by side: one labelled picture with the same views of each, such as yours and a reference.
 
     `kata.sheet({"game": reference, "mine": character}).save("all.png")` is a whole comparison. Each model is a
     `Character`, a mapping of slots, or one `Geometry`. Rows share cameras, scale and light by default. A picture whose
@@ -351,7 +351,13 @@ def sheet(  # noqa: PLR0913
     `board.mask(cell)` gives the foreground of any model cell. Yellow rings project the worst points over the
     optional tolerance for the whole and each region, even through an intervening surface.
 
-    Give one polygon surface per compared row, such as the evaluated skin. `board.report.value["overlay"]` gives
+    Each row can hold several visible polygon surfaces. Distances use the nearest of all those surfaces.
+    With several parts, `regions` names each slot and its `slot:region` faces. Reported IDs stay local
+    to the original slot. Use `look={"only": "coat"}` to work with one part's point IDs or named lines.
+    Multipart region names are exact (no wildcards). Avoid colons in slot names. A boolean point mask
+    follows visible slots in input order, then each slot's point order. Distances are not restricted to
+    a matching slot, so isolate a layer with `only` to check a narrow gap between overlapping parts.
+    `board.report.value["overlay"]` gives
     `whole` and `regions` in common-frame metres. Each has `forward` (result vertices to reference triangles),
     `reverse` (reference vertices and three interior samples per triangle to the result), the larger `max_m`
     and its direction `worst`. These are sampled distances. Each direction gives `samples`, `p95_m`, `max_m`,
