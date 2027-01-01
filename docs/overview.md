@@ -68,7 +68,7 @@ General tools are only half of what an agent needs. Algorithms give it abilities
 
 That knowledge comes as data. **Presets** are ready recipes for a base body, a starting head or a pair of eyes. **Reference data** is what we distill from finished work, such as how such faces are proportioned. Tools and presets together are what Kata is meant to deliver.
 
-The two stay apart in the code. A preset is a recipe like any other, to use, change or ignore, and no tool assumes a particular one. This repository holds the tools. It does not include a finished body or head at present, so bring a model of your own or build one from the start.
+The two stay apart in the code. A preset is a recipe like any other, to use, change or ignore, and no tool assumes a particular one. This repository holds the tools and a few models to start from: three heads, a hand, a foot, three bodies and a hairstyle, in [`library/`](../library/README.md). More of each, and clothes, are in [kata-presets](https://github.com/BANANASJIM/kata-presets).
 
 ## One mechanism instead of many
 

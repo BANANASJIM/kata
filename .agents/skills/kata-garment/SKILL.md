@@ -9,13 +9,13 @@ Draft the panels by hand, sew them, bring them near your reference in small step
 
 ## Run this first
 
-It needs no files. Let `KATA` be the folder of your clone. Run it in an empty folder:
+It needs no files of yours. Let `KATA` be the folder of your clone. Run it in an empty folder:
 
 ```sh
 pixi run --manifest-path "$KATA/pixi.toml" python "$KATA/.agents/skills/kata-garment/scripts/cloth_demo.py" out
 ```
 
-`out/skirt.png` shows the reference, the skirt and both outlines. `out/pleat.png` shows the same skirt after one pleat was moved at the hem. `out/skirt.json` and `out/pleat.json` are the recipes.
+`out/skirt.png` shows the reference, the skirt and both outlines. `out/pleat.png` shows the same skirt after one pleat was moved at the hem. `out/worn.png` shows it on [the body that comes with Kata](../../../library/README.md). `out/skirt.json` and `out/pleat.json` are the recipes.
 
 ## Do it with your own reference
 
@@ -26,7 +26,7 @@ Copy [cloth_demo.py](scripts/cloth_demo.py) into your project, import [cloth.py]
 3. **Sew.** `g, ids = panels(rows, rules)`. Two edges become one. What you leave unsewn is a [slit](#leave-a-slit).
 4. **Approach.** `g = approach(g, ref)` moves your own sheet a little at a time, neighbours together. Hold the points where the nearest surface is the wrong one: `approach(g, ref, hold=ids["front"][-1])` for a hem, an opening, or folds that lie close together. Move those by hand.
 5. **Read back.** `encode(g, ids, rules)` turns the columns of your sheet into curves. From here on the recipe is enough.
-6. **Build and look.** `build(recipe, body)` makes the cloth and refuses it if it cuts through itself or the body.
+6. **Build and look.** `build(recipe, body)` makes the cloth and refuses it if it cuts through itself or the body. `base_body()` in the example gives the body of Kata.
 
 An edge that is too short stays too short: the nearest place on the reference is straight beside it. Correct lengths in the draft.
 

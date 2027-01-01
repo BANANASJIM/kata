@@ -16,7 +16,7 @@ from kata.algorithms import mesh, rig
 from pose_inspect import LIMIT, MEASURE, MISSING
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "kata" / "scripts"))
-from common import bare_triangles, ease, geometry, known, unit
+from common import BASE, bare_triangles, ease, geometry, known, unit
 from model_parts import Choice, load, take
 
 Array = np.ndarray
@@ -225,4 +225,15 @@ def with_states(g: kata.Geometry, state: Array) -> kata.Geometry:
     return g.replace(face={"state": state} | {name: state == k for name, k in regions.items()})
 
 
-__all__ = ["Array", "Reference", "bare_triangles", "ease", "geometry", "known", "reference", "unit", "with_states"]
+__all__ = [
+    "BASE",
+    "Array",
+    "Reference",
+    "bare_triangles",
+    "ease",
+    "geometry",
+    "known",
+    "reference",
+    "unit",
+    "with_states",
+]

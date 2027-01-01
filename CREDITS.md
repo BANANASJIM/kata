@@ -23,9 +23,11 @@ The painted eyes in the README are from an older study of Munin from Silver Pala
 
 Neverness to Everness is by Hotta Studio, Silver Palace by Elementa, Arknights: Endfield by Hypergryph, Azur Promilia by Manjuu and Wuthering Waves by Kuro Games. The characters are theirs, and none of these companies is connected to Kata. No game model or texture is in this repository. One game model appears in a picture of the README, for comparison.
 
-## The neutral body
+The heads in [library](library/README.md#where-they-come-from) are drawn on one of our own, `head.start`. The lines of its face come from an earlier head after Ashley from Silver Palace. The ponytail there is after Changli.
 
-The body, hand and foot in the kata-body skill come from Body Female - Realistic by Dan Ulrich, in the [Human Base Meshes](https://download.blender.org/demo/asset-bundles/human-base-meshes/) of Blender Studio ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)).
+## The bodies, hands and feet
+
+They are drawn on Body Female - Realistic by Dan Ulrich, in the [Human Base Meshes](https://download.blender.org/demo/asset-bundles/human-base-meshes/) of Blender Studio ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)). [library](library/README.md#where-they-come-from) lists the characters we studied for the models that come with Kata, and the license of each part.
 
 ## The way hair is drawn
 

@@ -30,7 +30,7 @@ head = adjust(head, moves["chin narrower"])
 
 - The curves are on the left half and in the middle. The right half follows. Points in the middle must stay at x = 0: multiply when you move sideways, or fade with `ease(x[:, :1] / 0.02)`.
 - After one move the middle of the next has moved too.
-- To change the start head before a match, use `reshape(start("name", library), "name", move)`. It begins from the start each time.
+- To change the start head before a match, use `reshape(start(library), move)`. It begins from the start each time.
 
 ## One line after the reference
 

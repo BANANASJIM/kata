@@ -1,6 +1,6 @@
 """Pull a start head onto a reference head in one go: the lines that matter are found on the reference, all together.
 
-    head = match("name", ref, library)
+    head = match(ref, library)
     head = adjust(head, move)  # then what still differs, by hand
 
 It needs a start head with the named lines of a face. Only curves read back from Kata's own surface go into the recipe:
@@ -291,9 +291,9 @@ def _towards(cage: kata.Geometry, rim: Row, line: Row, ref: kata.Geometry) -> Mo
 
 
 def match(  # noqa: PLR0913
-    name: str,
     ref: kata.Geometry,
     library: kata.Library,
+    name: str = "head.start_nelly",
     *,
     move: Move | None = None,
     lids: Curves | None = None,
@@ -310,7 +310,7 @@ def match(  # noqa: PLR0913
     reference has no clean opening. `lines`: more curves, {name: {"curve": ...}}. `drop`: names of found lines to leave
     out. `free`: regions of the cage that the reference should not pull, such as "neck" under a collar.
     """
-    head = start(name, library)
+    head = start(library, name)
     borders = _borders(ref)
     upper, lower, line = _lips(borders)
     if lids:
@@ -320,7 +320,7 @@ def match(  # noqa: PLR0913
     closed = _shut(ref, upper, lower, line)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", kata.StepWarning)  # this first placement is temporary
-        first = reshape(head, name, move or _towards(geometry(head, CAGE), rim, line, ref))
+        first = reshape(head, move or _towards(geometry(head, CAGE), rim, line, ref), name)
     base = geometry(first, CAGE)
     rows = _Rows(base)
     goals = {**_mouth(closed, line, rows), **(lids or _lids(rim)), **_profile(closed, line[0], rows)}

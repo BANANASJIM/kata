@@ -250,6 +250,12 @@ def render_skill() -> str:
             "or subdivision, `mesh.extract_faces(g, part='hand.R')` returns the hand with its own point and face IDs |"
         ),
         (
+            "| Start from a ready head, hand, foot or body | `library = kata.Library('library')`, the folder in the "
+            "root of the repository -> `kata.Character(library).use(library.get('head.start_nelly'), id='start')` -> "
+            "`surface.subd_curves(c['start/cage'], ['eye_upper.L'])` reads a line, `surface.subd_fit` with the changed "
+            "line pulls the cage. `library.ids(form='recipe')` lists what there is |"
+        ),
+        (
             "| Add many parts at once | "
             "`c.apply_steps([(source.load, 'clothes/coat', {'id': 'coat', 'value': coat}), ...])` works everything out "
             "once. `apply` does so after every step: 30 steps took 159 seconds one by one and about 7 in one call |"

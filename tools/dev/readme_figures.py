@@ -1,8 +1,9 @@
 """Draw the README pictures again: `python tools/dev/readme_figures.py INPUTS [NAME ...]`.
 
-`braid` and `recipe` run the Python in the README and need no input. The others read models that are not in this
-repository. INPUTS holds `head.vrm`, a head with eyes and colors, and `library/`, a Kata Library with the cages `start`
-and FACES, the curves `haniel.curves`, and `reference`, the game mesh that `nelly` is compared with.
+`base` draws the models in `library/`, `braid` and `recipe` run the Python in the README. They need no input. The others
+read models that are not in this repository. INPUTS holds `head.vrm`, a head with eyes and colors, and `library/`, a
+Kata Library with the cages `start` and FACES, the curves `haniel.curves`, and `reference`, the game mesh that `nelly`
+is compared with.
 """
 
 from __future__ import annotations
@@ -142,6 +143,44 @@ def hero(folder: Path) -> None:
     save(canvas, "hero")
 
 
+def base(_: Path) -> None:
+    """What comes with Kata: heads above, a hand, a foot and bodies below, and the hair beside them."""
+    library = kata.Library(ROOT / "library")
+
+    def made(name: str) -> kata.Character:
+        return kata.Character(library).use(library.get(name), id="start")
+
+    upper = [
+        tinted(made(f"head.start_{name}")["start/cage"], (533, 440), START_TINT, np.array([255, 130, 60]))
+        for name in ("nelly", "haniel", "changli")
+    ]
+    hair = made("hair.start_changli")
+    worn = {slot: hair[slot] for slot in ("head/skin", "hair/inner", "hair/middle", "hair/outer", "hair/fine")}
+    view = {"target": [0.07, -0.39, -0.235], "height_m": 1.28, "azimuth_deg": SIDE}
+    style = shot(worn, (480, 960), view, shader="clay", normals="shape", cull="back")
+
+    lower = []
+    limbs = {
+        ("hand.start", "start/cage"): {"target": [0, 0.065, 0], "azimuth_deg": 30},
+        ("foot.start", "foot/cage.L"): {"target": [0, 0.055, 0.075], "azimuth_deg": 50, "elevation_deg": 15},
+    }
+    for (name, slot), view in limbs.items():
+        smooth, _ = surface.subd_evaluate(made(name)[slot], level=2)
+        lower.append(shot({"skin": smooth}, (275, 520), view | {"height_m": 0.42}, shader="clay", cull="back"))
+    for name in ("body.start", "body.start_zhuang", "body.start_feixiao"):
+        view = {"target": [0, 0.745, 0], "height_m": 1.7, "azimuth_deg": 25}
+        lower.append(shot({"skin": made(name)["body/skin"]}, (350, 520), view, shader="clay", cull="back"))
+
+    canvas = Image.new("RGB", (1600 + style.width, style.height), PAPER)
+    canvas.paste(style, (1600, 0))
+    for top, images in ((0, upper), (440, lower)):
+        left = 0
+        for image in images:
+            canvas.paste(image, (left, top))
+            left += image.width
+    save(canvas, "base")
+
+
 def compare(folder: Path) -> None:
     cage = cages(folder)
     cell, margin = 480, 52
@@ -251,6 +290,7 @@ def ran() -> dict[str, Any]:
     names: dict[str, Any] = {}
     here = Path.cwd()
     with tempfile.TemporaryDirectory() as folder:
+        (Path(folder) / "library").symlink_to(ROOT / "library")
         os.chdir(folder)
         for block in blocks:
             exec(compile(block, "README.md", "exec"), names)  # noqa: S102
@@ -282,7 +322,7 @@ def recipe(_: Path) -> None:
     save(canvas, "recipe")
 
 
-FIGURES = {f.__name__: f for f in (hero, edit, compare, looks, eyes, braid, recipe)}
+FIGURES = {f.__name__: f for f in (hero, base, edit, compare, looks, eyes, braid, recipe)}
 
 if __name__ == "__main__":
     for chosen in sys.argv[2:] or FIGURES:

@@ -1,9 +1,9 @@
-"""Pull a plain head onto another one, change one place, and look. Needs no files: both heads are made by code.
+"""Pull the head of Nelly onto the face of Changli, change one place, and look. Needs no files of yours.
 
     python head_demo.py out
 
-The reference here is a second blank head with other proportions, as bare triangles. With a model of your own, put its
-skin in its place.
+Both heads come with Kata. Changli is the reference here, as bare triangles without names or lines, like a model from
+elsewhere. With a model of your own, give its skin to `reference` instead.
 """
 
 import argparse
@@ -13,57 +13,56 @@ from pathlib import Path
 import numpy as np
 
 import kata
-from head_kit import CAGE, SKIN, THREE, adjust, ease, geometry, keep_curves, near
-from kata.algorithms import source, surface
+from head_kit import CAGE, SKIN, THREE, adjust, geometry, near, reference, start
+from head_match import match
+from kata.algorithms import mesh, skin, surface
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "kata" / "scripts"))
-from blank_head import blank_asset, blank_head
-from common import bare_triangles
+from common import BASE, bare_triangles
+
+START, GOAL, RESULT = "start: Nelly", "goal: Changli", "result"
+EARS = ("ear.L", "ear_back.L")
 
 
-def someone_else() -> kata.Geometry:
-    """A longer face, a narrower jaw, a smaller nose and a fuller back of the head, without lines or names."""
-
-    def move(x: np.ndarray) -> np.ndarray:
-        low = ease((0.09 - x[:, 1:2]) / 0.09)
-        x = x * (1 - low * [0.16, 0, 0]) - low * [0, 0.008, 0]
-        x = x + near(x, (0, 0.056, 0.08), (0.012, 0.012, 0.03)) * [0, 0.004, -0.005]
-        return np.asarray(x + near(x, (0, 0.12, -0.1), (0.07, 0.05, 0.05)) * [0, 0, -0.009])
-
-    smooth, _ = surface.subd_evaluate(blank_head(9, move=move), level=1)
-    return bare_triangles(smooth)
+def outside(head: kata.Geometry, *without: str) -> kata.Geometry:
+    """A head without the lining of the mouth, which no reference shows, and without other regions."""
+    out: kata.Geometry
+    out, _ = mesh.extract_faces(head, faces={"exclude": ["mouth_inside", *without]})
+    return out
 
 
-def make(library: Path) -> tuple[kata.Geometry, kata.Character, kata.Character]:
-    """The reference, the head pulled onto it, and that head with a stronger chin."""
-    ref = someone_else()
-    shelf = kata.Library(library)
-    blank = blank_asset(shelf)
-    head = kata.Character(shelf).apply(source.load, CAGE, id="start", value=blank)
-    head = head.apply(surface.subd_evaluate, SKIN, id="skin", cage=kata.Live(CAGE), level=2)
-    laid, report = surface.subd_fit(
-        geometry(head, CAGE), ref, settings={"mirror": True, "regions": {"neck": {"weight": 0}}}
-    )
-    print("on the reference:", *report["warnings"] or ["no warnings"])
-    head = keep_curves(head, laid)
-    return ref, head, adjust(head, lambda x: x + near(x, (0, 0.0, 0.045), (0.02, 0.016, 0.03)) * [0, -0.002, 0.005])
+def someone_else(library: kata.Library) -> kata.Geometry:
+    """The skin of Changli as bare triangles."""
+    smooth, _ = surface.subd_evaluate(geometry(start(library, "head.start_changli"), CAGE), level=1)
+    return bare_triangles(outside(smooth))
+
+
+def make(library: kata.Library) -> tuple[kata.Geometry, kata.Character, kata.Character]:
+    """The reference, Nelly pulled onto it, and that head with a longer chin.
+
+    Nelly keeps the folds of her ears. Those of Changli are plain and stand at another angle.
+    """
+    ref = reference({"part/face": someone_else(library)}, {"part/face": None})
+    head = match(ref, library, free=EARS)
+    return ref, head, adjust(head, lambda x: x + near(x, (0, 0, 0.031), (0.02, 0.016, 0.03)) * [0, -0.004, 0.002])
 
 
 def main(out: Path) -> None:
     """Save the head as a recipe and the two pictures to judge it by."""
     out.mkdir(parents=True, exist_ok=True)
-    ref, head, chin = make(out / "library")
+    library = kata.Library(BASE)
+    nelly = outside(geometry(start(library), SKIN))
+    ref, head, chin = make(library)
     kata.save(chin, out / "head.kata", cache="none")
-    views = THREE | {"back": (150, 10)}
-    first = kata.sheet({"ref": ref, "mine": geometry(head, SKIN)}, views, overlay=("ref", "mine"), size=(360, 400))
+    mine, longer = (outside(geometry(c, SKIN)) for c in (head, chin))
+    rows = {START: nelly, GOAL: ref, RESULT: mine}
+    first = kata.sheet(rows, THREE | {"back": (150, 10)}, overlay=(GOAL, RESULT), size=(360, 400))
     first.save(out / "match.png")
-    gap = first.report.value["overlay"]["whole"]["forward"]
-    worst = [round(v * 1000) for v in gap["at"]]
-    print(f"95% of the surface lies within {gap['p95_m'] * 1000:.2f} mm. The worst place is {worst} mm, in the neck")
-    pair = {"before": geometry(head, SKIN), "chin": geometry(chin, SKIN)}
-    kata.sheet(pair, THREE, overlay=("before", "chin"), size=(360, 400)).save(out / "chin.png")
-    again = kata.open(out / "head.kata", kata.Library(out / "library"), cache=False)
-    print("opened again, steps that cannot run:", list(again.pending))
+    face = outside(geometry(head, SKIN), *EARS, *(name.replace(".L", ".R") for name in EARS))
+    far = skin.closest_points(ref, face.point["position"])["distance"]
+    print(f"95% of the head without its ears lies within {np.percentile(far, 95) * 1000:.2f} mm")
+    pair = {"before": mine, "longer chin": longer}
+    kata.sheet(pair, THREE, overlay=("before", "longer chin"), size=(360, 400)).save(out / "chin.png")
 
 
 if __name__ == "__main__":

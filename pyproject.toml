@@ -60,11 +60,10 @@ pythonpath = [
     ".agents/skills/kata-garment/scripts",
     ".agents/skills/kata-hair/scripts",
 ]
-addopts = "--strict-markers -m 'not local_resource'"
+addopts = "--strict-markers"
 timeout = 300
 markers = [
     "gpu: needs a GPU or Vulkan software renderer",
     "solver: runs the Stark C++ solver subprocess",
     "external: needs an external tool such as vrm-validator or ffmpeg",
-    "local_resource: needs a local file named by an environment variable; excluded from the default run",
 ]
