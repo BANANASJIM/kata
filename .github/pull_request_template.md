@@ -24,7 +24,7 @@ If nothing of that has changed, write "None:" and the reason.
 
 ## Checks
 
-- [ ] `pixi run check` passed on the last commit, or `pixi run lint-extra` if only documentation text changed
+- [ ] `pixi run check-changed` passed on the last commit, or `pixi run lint-extra` if only documentation text changed
 - **Not checked:** <!-- What could still be wrong, or "nothing known". -->
 
 ## Review

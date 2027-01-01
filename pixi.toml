@@ -60,7 +60,7 @@ lint = "ruff check ."
 types = { cmd = "mypy", depends-on = ["develop"] }
 stubtest = { cmd = "python tools/dev/stubtest.py kata._kata", depends-on = ["develop"] }
 test = { cmd = "pytest -q -n auto", depends-on = ["develop", "vrm-validator"] }
-test-fast = { cmd = "pytest -q -n auto -m 'not gpu and not solver and not external and not local_resource' {{ tests }}", args = [
+test-fast = { cmd = "pytest -q -n auto --durations 5 -m 'not gpu and not solver and not external and not local_resource' {{ tests }}", args = [
     { arg = "tests", default = "tests" },
 ], depends-on = [
     "develop",

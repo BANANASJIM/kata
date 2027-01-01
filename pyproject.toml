@@ -60,7 +60,7 @@ pythonpath = [
     ".agents/skills/kata-garment/scripts",
     ".agents/skills/kata-hair/scripts",
 ]
-addopts = "--strict-markers -m 'not local_resource'"
+addopts = "--strict-markers --dist worksteal -m 'not local_resource'"
 timeout = 300
 markers = [
     "gpu: needs a GPU or Vulkan software renderer",
