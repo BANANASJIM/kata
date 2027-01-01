@@ -11,8 +11,8 @@ PICTURE = re.compile(
     r"!\[[^\]]*\]\(<?([^)>\s]+)|<(?:img|video)\b[^>]*\bsrc=[\"']([^\"']+)|(https://github\.com/user-attachments/\S+)"
 )
 MERMAID = re.compile(r"^```mermaid\n.*\S.*?^```", re.MULTILINE | re.DOTALL)
-REASON = re.compile(r"^none: *\S", re.MULTILINE | re.IGNORECASE)
-NOT_CHECKED = re.compile(r"\*\*Not checked:\*\* *\S")
+REASON = re.compile(r"^[-*_` ]*none\b[-*_`:.,\s]*\w", re.MULTILINE | re.IGNORECASE)
+NOT_CHECKED = re.compile(r"\*\*Not checked:?\*\*:?\s*\S")
 
 
 def sections(text: str, names: list[str]) -> dict[str, str]:

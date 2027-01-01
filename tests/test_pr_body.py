@@ -46,6 +46,8 @@ def _check(body: str, folder: Path) -> str:
 def test_a_filled_body_passes(tmp_path: Path) -> None:
     assert not _check(GOOD, tmp_path)
     assert not _check(GOOD.replace(PICTURE, "None: only the build changed"), tmp_path)
+    assert not _check(GOOD.replace(PICTURE, "- **None** - only the build changed"), tmp_path)
+    assert not _check(GOOD.replace("- **Not checked:** nothing known", "**Not checked**:\n\n- the GPU tests"), tmp_path)
     (tmp_path / "hair.png").touch()
     assert not _check(GOOD.replace(PICTURE, "![Brown hair](hair.png)"), tmp_path)
 
