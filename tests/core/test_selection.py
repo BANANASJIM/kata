@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from kata.algorithms import mesh
 from kata.core import selection
 from kata.core.value import Geometry
 
@@ -509,3 +510,38 @@ def test_single_point_id_and_selector_chain_ids() -> None:
         selection.chain_ids(ring_geo, {"union": ["half_a", "spur"]}, label="branch")
     with pytest.raises(ValueError, match="disconnected"):
         selection.chain_ids(ring_geo, {"union": ["half_b", "spur"]}, label="disc")
+
+
+def _tube(rows: int = 6) -> Geometry:
+    """An open tube of square rings, with lines on the second and the last."""
+    points = [[x, y, z] for y in range(rows) for x, z in ((0, 0), (1, 0), (1, 1), (0, 1))]
+    faces = [
+        [4 * y + k, 4 * y + (k + 1) % 4, 4 * y + 4 + (k + 1) % 4, 4 * y + 4 + k]
+        for y in range(rows - 1)
+        for k in range(4)
+    ]
+    g = Geometry.polygons(points, faces, 4)
+    for name, y in (("low", 1), ("high", rows - 1)):
+        g, _ = mesh.tag_region(g, name, line=[4 * y + k for k in range(4)], closed=True)
+    return g
+
+
+def test_a_row_is_counted_from_a_line_toward_another() -> None:
+    g = _tube()
+    row = {"beside": "low", "rows": 2, "toward": "high"}
+    ids, closed = selection.chain_ids(g, row)
+    assert closed
+    assert sorted(ids) == [12, 13, 14, 15]
+    assert sorted(selection.point_ids(g, row)) == sorted(ids)
+    named, report = mesh.tag_region(g, "middle", line=row)
+    assert report["edges"] == 4
+    assert sorted(selection.point_ids(named, "middle")) == sorted(ids)
+    with pytest.raises(ValueError, match=r"row 5 from 'low' toward 'high'.*take 4 or fewer"):
+        selection.chain_ids(g, row | {"rows": 7})
+    with pytest.raises(ValueError, match="whole number"):
+        selection.chain_ids(g, row | {"rows": 0})
+    with pytest.raises(ValueError, match="a row takes"):
+        selection.chain_ids(g, {"beside": "low", "rows": 1})
+    open_line, _ = mesh.tag_region(g, "side", line=[4, 8, 12])
+    with pytest.raises(ValueError, match="all the way round"):
+        selection.chain_ids(open_line, row | {"beside": "side"})

@@ -35,6 +35,8 @@ _SIDE_SWAP = {
     "LEFT": "RIGHT",
     "RIGHT": "LEFT",
 }
+# Fields of a selection that hold a number and not a point.
+_COUNTS = frozenset({"rows"})
 _REGION_PREFIX = "region/"
 _MORPH_PREFIX = "morph/"
 _SIDE_TOKEN = re.compile(
@@ -79,6 +81,23 @@ def reverse_face_corner_order(sizes: NDArray[Any]) -> NDArray[np.intp]:
 def swap_side_name(name: str) -> str:
     """Swap left/right tokens in a joint or landmark name."""
     return _SIDE_TOKEN.sub(lambda match: _SIDE_SWAP[match.group(0)], name)
+
+
+def swap_sides(value: Any) -> Any:
+    """The same value with the sides swapped in every name in it, in the keys of mappings as well.
+
+    Refuses point IDs, which name points of one side only.
+    """
+    if isinstance(value, str):
+        return swap_side_name(value)
+    if isinstance(value, Mapping):
+        return {swap_side_name(key): item if key in _COUNTS else swap_sides(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [swap_sides(item) for item in value]
+    if isinstance(value, int) and not isinstance(value, bool):
+        message = f"mirror: point ID {value} is on one side; name a line or a landmark with .L or .R, or do each side"
+        raise ValueError(message)  # noqa: TRY004
+    return value
 
 
 def need_sides(names: Iterable[str]) -> None:

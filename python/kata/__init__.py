@@ -30,6 +30,7 @@ from kata.core.character import tell as _tell
 from kata.core.error import Failed, Refused, StepWarning
 from kata.core.receipt import Receipt
 from kata.core.recipe import Recipe, Step, Use, frozen_notes, local_freezes
+from kata.core.store import refs as _store_refs
 from kata.core.value import Data, Geometry, Image, Skeleton
 from kata.inspect import (
     CompareMode,
@@ -141,6 +142,20 @@ def _recipe_frozen(content: Mapping[str, Any], library: Library | None) -> dict[
     return {item["id"]: item.get("note") for item in content["entries"] if item.get("freeze")}
 
 
+# A parameter that takes more letters than this to write, such as drawn curves, is only named.
+_SHOWN_LETTERS = 2000
+
+
+def _recipe_step(item: Mapping[str, Any]) -> dict[str, Any]:
+    """What a step of a shared recipe does and with which parameters. Large ones are only named."""
+    given = item.get("parameters", {})
+    shown = {name: value for name, value in given.items() if not _store_refs(value)}
+    shown = {name: value for name, value in shown.items() if len(_json.dumps(value)) <= _SHOWN_LETTERS}
+    about = {"note": item.get("note"), "parameters": shown, "large": sorted(given.keys() - shown.keys())}
+    out = {"id": item["id"], "does": item.get("algorithm", item.get("recipe"))}
+    return out | {key: value for key, value in about.items() if value}
+
+
 def _spec_asset(asset: Asset, version: int | None, library: Library | None = None) -> dict[str, Any]:
     if version is not None and version != asset.version:
         message = f"asset {asset.id!r} is version {asset.version}, not {version}"
@@ -153,6 +168,7 @@ def _spec_asset(asset: Asset, version: int | None, library: Library | None = Non
             "parameters": asset.content.get("parameters", {}),
             "outer": asset.content.get("outer", {}),
             "frozen": list(frozen),
+            "steps": [_recipe_step(item) for item in asset.content["entries"]],
         }
         if notes := {name: note for name, note in frozen.items() if note is not None}:
             out["frozen_notes"] = notes
@@ -171,6 +187,7 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
     "apply",
     "apply_steps",
     "revise",
+    "parameters",
     "replace",
     "insert",
     "remove",
@@ -389,11 +406,16 @@ def _catalog(*, module: str | None = None, value_cls: type | None = None) -> dic
     }
 
 
-def _search_entry(name: str, target: Any) -> _search.Entry:
-    """What is searched. The name of another tool in a summary says nothing of this one, so it is left out."""
+def _search_entry(name: str, target: Any, types: Mapping[str, str]) -> _search.Entry:
+    """What is searched, with what the types of its parameters say of themselves.
+
+    The name of another tool in a summary says nothing of this one, so it is left out.
+    """
     tools = {id for id, _ in TABLE} | QUERIES.keys()
     summary = _re.sub(r"`(\w+)`", lambda found: "" if found[1] in tools else found[0], algorithm.doc_summary(target))
-    return _search.Entry(name.rpartition(".")[2], summary, _inspect.getdoc(target) or "")
+    return _search.Entry(
+        name.rpartition(".")[2], summary, "\n\n".join([_inspect.getdoc(target) or "", *types.values()])
+    )
 
 
 def _validate_catalog_filters(*, module: str | None, search: str | None) -> None:
@@ -444,11 +466,15 @@ def _spec_listing(*, module: str | None, input_type: str | None) -> dict[str, li
 def _spec_search(question: str, *, module: str | None = None, input_type: str | None = None) -> dict[str, Any]:
     _validate_catalog_filters(module=module, search=question)
     value_cls = _resolve_input_type(input_type)
-    targets = {name: entry.function for name, entry in _catalog(module=module, value_cls=value_cls).items()}
+    catalog = _catalog(module=module, value_cls=value_cls)
+    targets = {name: entry.function for name, entry in catalog.items()}
+    types = {name: entry.spec.get("type_docs", {}) for name, entry in catalog.items()}
     if value_cls is None:
         api = {name: _api_doc_target(obj) for name, obj, _ in _all_api_targets()}
         targets |= {name: obj for name, obj in api.items() if _module_matches(getattr(obj, "__module__", ""), module)}
-    found = _search.rank(question, {name: _search_entry(name, target) for name, target in targets.items()})
+    found = _search.rank(
+        question, {name: _search_entry(name, target, types.get(name, {})) for name, target in targets.items()}
+    )
     told = [
         {"name": name, "summary": algorithm.doc_summary(targets[name])} | ({"match": match} if match else {})
         for name, match in found.best.items()
@@ -497,10 +523,11 @@ def _spec_part(
         message = f"{id!r} has no docstring to search; call kata.spec({id!r})"
         raise Refused(message)
     name = full.get("id") or full["name"]
+    types = [f"{kind}: {about}" for kind, about in full.get("type_docs", {}).items()]
     return {
         "name": name,
         "signature": full["signature"],
-        "found": _search.closest_passages(question, full["doc"]),
+        "found": _search.closest_passages(question, "\n\n".join([full["doc"], *types])),
         "next": f"kata.spec({name!r}) has the start of the text and the parameters",
     }
 
@@ -620,7 +647,9 @@ def _spec_type(name: str) -> dict[str, Any] | None:
     using = {tool: entry.spec["schemas"] for tool, entry in _catalog().items() if name in entry.spec.get("schemas", {})}
     if not using:
         return None
-    return {"name": name, "kind": "type", "fields": next(iter(using.values()))[name], "used_by": list(using)}
+    about = next(iter(_catalog()[tool].spec.get("type_docs", {}).get(name) for tool in using))
+    said = {"doc": about} if about else {}
+    return {"name": name, "kind": "type", **said, "fields": next(iter(using.values()))[name], "used_by": list(using)}
 
 
 def _spec_by_words(id: str, version: int | None, library: Library | None) -> dict[str, Any]:
@@ -680,8 +709,9 @@ def _brief(full: dict[str, Any]) -> dict[str, Any]:
         fields = " ".join(field["type"] for schema in schemas.values() for field in schema.values())
         inner = [name for name in schemas if _re.search(rf"\b{name}\b", fields)]
         out["schemas"] = {name: schema for name, schema in schemas.items() if name not in inner}
+        out["type_docs"] = {name: about for name, about in full.get("type_docs", {}).items() if name not in inner}
         if inner:
-            out["types"] = f"{', '.join(inner)}: kata.spec({inner[0]!r}) lists the fields of one"
+            out["types"] = f"{', '.join(inner)}: kata.spec({inner[0]!r}) explains one and lists its fields"
     return out
 
 

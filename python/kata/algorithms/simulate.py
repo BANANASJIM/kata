@@ -70,7 +70,7 @@ def _body(geometry: Geometry) -> dict[str, Any]:
     soft = geometry.whole.get("soft", {"kind": "rigid"})
     if soft["kind"] != "rigid":
         name, first, second = MODULI[soft["kind"]]
-        moduli = {"values": [[soft[first], soft[second]]], "level": "part"}
+        moduli = {"values": [[float(soft[first]), float(soft[second])]], "level": "part"}
         body["attributes"][name] = moduli
     return body
 
@@ -900,9 +900,11 @@ class SoftBodySpec(TypedDict, total=False):
 
 @register(id="oriented_hinges")
 def oriented_hinges(geometry: Geometry, *, bending_nm: NonNegative, body: SoftBodySpec | None = None) -> Data:
-    """Make a sheet resist folding in a simulation, and remember the angles at which it is folded now.
+    """Add bending stiffness to simulated cloth or skin to resist folding and reduce wrinkles.
 
-    Build a soft body Data slot with signed dihedral hinges from the current geometry.
+    If shoulder skin buckles as you raise an arm, build the hinges once on the resting surface of the solid.
+    Reuse them in each call to `soft_solve`. Rebuilding them after each step makes the new folds
+    part of the rest shape. The same applies to a sheet of cloth with pressed folds.
 
     Each interior triangle edge gives a `SoftHingeSpec` with stable point IDs, signed rest angle
     in radians, edge length divided by effective height, and stiffness in N*m. The two incident

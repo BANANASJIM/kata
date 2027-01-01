@@ -396,6 +396,7 @@ def _collect_typeddict_schemas(
     hint: Any,
     schemas: dict[str, dict[str, Any]],
     seen: set[type],
+    docs: dict[str, str],
     *,
     globalns: dict[str, Any] | None = None,
 ) -> None:
@@ -403,7 +404,7 @@ def _collect_typeddict_schemas(
         return
     hint = _expand_alias(hint)
     if isinstance(hint, typing.TypeAliasType):
-        _collect_typeddict_schemas(hint.__value__, schemas, seen, globalns=globalns)
+        _collect_typeddict_schemas(hint.__value__, schemas, seen, docs, globalns=globalns)
         return
     if typing.is_typeddict(hint):
         if hint in seen:
@@ -422,11 +423,13 @@ def _collect_typeddict_schemas(
             if rule := _constraint(field_type):
                 _describe_rule(entry, field_type, rule)
             fields[field_name] = entry
-            _collect_typeddict_schemas(field_type, schemas, seen, globalns=globalns)
+            _collect_typeddict_schemas(field_type, schemas, seen, docs, globalns=globalns)
         schemas[hint.__name__] = fields
+        if hint.__doc__:
+            docs[hint.__name__] = inspect.cleandoc(hint.__doc__)
         return
     for arg in typing.get_args(hint):
-        _collect_typeddict_schemas(arg, schemas, seen, globalns=globalns)
+        _collect_typeddict_schemas(arg, schemas, seen, docs, globalns=globalns)
 
 
 def _parameter_specs(
@@ -436,10 +439,12 @@ def _parameter_specs(
     *,
     exclude: Iterable[str] = (),
     globalns: dict[str, Any] | None = None,
-) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """What a spec says of each parameter, and the types that they take: `schemas` with the fields, `type_docs`."""
     excluded = set(exclude)
     params: dict[str, dict[str, Any]] = {}
     schemas: dict[str, dict[str, Any]] = {}
+    docs: dict[str, str] = {}
     seen: set[type] = set()
     for name, parameter in signature.parameters.items():
         if name in excluded:
@@ -450,9 +455,10 @@ def _parameter_specs(
             entry["default"] = parameter.default
         if rule := constraints.get(name):
             _describe_rule(entry, hint, rule)
-        _collect_typeddict_schemas(hint, schemas, seen, globalns=globalns)
+        _collect_typeddict_schemas(hint, schemas, seen, docs, globalns=globalns)
         params[name] = entry
-    return params, dict(sorted(schemas.items()))
+    types = {"schemas": dict(sorted(schemas.items())), "type_docs": docs}
+    return params, {key: found for key, found in types.items() if found}
 
 
 def _collect_value_types(hint: Any) -> tuple[type, ...]:
@@ -649,7 +655,7 @@ class Query(_Registered):
     @property
     def spec(self) -> dict[str, Any]:
         signature = self.signature
-        params, schemas = _parameter_specs(
+        params, types = _parameter_specs(
             signature, self._type_hints, self._constraints, globalns=getattr(self.function, "__globals__", None)
         )
         out: dict[str, Any] = {
@@ -662,9 +668,7 @@ class Query(_Registered):
             "doc": inspect.getdoc(self.function),
             "parameters": params,
         }
-        if schemas:
-            out["schemas"] = schemas
-        return out
+        return out | types
 
 
 @dataclass(frozen=True)
@@ -843,7 +847,7 @@ class Algorithm(_Registered):
         """Everything an agent needs to call it, read from the function itself."""
         signature = self.signature
         inputs = self.inputs
-        params, schemas = _parameter_specs(
+        params, types = _parameter_specs(
             signature,
             self._type_hints,
             self._constraints,
@@ -881,9 +885,7 @@ class Algorithm(_Registered):
         for name, kinds in self.mapping_inputs.items():
             entry = params[name] if name in params else out["inputs"][name]
             entry["value_types"] = [kind.__name__ for kind in kinds]
-        if schemas:
-            out["schemas"] = schemas
-        return out
+        return out | types
 
 
 def points_from(name: str) -> PointSources:

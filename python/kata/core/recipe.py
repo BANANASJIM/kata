@@ -224,6 +224,7 @@ class Use(_Entry):
     `outer` points the shared recipe's outer slots at paths out here; its other slots get `prefix`. The materials and
     images that a loaded or a kept value names follow them.
     `changes` edit the shared recipe by its own step ids before it expands: each is {"revise": id, "parameters": {...}},
+    with "changes" of its own if `id` is a use inside,
     {"remove": id}, {"replace": id, "step": {...}}, {"add": {...}, "after": id} or {"freeze": id, "kept": name, "names":
     {...}, "note": note}, which sets the `freeze`, and the `note` when it has one, of a step at any depth once all is
     expanded. `names` says what the slots that the kept value names are called inside. Shared parameters apply to the

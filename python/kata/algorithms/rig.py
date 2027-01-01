@@ -30,6 +30,7 @@ from kata.kernels import skin as skin_kernel
 from kata.kernels import spring as spring_kernel
 from kata.kernels import strands as strand_kernel
 from kata.kernels.geometry import normalize_turn
+from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.skin import helpers as helper_kernel
 
 type Settings = Mapping[str, Any]
@@ -127,21 +128,180 @@ def rig_pose(skeleton: Skeleton, *, couplings: Settings, controls: Settings) -> 
     return Data(raw)
 
 
+class Anchor(TypedDict, total=False):
+    """A place for a joint, such as `{"points": ["body", "knee.L"]}`, the middle of a line of the part `body`.
+
+    Give one of these, and it moves along when that part changes:
+    - `points`: the middle of a named line, face region or landmark, of IDs, of a selector such as
+      `{"intersect": ["a", "b"]}` for where two lines cross, or of a row `{"beside": "elbow.L", "rows": 2, "toward":
+      "biceps.L"}`. With `toward`, a direction, and `share` it lies that share of the way out to the farthest point
+      there, as a knee that turns in front of the middle of the leg.
+    - `center`: the middle of a whole part. `landmark`: the exact place of one. `joint`: where a joint is.
+    - `point`: a fixed place in the model, which does not move along.
+    - `mix`: other anchors with weights that sum to one, for a place between them.
+    """
+
+    points: tuple[str, str | Sequence[int | str] | selection.Selector | selection.Row]
+    toward: Sequence[float]
+    share: float
+    center: str
+    landmark: tuple[str, str]
+    joint: str
+    point: Sequence[float]
+    mix: "Sequence[tuple[Anchor, float]]"
+
+
+def _check_anchor(spec: Anchor | Settings, refs: Mapping[str, Geometry], pivots: Settings) -> None:
+    ways = {"point", "joint", "mix", "center", "points", "landmark"}
+    if len(spec.keys() & ways) != 1 or spec.keys() - ways - {"toward", "share"}:
+        message = f"an anchor takes one of {sorted(ways)}, got {sorted(spec)}"
+        raise ValueError(message)
+    if ("toward" in spec) != ("share" in spec) or ("toward" in spec and "points" not in spec):
+        message = f"an anchor takes toward and share together, with points, got {sorted(spec)}"
+        raise ValueError(message)
+    if "toward" in spec and not np.linalg.norm(spec["toward"]) > 0:
+        message = f"toward is a direction, such as [0, 0, 1] for the front, got {list(spec['toward'])}"
+        raise ValueError(message)
+    if "joint" in spec and spec["joint"] not in pivots:
+        message = f"an anchor is at joint {spec['joint']!r}, which is not there yet; joints so far: {list(pivots)}"
+        raise ValueError(message)
+    for way in ("points", "landmark"):
+        if way in spec and (isinstance(spec[way], str) or len(spec[way]) != 2):  # noqa: PLR2004
+            message = f'{way} takes the part and what is on it, as ["body", "elbow.L"], got {spec[way]!r}'
+            raise ValueError(message)
+    given = spec["center"] if "center" in spec else spec.get("points", spec.get("landmark", (None,)))[0]
+    if given is not None and given not in refs:
+        message = f"an anchor is on {given!r}, which is not given; give that part by keyword, as {given}=..."
+        raise ValueError(message)
+
+
+def _middle(spec: Settings, geometry: Geometry) -> NDArray[np.float64]:
+    """The middle of some points of a part, or a share of the way from there to the farthest of them in a direction."""
+    ref, wanted = spec["points"]
+    ids = selection.point_ids(geometry, wanted, label=f"points of {ref!r}", allow_face_regions=True)
+    rows, _ = selection.lookup_ids(geometry.point["id"], ids, allow_empty=False)
+    places = np.asarray(geometry.point["position"][rows], float)
+    middle = places.mean(axis=0)
+    if "toward" not in spec:
+        return np.asarray(middle)
+    way = np.asarray(spec["toward"], float) / np.linalg.norm(spec["toward"])
+    return np.asarray(middle + spec["share"] * ((places - middle) @ way).max() * way)
+
+
+def _on_part(spec: Settings, refs: Mapping[str, Geometry]) -> NDArray[np.float64]:
+    if "points" in spec:
+        return _middle(spec, refs[spec["points"][0]])
+    if "center" in spec:
+        g = refs[spec["center"]]
+        triangles = packing.triangles(g)
+        if not len(triangles):
+            message = "An anchor center needs faces"
+            raise ValueError(message)
+        return np.asarray(g.point["position"][np.unique(triangles)], float).mean(axis=0)
+    ref, key = spec["landmark"]
+    g = refs[ref]
+    marks = g.whole.get("landmarks", {})
+    if key not in marks:
+        message = f"{ref!r} has no landmark {key!r}{selection.did_you_mean(key, marks)}; landmarks: {sorted(marks)}"
+        raise ValueError(message)
+    (anchor,) = packing.anchor_rows(g, [g.whole["landmarks"][key]])
+    corners = np.asarray(g.point["position"][packing.triangles(g)[anchor["face"]]], float)
+    return np.asarray(anchor["barycentric"], float) @ corners
+
+
+def _anchor(spec: Anchor | Settings, refs: Mapping[str, Geometry], pivots: Settings) -> NDArray[np.float64]:
+    _check_anchor(spec, refs, pivots)
+    if "point" in spec:
+        return np.asarray(spec["point"], float)
+    if "joint" in spec:
+        return np.asarray(pivots[spec["joint"]], float)
+    if "mix" in spec:
+        points, weights = zip(*spec["mix"], strict=True)
+        if not np.isclose(sum(weights), 1):
+            message = "Anchor weights must sum to one"
+            raise ValueError(message)
+        return np.asarray(weights, float) @ np.stack([_anchor(point, refs, pivots) for point in points])
+    return _on_part(spec, refs)
+
+
+type _Joint = str | tuple[str, Sequence[float] | Anchor]
+
+
+def _other_side(place: Any) -> Any:
+    """An anchor for the joint of the other side: other names, and directions and places across x = 0."""
+    if not isinstance(place, Mapping):
+        return [-place[0], *place[1:]]
+    if "mix" in place:
+        return {"mix": [[_other_side(part), weight] for part, weight in place["mix"]]}
+    flat = {key: _other_side(place[key]) for key in ("point", "toward") if key in place}
+    return (
+        mesh_mirror.swap_sides({k: v for k, v in place.items() if k not in {*flat, "share"}})
+        | flat
+        | ({"share": place["share"]} if "share" in place else {})
+    )
+
+
+def _both_sides(chains: Sequence[Sequence[_Joint]]) -> list[Sequence[_Joint]]:
+    names = [joint if isinstance(joint, str) else joint[0] for chain in chains for joint in chain]
+    mesh_mirror.need_sides(names)
+    out = list(chains)
+    for chain in chains:
+        other = [
+            mesh_mirror.swap_side_name(joint)
+            if isinstance(joint, str)
+            else (mesh_mirror.swap_side_name(joint[0]), _other_side(joint[1]))
+            for joint in chain
+        ]
+        made = [joint[0] for joint in other if not isinstance(joint, str)]
+        if not set(made) & set(names):
+            out.append(other)
+        elif clash := sorted(set(made) - {name for name in made if mesh_mirror.swap_side_name(name) == name}):
+            message = f"mirror: {clash[0]!r} is given for both sides, or its chain has joints without a side"
+            raise ValueError(message)
+    return out
+
+
 @register(id="append_chains")
 def append_chains(
     skeleton: Skeleton | None = None,
     *,
     parent: str | None = None,
-    chains: Sequence[Sequence[tuple[str, Sequence[float]]]],
+    chains: Sequence[Sequence[str | tuple[str, Sequence[float] | Anchor]]],
+    mirror: bool = False,
+    **refs: Geometry,
 ) -> Skeleton:
-    """Make a skeleton or add bones to one: named chains of joints for a body, fingers, hair, a tail or a skirt.
+    """Give a body or another mesh a skeleton, or add bones to one: named chains of joints, such as an arm or a finger.
 
-    Append chains of named model-space pivots under a common parent: bones for fingers, hair, a tail or a skirt.
+    Each joint is a name and a place in the model: `[x, y, z]`, or an `Anchor` on a part given by keyword, such as the
+    middle of the line where the part bends. A chain hangs under `parent`, or under the joint it begins with:
 
-    >>> append_chains(chains=[[("root", [0, 0, 0])]]).names
-    ('root',)
+        spine = [("pelvis", {"points": ["body", ["hip.L", "hip.R"]]}), ("neck", {"points": ["body", "neck"]})]
+        leg = ["pelvis", ("thigh.L", {"points": ["body", "thigh_root.L"]}), ("shin.L", {"points": ["body", "knee.L"]})]
+        rig.append_chains(chains=[spine, leg], mirror=True, body=body)
+
+    These lines are on `body.start`. `mesh.find_lines` tells which lines a mesh has near a place.
+
+    Joints with anchors go to the right places on every body that has those lines, and move when its shape changes.
+    `mirror=True` makes the chains of the other side from those of one, by the `.L` and `.R` in names.
+    See also: `skin.bind_lines`, for weights from the same lines, `twist_chain` and `rig_refit`.
+
+    >>> s = append_chains(chains=[[("root", [0, 0, 0]), ("a", [0, 1, 0])], ["root", ("b", [0, 2, 0])]])
+    >>> s.names, s.joint["parent"].tolist()
+    (('root', 'a', 'b'), [-1, 0, 0])
     """
-    return _append_chains(skeleton, parent=parent, chains=chains)
+    pivots = {} if skeleton is None else dict(zip(skeleton.names, _world_matrices(skeleton)[:, :3, 3], strict=True))
+    for chain in _both_sides(chains) if mirror else chains:
+        start = chain[0] if chain and isinstance(chain[0], str) else parent
+        placed = []
+        for joint in chain[1:] if chain and chain[0] is start else chain:
+            if isinstance(joint, str):
+                message = f"{joint!r} has no place; only the first of a chain can be the name of a joint that is there"
+                raise TypeError(message)
+            name, at = joint
+            pivots[name] = _anchor(at, refs, pivots) if isinstance(at, Mapping) else np.asarray(at, float)
+            placed.append((name, pivots[name]))
+        skeleton = _append_chains(skeleton, parent=start, chains=[[(name, at.tolist()) for name, at in placed]])
+    return Skeleton() if skeleton is None else skeleton
 
 
 def _append_chains(
@@ -1110,6 +1270,55 @@ def twist_chain(  # noqa: PLR0913
     }
 
 
+@register(id="helper_joints")
+def helper_joints(
+    skeleton: Skeleton,
+    *,
+    helpers: Mapping[str, str],
+    share: UnitInterval = 0.5,
+    mirror: bool = False,
+    base: Data | Settings | None = None,
+) -> dict[str, Skeleton | Data]:
+    """Keep an elbow, knee, hip or shoulder from getting thin when it bends: helper bones that turn half as far.
+
+    `helpers` gives each new joint the one it follows, such as `{"corrective.shin.L": "shin.L"}`. It sits where that
+    joint is, beside it under the same parent, and takes `share` of its turn. Skin between two bones sinks in towards
+    the joint as it bends. Given to the helper, it keeps its distance: pass the same names as `helpers` of
+    `skin.bind_lines`. `mirror=True` makes those of the other side too.
+
+    The result has the `skeleton` and its `drivers`. Give these to `pose_skeleton`. They reach VRM files as rotation
+    constraints. Pass `base` to add to the drivers of an earlier call, as of `twist_chain`. For helpers that also move,
+    or do more in some directions than in others, see `fit_pose_driver`.
+
+    >>> from kata.algorithms.rig import append_chains, pose_skeleton
+    >>> leg = append_chains(chains=[[("thigh", [0, 2, 0]), ("shin", [0, 1, 0]), ("foot", [0, 0, 0])]])
+    >>> out = helper_joints(leg, helpers={"corrective.shin": "shin"})
+    >>> out["skeleton"].names[3], out["drivers"].value["corrective.shin"]["weight"]
+    ('corrective.shin', 0.5)
+    """
+    drivers = {} if base is None else _unwrap_plain_mapping(base, "base")
+    if mirror:
+        mesh_mirror.need_sides(helpers)
+        helpers = mesh_mirror.swap_sides(helpers) | dict(helpers)
+    places = _world_matrices(skeleton)[:, :3, 3]
+    parents = skeleton.joint["parent"]
+    grown = skeleton
+    for name, source in helpers.items():
+        row = skin_kernel.joint_index(skeleton.names, source)
+        if (above := int(parents[row])) < 0:
+            message = f"{source!r} has no parent, so nothing bends there"
+            raise ValueError(message)
+        grown = _append_chains(grown, parent=skeleton.names[above], chains=[[(name, places[row].tolist())]])
+        drivers[name] = {"source": source, "weight": float(share), "roll": None}
+    joint = dict(grown.joint)
+    if helpers:
+        rotation, bind = joint["rotation"].copy(), joint["inverse_bind"].copy()
+        rows = [grown.names.index(source) for source in helpers.values()]
+        rotation[-len(rows) :], bind[-len(rows) :] = rotation[rows], bind[rows]
+        joint |= {"rotation": rotation, "inverse_bind": bind}
+    return {"skeleton": Skeleton(grown.names, joint), "drivers": Data(drivers)}
+
+
 @register(id="fit_colliders")
 def fit_colliders(  # noqa: PLR0913
     geometry: Geometry,
@@ -1436,39 +1645,11 @@ def spring_bones(  # noqa: PLR0913
     return Data(sb), report
 
 
-def _anchor(spec: Settings, refs: Mapping[str, Geometry], pivots: Settings) -> NDArray[np.float64]:
-    if "point" in spec:
-        return np.asarray(spec["point"], float)
-    if "joint" in spec:
-        return np.asarray(pivots[spec["joint"]], float)
-    if "mix" in spec:
-        points, weights = zip(*spec["mix"], strict=True)
-        if not np.isclose(sum(weights), 1):
-            message = "Anchor weights must sum to one"
-            raise ValueError(message)
-        return np.asarray(weights, float) @ np.stack([_anchor(point, refs, pivots) for point in points])
-    if "center" in spec or "region" in spec:
-        ref, region = spec["region"] if "region" in spec else (spec["center"], None)
-        g = refs[ref]
-        triangles = packing.triangles(g)
-        if region is not None:
-            triangles = triangles[selection.region_triangles(g, region)]
-        if not len(triangles):
-            message = "An anchor center needs faces"
-            raise ValueError(message)
-        return np.asarray(g.point["position"][np.unique(triangles)], float).mean(axis=0)
-    ref, key = spec["landmark"]
-    g = refs[ref]
-    (anchor,) = packing.anchor_rows(g, [g.whole["landmarks"][key]])
-    corners = np.asarray(g.point["position"][packing.triangles(g)[anchor["face"]]], float)
-    return np.asarray(anchor["barycentric"], float) @ corners
-
-
 @register(id="rig_refit")
-def rig_refit(skeleton: Skeleton, *, anchors: Settings, **refs: Geometry) -> Skeleton:
-    """Fit a skeleton to another body: put each joint at the landmarks, centers or loops where it belongs.
+def rig_refit(skeleton: Skeleton, *, anchors: Mapping[str, Anchor], **refs: Geometry) -> Skeleton:
+    """Fit a skeleton to another body: put each joint at the landmarks, centers or lines where it belongs.
 
-    Resolve points, joint pivots, centers, regions, landmarks and weighted mixtures before moving any pivot.
+    All anchors are resolved before any joint moves. Joints that are not named stay where they are in the model.
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("a", [0, 0, 0])]])

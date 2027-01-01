@@ -344,6 +344,13 @@ def render_skill() -> str:
             "`rig.attach_joints` both rigs under a joint of no side in the slot `skeleton` |"
         ),
         (
+            "| Give a body or a limb a skeleton that bends well | `rig.append_chains` with each joint on the line "
+            "where the part bends, `mirror=True` for both sides -> `rig.twist_chain` for the forearms and "
+            "`rig.helper_joints` for elbows, knees, hips and shoulders, each with `base` for the drivers before it -> "
+            "`skin.bind_lines` once for each part, from the trunk outward -> `rig.pose_skeleton(..., drivers=drivers)` "
+            "and `kata.posed` to look at it in deep poses |"
+        ),
+        (
             "| Bind a part to its joints | fingers, toes, arms and legs: `skin.bind_lines` with the named line where "
             "each joint bends; hair, tails and cloth: `skin.bind_chains` by distance; clothes and pieces on a bound "
             "body: `skin.transfer_weights`; what is left by hand: `skin.skin_paint`, then `skin.smooth_weights` |"

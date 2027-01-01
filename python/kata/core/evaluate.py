@@ -554,6 +554,14 @@ class _EffectiveEntry:
         self.entry = replace(self.entry, parameters={**self.entry.parameters, **values})
         self.sources.update(dict.fromkeys(values, source))
 
+    def revise(self, change: Mapping[str, Any], use: recipe.Use) -> None:
+        self.assign(change["parameters"], None)
+        if nested := change.get("changes"):
+            if not isinstance(self.entry, recipe.Use):
+                message = f"{_use_ref(use)} changes steps inside {self.entry.id!r}, which is a step itself"
+                raise Refused(message)
+            self.entry = replace(self.entry, changes=(*self.entry.changes, *nested))
+
 
 def _effective_entries(
     original: recipe.Recipe, shared: Mapping[str, Any], use: recipe.Use | None
@@ -589,7 +597,7 @@ def _apply_changes(entries: list[_EffectiveEntry], use: recipe.Use, algorithms: 
 
     for change in use.changes:
         if "revise" in change:
-            entries[where(change["revise"])].assign(change["parameters"], None)
+            entries[where(change["revise"])].revise(change, use)
         elif "remove" in change or "replace" in change:
             action = "remove" if "remove" in change else "replace"
             target = change[action]
