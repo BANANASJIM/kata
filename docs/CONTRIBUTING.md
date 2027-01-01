@@ -26,7 +26,7 @@ Read [architecture.md](architecture.md) before writing code. Style and the rules
 - GitHub Actions runs those two on every pull request and on `main`. Wait for it to pass. It leaves out the GPU, solver, external-tool and Rust unit tests, which only the full check runs.
 - If only documentation changed (`*.md`, `docs/`, `tools/site/`, templates), GitHub compiles nothing and runs no tests: only the format checks and the build of the site. Python in the README or in a skill is then not run either, so run it yourself if you changed it.
 - The style report at the end is advisory. Read it and fix what applies to your change.
-- A test goes in the folder under `tests/` named after the component it tests. Mark special needs with a marker from `pyproject.toml`. Build small meshes in the test. Game assets, and anything derived from them, are never committed.
+- A test goes in the folder under `tests/` named after the component it tests. Mark special needs with a marker from `pyproject.toml`. Build small meshes in the test, or open one from `library/`. What may not come from a game is in [AGENTS.md](../AGENTS.md#code-rules).
 - In a worktree, run tests with `PYTEST_ADDOPTS=--basetemp=$PWD/.cache/pytest TMPDIR=$PWD/.cache/tmp`, and create both directories first. `/tmp` is shared. Keep both on a filesystem with symbolic links (not NTFS or FAT), because some tests make them.
 - `pixi run prek install`, once in the main clone, runs the fast format and lint checks on every commit.
 

@@ -42,7 +42,8 @@ Each fact has one home. Link to it instead of repeating it, and update it in the
 - **No hardcoding**: thresholds, sizes, colors, paths, prompts and defaults come from one source (`assets/*.json`, config or data). Shared CPU/GPU constants are defined once.
 - **DRY**: reuse the existing helper. If two copies exist, merge them into one home.
 - **Don't reinvent**: use mature libraries, datasets and existing algorithms first. GPU work goes through mature libraries such as wgpu; don't hand-write what they already provide. Python-only models (e.g. Anny) are offline data sources, not library dependencies. If you write your own, say why the existing ones don't fit.
-- **No character-specific code in the library.** Per-character scripts and data belong in your own project, never in this repo. Game assets and anything derived from them are never committed.
+- **No character-specific code in the library.** Per-character scripts and data belong in your own project, never in this repo. The base models in [`library/`](library/README.md) are the only recipes here that follow a character.
+- **Nothing of a game is committed**: no models, textures, points or weights. You may measure a game model, and commit curves that are drawn on our own mesh.
 
 ## Working safely
 
