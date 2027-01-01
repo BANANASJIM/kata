@@ -446,7 +446,7 @@ Skin weights: bind, copy, smooth, paint, fit to poses, correct and measure. Impo
 | --- | --- | --- | --- |
 | `attachment_gaps` | query | Find floating straps, rings and trim by checking the gaps at their attachment points or edges. | `tolerance_m: float >= 0` |
 | `bind_chains` | step | Skin hair, ribbons or a skirt to chains of bones, each strand to its own chain only. | `isolate_by: Optional[Literal['region', 'structure']]`, `metric: Literal['euclidean', 'geodesic']`, `falloff_m: float > 0`, `root_blend_m: float >= 0`, `smooth_iters: int >= 0`, `max_influences: int >= 1` |
-| `bind_lines` | step | Make skin weights for a body, a hand or a sleeve, from the lines where it bends: fingers, elbow, knee, spine. | `rows: (int \| Mapping[str, int]) >= 0`, `Blend.width_m: float > 0` |
+| `bind_lines` | step | Make skin weights for a body, a hand or a sleeve, from the lines where it bends: fingers, elbow, knee, spine. | `rows: (int \| Mapping[str, int]) >= 0`, `Blend.widths: float > 0` |
 | `bind_rigid` | step | Attach a hard part, such as an earring, armor or a button, fully to one bone. | — |
 | `closest_points` | query | Measure how far points stand off a surface, such as a glove off a hand: the nearest place and the side. | `max_angle_deg: float [0, 180] \| None`, `max_distance_m: float >= 0 \| None` |
 | `extend_joints` | step | Update the bone list of a skinned mesh after joints were added to its skeleton; the weights stay as they are. | — |

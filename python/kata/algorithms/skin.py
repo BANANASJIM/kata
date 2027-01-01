@@ -845,15 +845,15 @@ def strand_trial(  # noqa: PLR0913
 class Blend(TypedDict, total=False):
     """A wide blend for `bind_lines`, as at a shoulder, a hip or a spine, where no one line is the place that bends.
 
-    The joint has all past the closed line `all_past`. Before it, its share falls to nothing over `width_m`, measured
-    along the surface, or up to the points of `none_at`: lines, face regions, landmarks or IDs, however far they are.
-    Give either, or both where one side is to blend less far, as under an arm. Points of `none_at` past the line do not
-    count. A joint can have the line of a joint above it, as an upper arm and its collarbone: it takes all past the
+    The joint has all past the closed line `all_past`. Before it, its share falls to nothing along the surface, over
+    `widths` times the width of that line, so that it suits a large and a small body alike, or up to the points of
+    `none_at`: lines, face regions, landmarks or IDs, however far they are. Give either, or both where one side is to
+    blend less far, as under an arm. Points of `none_at` past the line do not count. A joint can have the line of a joint above it, as an upper arm and its collarbone: it takes all past the
     line, and each blends before it in its own way.
     """
 
     all_past: Required[str | Sequence[str] | selection.Row]
-    width_m: Positive
+    widths: Positive
     none_at: str | Sequence[str | int] | selection.Selector | selection.Row
 
 
@@ -982,10 +982,10 @@ def _wide_share(
         message = f"lines[{name!r}] has unknown fields {sorted(unknown)}; a blend takes {list(Blend.__annotations__)}"
         raise ValueError(message)
     ramp = np.ones(len(beyond))
-    if "width_m" in blend:
+    if "widths" in blend:
         seeds = geometry.point["position"][np.unique(line)]
         away = np.where(beyond, 0, native.heat_distance(packing.surface(geometry), seeds))
-        ramp = np.clip(1 - away / blend["width_m"], 0, 1)
+        ramp = np.clip(1 - away / (blend["widths"] * _width(seeds)), 0, 1)
     if "none_at" in blend:
         none = _free_points(geometry, name, blend["none_at"], beyond)
         ramp = np.minimum(ramp, _harmonic_share(geometry, beyond, none))
@@ -1051,12 +1051,18 @@ def _bends(
     return found
 
 
+def _width(line: NDArray[Any]) -> float:
+    """How wide a line is: twice the distance of its points from their middle."""
+    places = np.asarray(line, dtype=np.float64)
+    return 2 * float(np.linalg.norm(places - places.mean(axis=0), axis=1).mean())
+
+
 def _ahead(geometry: Geometry, skeleton: Skeleton, bend: _Bend) -> tuple[float, float]:
     """How far the middle of a line lies beyond its joint along the bone, and how wide the line is."""
     ring = geometry.point["position"][bend.line].astype(np.float64)
     middle = ring.mean(axis=0)
     ahead = (middle - _bones(skeleton, bend.joint)[0, 0]) @ _toward(skeleton, bend.joint)
-    return float(ahead), 2 * float(np.linalg.norm(ring - middle, axis=1).mean())
+    return float(ahead), _width(ring)
 
 
 def _odd_lines(geometry: Geometry, skeleton: Skeleton, bends: Mapping[str, _Bend]) -> list[str]:
@@ -1157,7 +1163,7 @@ def bind_lines(  # noqa: PLR0913
     - **A hinge, such as a knee or a finger joint:** the name of a line, or a row beside one, `{"beside": "elbow.L",
       "rows": 2, "toward": "biceps.L"}`. The points of the line go halfway, and `rows` rows on both sides blend.
     - **A shoulder, a hip, a knuckle or a spine,** which blends over a wide area before the line: a `Blend`, such as
-      `{"all_past": "arm_top.L", "width_m": 0.08, "none_at": ["chest.L"]}`.
+      `{"all_past": "arm_top.L", "widths": 1.2, "none_at": ["chest.L"]}`.
     - **`helpers`,** as given to `rig.helper_joints`, takes up to half of the blend of the joint it follows, so that the
       bend keeps its thickness.
     - **`mirror=True`** does the other side as well, by the `.L` and `.R` in names.

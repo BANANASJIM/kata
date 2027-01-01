@@ -1914,13 +1914,14 @@ def _along(geometry: Geometry, joint: str) -> np.ndarray:
 
 def test_a_wide_blend_falls_over_a_width_and_up_to_points_that_have_none() -> None:
     g, s = _sleeve()
-    wide, report = skin.bind_lines(g, s, lines={"hand": {"all_past": "r8", "width_m": 4.0}})
+    wide_by = 2 * float(np.linalg.norm(g.point["position"][0, [0, 2]]))
+    wide, report = skin.bind_lines(g, s, lines={"hand": {"all_past": "r8", "widths": 4 / wide_by}})
     ramp = np.clip((np.arange(13) - 4) / 4, 0, 1)
     np.testing.assert_allclose(_along(wide, "hand"), ramp * ramp * (3 - 2 * ramp), atol=0.03)
     assert report["warnings"] == [] if "warnings" in report else True
     even, _ = skin.bind_lines(g, s, lines={"hand": {"all_past": "r8", "none_at": "r4"}})
     np.testing.assert_allclose(_along(even, "hand"), ramp * ramp * (3 - 2 * ramp), atol=0.01)
-    both, _ = skin.bind_lines(g, s, lines={"hand": {"all_past": "r8", "width_m": 4.0, "none_at": ["r6", "r10"]}})
+    both, _ = skin.bind_lines(g, s, lines={"hand": {"all_past": "r8", "widths": 4 / wide_by, "none_at": ["r6", "r10"]}})
     np.testing.assert_allclose(_along(both, "hand")[[6, 7, 8, 10]], [0, 0.5, 1, 1], atol=0.03)
     with pytest.raises(ValueError, match="lies past the line"):
         skin.bind_lines(g, s, lines={"hand": {"all_past": "r8", "none_at": "r10"}})
@@ -1931,7 +1932,7 @@ def test_a_wide_blend_falls_over_a_width_and_up_to_points_that_have_none() -> No
 
 def test_a_joint_takes_all_past_the_line_it_has_in_common_with_the_joint_above() -> None:
     g, s = _sleeve()
-    lines = {"fore": {"all_past": "r8", "width_m": 6.0}, "hand": {"all_past": "r8", "width_m": 2.0}}
+    lines = {"fore": {"all_past": "r8", "widths": 3.0}, "hand": {"all_past": "r8", "widths": 1.0}}
     bound, _ = skin.bind_lines(g, s, lines=lines)
     np.testing.assert_allclose(_along(bound, "hand")[[6, 8, 12]], [0, 1, 1], atol=0.01)
     assert _along(bound, "fore")[6] > 0.5
