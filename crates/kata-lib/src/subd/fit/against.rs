@@ -469,7 +469,7 @@ impl Goal<'_> {
             .collect();
         let whole = (!behind.is_empty()).then(|| {
             format!(
-                "most of these curves lies on a wall of the target that faces away from their row of the cage: {}. Is that meant, as where a rim rolls over? If not, draw them on the other side of that thin part",
+                "at least half the length of each of these curves lies on a target wall that faces away from its cage row: {}. Is that intended, as where a rim rolls over? If not, draw the curve on the other side of that thin part",
                 list(behind)
             )
         });

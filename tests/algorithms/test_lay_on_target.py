@@ -316,8 +316,9 @@ def test_a_curve_that_slips_to_the_other_side_of_a_thin_plate_lets_go_there() ->
     # Where most of it lies there it is followed, and the report asks whether that is meant.
     curves["front"]["points"] = edge(lambda y: 1 if y < -8 else -1)
     _, report = surface.subd_fit(cage, plate, settings={"backend": "cpu", "curves": curves, "tolerance_m": 1e-4})
-    (word,) = [word for word in report["warnings"] if "faces away from their row" in word]
-    assert "lies on a wall of the target that faces away from their row of the cage: front. Is that meant" in word
+    (word,) = [word for word in report["warnings"] if "half the length" in word]
+    assert "front" in word
+    assert "faces away" in word
 
 
 @pytest.mark.parametrize(
@@ -342,7 +343,7 @@ def test_how_much_of_a_curve_slips_is_told_by_its_length(rows: NDArray[Any], tur
     settings = {"backend": "cpu", "curves": curves, "tolerance_m": 1e-4}
     _, report = surface.subd_fit(cage, _slab((30, 40, 2), 31, 21), settings=settings)
     assert any("slip to the wall" in word for word in report["warnings"]) == left_out
-    assert any("most of these curves" in word for word in report["warnings"]) != left_out
+    assert any("half the length" in word for word in report["warnings"]) != left_out
 
 
 def _flap(degrees: float) -> tuple[NDArray[Any], NDArray[Any]]:
