@@ -1,6 +1,6 @@
 # Checking and landing a change
 
-Read [architecture.md](architecture.md) before writing code. Style and the rules for agents are in [AGENTS.md](../AGENTS.md). [README.md](../README.md) explains how to build.
+Read [architecture.md](architecture.md) before writing code. Style and the rules for agents are in [AGENTS.md](../AGENTS.md). [README.md](../README.md) explains how to build. Everyone who takes part follows the [code of conduct](../CODE_OF_CONDUCT.md).
 
 ## What done means
 
@@ -22,6 +22,7 @@ Read [architecture.md](architecture.md) before writing code. Style and the rules
 | Only documentation text | Run `pixi run lint-extra` instead of the full check, and say so in the pull request. Comments in code, config, stubs, schemas and tests still need the full check. |
 
 - The full check needs a GPU or a software Vulkan driver, and network access for the advisory database. `pixi run check-static` and `pixi run test-fast` need no GPU. Passing those two, on your machine or anywhere else, does not replace the full check.
+- GitHub Actions runs those two on every pull request and on `main`. Wait for it to pass. It leaves out the GPU, solver, external-tool and Rust unit tests, which only the full check runs.
 - The style report at the end is advisory. Read it and fix what applies to your change.
 - A test goes in the folder under `tests/` named after the component it tests. Mark special needs with a marker from `pyproject.toml`. Build small meshes in the test. Game assets, and anything derived from them, are never committed.
 - In a worktree, run tests with `PYTEST_ADDOPTS=--basetemp=$PWD/.cache/pytest TMPDIR=$PWD/.cache/tmp`, and create both directories first. `/tmp` is shared. Keep both on a filesystem with symbolic links (not NTFS or FAT), because some tests make them.

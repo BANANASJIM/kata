@@ -1,0 +1,42 @@
+# One pull request a month for each kind of dependency, and a separate one for major versions of libraries.
+# Dependabot does not read pixi.lock, so the packages in pixi.toml are updated by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    labels: [maintenance]
+    commit-message:
+      prefix: chore
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    labels: [maintenance]
+    commit-message:
+      prefix: chore
+    groups:
+      cargo:
+        update-types: [minor, patch]
+      cargo-major:
+        update-types: [major]
+
+  - package-ecosystem: npm
+    directories:
+      - /board/kata_board/web
+      - /tools/vrm-validator
+    schedule:
+      interval: monthly
+    labels: [maintenance]
+    commit-message:
+      prefix: chore
+    groups:
+      npm:
+        update-types: [minor, patch]
+      npm-major:
+        update-types: [major]
