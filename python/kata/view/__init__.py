@@ -958,12 +958,14 @@ def _scene_geometry(
     return given, geometries, look_dict
 
 
-def visible_geometry(values: Mapping[str, Any], look: Data | Mapping[str, Any] | None) -> Iterable[Geometry]:
+def visible_geometry(
+    values: Mapping[str, Any], look: Data | Mapping[str, Any] | None
+) -> Iterable[tuple[str, Geometry]]:
     """Non-empty parts selected by a look, for framing before drawing."""
     _, geometries, look_dict = _scene_geometry(values, _parse_look(look))
     for slot, geometry in geometries.items():
         if not _is_slot_excluded(slot, look_dict) and _is_renderable(geometry):
-            yield geometry
+            yield slot, geometry
 
 
 def _normalize_patterns(name: str, raw: str | Sequence[str]) -> list[str]:
