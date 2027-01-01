@@ -805,10 +805,15 @@ def test_names_accept_region_patterns_without_hiding_geometry(drawn: list[_Drawn
         kata.render(parts, FRONT, look={"names": "part:rim.tp"}, size=SIZE)
 
 
-@pytest.mark.parametrize(("name", "problem"), [("fork", "branched"), ("split", "disconnected")])
+@pytest.mark.parametrize(
+    ("name", "problem"), [("fork", "branched"), ("region/fork", "branched"), ("split", "disconnected")]
+)
 def test_untraceable_lines_are_explained_in_picture_and_report(name: str, problem: str, drawn: list[_Drawn]) -> None:
     panel = kata.Geometry.polygons(_lined_panel().point["position"], [[0, 1, 2], [0, 2, 3]], 3).replace(
-        edge={"point": [[0, 1], [2, 3], [1, 2], [0, 2]], "region/fork": [0, 1, 1, 1], "region/split": [1, 1, 0, 0]}
+        edge={
+            "point": [[0, 1], [2, 3], [1, 2], [0, 2]],
+            f"region/{name}": [1, 1, 0, 0] if name == "split" else [0, 1, 1, 1],
+        }
     )
     picture = kata.render({"part": panel}, FRONT, look={**CLAY, "names": f"part:{name}"}, size=SIZE)
     reason = picture.report.value["unlabeled_lines"]["part"][name]

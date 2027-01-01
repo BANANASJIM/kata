@@ -95,9 +95,9 @@ def _labels(slot: str, geometry: Geometry, selected: set[str]) -> Labels:
         if name not in selected:
             continue
         try:
-            # A literal leading "region/" would otherwise be read as the optional column prefix.
-            key = selection.REGION_PREFIX + name if name.startswith(selection.REGION_PREFIX) else name
-            points, closed = selection.region_edge_chain(geometry, key, label=f"{slot} line skipped")
+            points, closed = selection.region_edge_chain(
+                geometry, selection.REGION_PREFIX + name, label=f"{slot} line skipped"
+            )
         except ValueError as error:
             untraced[name] = str(error)
             continue
