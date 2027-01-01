@@ -36,7 +36,7 @@ kata-rig = { path = "crates/kata-rig" }
 kata-annotate = { path = "crates/kata-annotate" }
 blake2 = "0.11.0"
 bytemuck = { version = "1.25.2", features = ["derive"] }
-glam = "0.33.12"
+glam = "0.34.4"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 fs4 = { version = "1.1.1", default-features = false, features = ["sync"] }
 gltf = { version = "1.4.1", features = [
