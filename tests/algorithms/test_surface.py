@@ -2136,3 +2136,22 @@ def test_named_curves_keep_their_own_sample_places() -> None:
         surface.curve_sample(curves, t={"hem": [0.0, 1.0]})
     with pytest.raises(ValueError, match="match"):
         surface.curve_fit(lines, controls="one")
+
+
+def test_named_curves_locate_failures_and_mix_open_and_closed_lines() -> None:
+    line = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]
+    fits = surface.curve_fit({"side": line, "neck": line}, closed={"neck": True})
+    assert not fits["side"]["curve"]["closed"]
+    assert fits["neck"]["curve"]["closed"]
+    assert surface.curve_sample(fits["side"]) == surface.curve_sample(fits)["side"]
+    assert len(surface.curve_sample(fits["neck"], count=5)["samples"]) == 5
+    with pytest.raises(ValueError, match=r"bad.*too few"):
+        surface.curve_fit({"side": line, "bad": line[:1]})
+    with pytest.raises(ValueError, match=r"neck.*distance"):
+        surface.curve_sample(fits, s_m={"side": [0.0], "neck": [999.0]})
+    with pytest.raises(ValueError, match=r"broken.*control"):
+        surface.curve_sample(
+            {"side": fits["side"], "broken": {"order": ["a", "b"], "controls": {"a": [0.0, 0.0, 0.0]}}}
+        )
+    with pytest.raises(ValueError, match="sleeve"):
+        surface.curve_fit({"side": line}, closed={"sleeve": True})

@@ -90,7 +90,7 @@ def curve_fit(
     points: _Points | Mapping[str, _Points],
     controls: Sequence[str] | str | Mapping[str, Sequence[str] | str] | None = None,
     *,
-    closed: bool = False,
+    closed: bool | Mapping[str, bool] = False,
     tangents: _Tangents | None = None,
     tolerance_m: Positive | None = None,
 ) -> dict[str, Any]:
@@ -98,7 +98,8 @@ def curve_fit(
 
     For several lines, give `points={name: row}`. Each name supplies the control prefix unless you give
     `controls={name: prefix_or_names}`. Results are keyed by the same names. Give them straight to
-    `curve_sample` to see each fitted line at its own observation parameters.
+    `curve_sample` to see each fitted line at its own observation parameters. Use `closed=True`
+    for all loops or `closed={"waist": True}` to close only selected lines. Omitted lines stay open.
 
     Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit.
 
@@ -122,12 +123,22 @@ def curve_fit(
         if controls is not None and (not isinstance(controls, Mapping) or controls.keys() != points.keys()):
             msg = "controls must match the names in points"
             raise ValueError(msg)
-        return {
-            name: public_report(
-                native.curve_fit(row, name if controls is None else controls[name], closed, tangents, tolerance_m)
-            )
-            for name, row in points.items()
-        }
+        if isinstance(closed, Mapping) and (unknown := closed.keys() - points.keys()):
+            msg = f"closed names unknown lines {sorted(unknown)}. Choose from {list(points)}"
+            raise ValueError(msg)
+        reports = {}
+        for name, row in points.items():
+            loop = closed.get(name, False) if isinstance(closed, Mapping) else closed
+            names = name if controls is None else controls[name]
+            try:
+                reports[name] = public_report(native.curve_fit(row, names, loop, tangents, tolerance_m))
+            except (TypeError, ValueError) as exc:
+                msg = f"curve_fit[{name!r}]: {exc}"
+                raise type(exc)(msg) from exc
+        return reports
+    if isinstance(closed, Mapping):
+        msg = "give closed as a bool for one line"
+        raise TypeError(msg)
     if controls is None or isinstance(controls, Mapping):
         msg = "give a control name or a sequence of names for one line"
         raise ValueError(msg)
@@ -594,6 +605,7 @@ def curve_sample(
 ) -> dict[str, Any]:
     """Get points along a curve: evenly spaced, or at given fractions or distances.
 
+    Pass one `curve_fit` result directly to sample at its original parameters.
     For several lines, give `curve={name: curve}` and either shared settings or a mapping by name
     for `t` or `s_m`. Each value can also be a `curve_fit` result. Its own `t` is used unless overridden.
     The result maps the same names to sample reports.
@@ -625,11 +637,21 @@ def curve_sample(
     >>> out["length_m"], out["samples"][1]["point"]
     (1.0, [0.5, 0.0, 0.0])
     """
-    if "order" in curve and not isinstance(curve["order"], Mapping):
+
+    def sample(
+        line: Mapping[str, Any], at: Sequence[float] | None, distances: Sequence[float] | None
+    ) -> dict[str, Any]:
+        if "curve" in line and count is None and at is None and distances is None:
+            at = line.get("t")
+        return native.curve_sample(line.get("curve", line), tolerance_m, count, at, distances)
+
+    single = "order" in curve and not isinstance(curve["order"], Mapping)
+    fit = "curve" in curve and "t" in curve and not isinstance(curve.get("t"), Mapping)
+    if single or fit:
         if isinstance(t, Mapping) or isinstance(s_m, Mapping):
             msg = "named sample places need named curves"
             raise ValueError(msg)
-        return native.curve_sample(curve, tolerance_m, count, t, s_m)
+        return sample(curve, t, s_m)
     for places in (t, s_m):
         if isinstance(places, Mapping) and places.keys() != curve.keys():
             msg = "sample places must match the curve names"
@@ -641,10 +663,11 @@ def curve_sample(
             raise TypeError(msg)
         at = t[name] if isinstance(t, Mapping) else t
         distances = s_m[name] if isinstance(s_m, Mapping) else s_m
-        if "curve" in line and count is None and at is None and distances is None:
-            at = line.get("t")
-
-        reports[name] = native.curve_sample(line.get("curve", line), tolerance_m, count, at, distances)
+        try:
+            reports[name] = sample(line, at, distances)
+        except (TypeError, ValueError) as exc:
+            msg = f"curve_sample[{name!r}]: {exc}"
+            raise type(exc)(msg) from exc
     return reports
 
 
