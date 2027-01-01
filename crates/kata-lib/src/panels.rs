@@ -126,7 +126,7 @@ pub fn leaders(count: usize, pairs: impl IntoIterator<Item = (usize, usize)>) ->
     parent
 }
 
-fn sew(points: &mut [Point], layout: &Layout, seams: &[[Boundary; 2]]) -> Result<(), String> {
+fn sew(points: &mut [Point], layout: &Layout, seams: &[[Boundary; 2]]) -> Result<Vec<usize>, String> {
     let mut pairs = Vec::new();
     for (i, [a, b]) in seams.iter().enumerate() {
         let x = boundary(layout, a)?;
@@ -146,7 +146,7 @@ fn sew(points: &mut [Point], layout: &Layout, seams: &[[Boundary; 2]]) -> Result
     for (p, v) in points.iter_mut().zip(xyz) {
         *p = v.to_array();
     }
-    Ok(())
+    Ok(parent)
 }
 
 fn resample(row: &[Point], columns: u16) -> Result<Vec<Point>, String> {
@@ -274,7 +274,7 @@ pub fn sheets(
     surface: Option<&Projector>,
     thickness: f32,
     flow_attribute: Option<&str>,
-) -> Result<(Mesh, Layout), String> {
+) -> Result<(Mesh, Layout, Vec<usize>), String> {
     if panels.is_empty() {
         return Err("give at least one named panel".into());
     }
@@ -284,7 +284,7 @@ pub fn sheets(
         let chart = panel.append(&mut strip, surface).map_err(|e| format!("{name}: {e}"))?;
         layout.insert(name.clone(), chart);
     }
-    sew(&mut strip.positions, &layout, seams)?;
+    let sewn = sew(&mut strip.positions, &layout, seams)?;
     // Collapsed edges (a parting point or pointed tip) make a fan.
     let mut regions = BTreeMap::new();
     let mut faces = std::mem::take(&mut strip.indices).into_iter();
@@ -324,7 +324,7 @@ pub fn sheets(
     if let Some(name) = flow_attribute {
         mesh.attributes.insert(name.into(), Attribute::floats(2, flow));
     }
-    Ok((mesh, layout))
+    Ok((mesh, layout, sewn))
 }
 
 /// Build a render surface for arbitrary triangulated panels, with the same

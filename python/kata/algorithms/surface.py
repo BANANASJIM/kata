@@ -2351,6 +2351,7 @@ def surface_panels(  # noqa: PLR0913
     panels: Mapping[str, PanelSpec],
     *,
     seams: Sequence[Sequence[PanelBoundary]] = (),
+    quads: bool = False,
     thickness: NonNegative = 0.0,
     flow_attribute: str | None = None,
     body: Geometry | None = None,
@@ -2358,7 +2359,14 @@ def surface_panels(  # noqa: PLR0913
     blend: Mapping[str, Any] | None = None,
     skeleton: Skeleton | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Sew named 3D panels into one surface with face regions, UV islands and optional inward lining.
+    """Build clothes from panels placed in 3D: sewn into one mesh with regions, UVs and a lining.
+
+    Sew named 3D panels into one surface with face regions, UV islands and optional inward lining.
+
+    Use `quads=True` to keep the grid for subdivision. Only sewn edges share points. Each chart gives
+    a grid of stable `point_ids` in row order. UVs stay separate. Add thickness afterwards with `surface_shell`.
+    Each seam pairs two boundaries. Give `range=[first, last]` on either side to sew only that run of points,
+    including both ends. Reverse the range to reverse direction. Top is the first row, left the first column.
 
     Each panel supplies `rows` or a body-projected `band`, with optional `columns`, `uvs` and `normals`.
     Optional `body` transfers skin weights (remapped to `skeleton.names` when `skeleton` is given) and
@@ -2376,12 +2384,18 @@ def surface_panels(  # noqa: PLR0913
     spec: dict[str, Any] = {
         "panels": panels,
         "seams": seams,
+        "quads": quads,
         "thickness": thickness,
         "flow_attribute": flow_attribute,
         "region": region,
         "blend": blend,
     }
     mesh, layout = native.surface_panels(spec, body=body_mesh, names=names)
+    if quads:
+        for chart in layout.values():
+            start = chart.pop("start")
+            rows, cols = chart["rows"], chart["columns"]
+            chart["point_ids"] = mesh["point_ids"][start : start + rows * cols].reshape(rows, cols).tolist()
     whole: dict[str, Any] = {"joints": names} if mesh.get("joints") is not None else {}
     return packing.to_geometry(mesh, whole), {"charts": layout}
 

@@ -20,6 +20,8 @@ pub struct PanelSpec {
     #[serde(default)]
     pub thickness: f32,
     #[serde(default)]
+    pub quads: bool,
+    #[serde(default)]
     pub flow_attribute: Option<String>,
     pub region: Option<String>,
     pub blend: Option<Blend>,
@@ -30,7 +32,10 @@ pub fn build_panels(body: Option<&Mesh>, names: &[String], spec: &PanelSpec) -> 
         return Err("a region needs a body".into());
     }
     let surface = body.map(|m| Projector::new(m, spec.region.as_deref())).transpose()?;
-    let (mut mesh, layout) = sheets(
+    if spec.quads && spec.thickness != 0.0 {
+        return Err("give quad panels thickness with surface_shell after subdivision".into());
+    }
+    let (mut mesh, layout, sewn) = sheets(
         &spec.panels,
         &spec.seams,
         surface.as_ref(),
@@ -47,6 +52,20 @@ pub fn build_panels(body: Option<&Mesh>, names: &[String], spec: &PanelSpec) -> 
             let mut grid = chart.grid(name.clone())?;
             grid.wall = station::Wall::Inner;
             point_ids.extend(grid.samples().map(|s| s.id()));
+        }
+    }
+    if spec.quads {
+        let cells: usize = layout.values().map(|c| (c.rows - 1) * (c.columns - 1)).sum();
+        if mesh.indices.len() != cells * 2 {
+            return Err("quad panels need two nondegenerate triangles in every cell".into());
+        }
+        // Fan both strip triangles from the same end of their shared diagonal.
+        for cell in std::sync::Arc::make_mut(&mut mesh.indices).as_chunks_mut::<2>().0 {
+            cell[0].rotate_right(1);
+        }
+        mesh.polygon_sizes = Some(vec![4; cells].into());
+        for (i, leader) in sewn.into_iter().enumerate() {
+            point_ids[i] = point_ids[leader];
         }
     }
     station::identify(&mut mesh, point_ids);
