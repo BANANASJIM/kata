@@ -1,33 +1,33 @@
-# Overview
+# What changed and why
 
-<!-- 2-4 bullets: what changed, why, and link to the design doc or issue if applicable. -->
+<!-- For someone who has not seen the code: what works now that did not before, and why it matters. Not a list of commits. -->
 
-## Architecture / Flow
+<!-- The issue it belongs to: "Closes #123", or "Part of #123" and what is left. Leave this out if there is none. -->
 
-<!-- Replace with the actual diagram for this PR (e.g., before/after architecture, component dependencies, or data flow). Remove for trivial or docs-only changes. -->
+## Pictures
 
-```mermaid
-flowchart LR
-  A["Input / Caller"] --> B["Changed Component"]
-  B --> C["Output / Consumer"]
-```
-
-## Before / After
-
-<!-- Side-by-side renders, screenshots, or behavior comparison. Add rows for extra angles/views or paste additional screenshots below. Remove if N/A. -->
+<!--
+Anything one can see: before and after, from the same camera. A change to a tool: what one real call gives.
+Say what to look at. If there is really nothing to see, write "None:" and the reason.
 
 | Before | After |
 | --- | --- |
-| <!-- screenshot, render, or behavior --> | <!-- screenshot, render, or behavior --> |
+| ![What it shows](before.png) | ![What it shows](after.png) |
+-->
 
-## Verification
+## Diagram
 
-- [ ] `pixi run check` passed on HEAD (or `pixi run lint-extra` for docs-only changes)
-- **Not checked / known gaps:** <!-- List what was not verified, or "None". -->
+<!--
+A mermaid diagram if data flow, structure or who calls what has changed. Mark what is new.
+If nothing of that has changed, write "None:" and the reason.
+-->
 
-## Review Notes
+## Checks
 
-<!-- Trade-offs, decoupling impact, or open decisions for the reviewer. Remove if none. -->
+- [ ] `pixi run check` passed on the last commit, or `pixi run lint-extra` if only documentation text changed
+- **Not checked:** <!-- What could still be wrong, or "nothing known". -->
+
+## Review
 
 - [ ] English only, no AI attribution
-- [ ] Independent review completed
+- [ ] Someone who did not write this reviewed it <!-- Say what they found and what was done about it. -->

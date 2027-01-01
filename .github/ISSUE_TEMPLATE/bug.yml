@@ -5,28 +5,39 @@ body:
   - type: textarea
     id: what
     attributes:
-      label: What happened, and what did you expect?
-      description: For a wrong shape, add a picture and say from which camera. A reference from the same camera helps most.
+      label: What happens
+      description: And what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: picture
+    attributes:
+      label: Picture
+      description: If one can see it, add a picture, best beside a reference from the same camera. If not, one word on why is enough, such as "crash".
     validations:
       required: true
   - type: textarea
     id: script
     attributes:
-      label: The smallest script that shows it
-      description: Please do not attach models or textures from games.
+      label: Smallest script
+      description: The shortest code or command that shows it. Please do not attach models or textures from games.
       render: python
     validations:
       required: true
   - type: textarea
     id: output
     attributes:
-      label: Error or receipt
+      label: Output
       description: The full traceback, or what `print(c.receipt)` and `c.warnings` say.
       render: text
   - type: input
     id: version
     attributes:
-      label: Commit, operating system and GPU
+      label: Version
+      description: Commit, operating system and GPU, as far as you know them.
       placeholder: 6cc635e, Ubuntu 24.04, RTX 3080 Ti
-    validations:
-      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: What one could check to see that it is fixed. Leave this out if you are not sure, and a maintainer adds it.
