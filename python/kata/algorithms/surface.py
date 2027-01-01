@@ -2433,11 +2433,27 @@ class BandSpec(TypedDict):
 
 
 class PanelSpec(TypedDict, total=False):
+    lines: Sequence[Sequence[str]]
     rows: Sequence[Sequence[Vec3]] | None
     band: BandSpec | None
     columns: Annotated[int, Range(ge=2, le=np.iinfo(np.uint16).max)] | None
     uvs: Sequence[_Vec2] | None
     normals: Sequence[Vec3] | None
+
+
+def _panel_rows(name: str, panel: PanelSpec, anchors: Mapping[str, Vec3] | None) -> PanelSpec:
+    if "lines" not in panel:
+        return panel
+    if anchors is None or panel.get("rows") is not None or panel.get("band") is not None:
+        message = f"panel {name!r} needs anchors alone with lines"
+        raise ValueError(message)
+    out = panel.copy()
+    try:
+        out["rows"] = [[anchors[key] for key in row] for row in zip(*out.pop("lines"), strict=True)]
+    except KeyError as exc:
+        message = f"panel {name!r} references unknown anchor {exc}"
+        raise ValueError(message) from exc
+    return out
 
 
 class PanelBoundary(TypedDict, total=False):
@@ -2452,6 +2468,7 @@ def surface_panels(  # noqa: PLR0913
     *,
     seams: Sequence[Sequence[PanelBoundary]] = (),
     check_seams_m: NonNegative | None = None,
+    anchors: Mapping[str, Vec3] | None = None,
     quads: bool = False,
     thickness: NonNegative = 0.0,
     flow_attribute: str | None = None,
@@ -2479,7 +2496,8 @@ def surface_panels(  # noqa: PLR0913
     seam and swap left with right, or reverse the row order for a horizontal seam and swap top with bottom.
     A quad seam needs at least two samples. Runs can meet at a corner but cannot reuse an edge.
 
-    Each panel supplies `rows` or a body-projected `band`, with optional `columns`, `uvs` and `normals`.
+    Supply `rows`, a body-projected `band`, or vertical `lines` of names in `anchors` as returned by
+    `garment.panel_curves`. Each line gives one column of the grid. Optional fields are `columns`, `uvs` and `normals`.
     Optional `body` transfers skin weights (remapped to `skeleton.names` when `skeleton` is given) and
     `blend` mixes weights toward named joints. Returns the geometry and `{"charts": layout}`.
 
@@ -2493,7 +2511,7 @@ def surface_panels(  # noqa: PLR0913
     )
     body_mesh = None if body is None else _remap_body_skin(body, names)
     spec: dict[str, Any] = {
-        "panels": panels,
+        "panels": {key: _panel_rows(key, panel, anchors) for key, panel in panels.items()},
         "seams": seams,
         "quads": quads,
         "thickness": thickness,

@@ -37,15 +37,30 @@ def _runs(matches: dict[tuple[Bank, Bank, int], float]) -> list[dict[str, Any]]:
     return runs
 
 
-def unsewn(grids: Mapping[str, NDArray[Any]], positions: NDArray[Any], tolerance: float) -> list[dict[str, Any]]:
-    """Compare only open edges. Both endpoints must match, in either order."""
+def _banks(
+    grids: Mapping[str, NDArray[Any]],
+) -> tuple[dict[tuple[int, int], tuple[Bank, tuple[int, int]]], dict[tuple[Bank, Bank, int], float]]:
+    shared = {}
     open_edges: dict[tuple[int, int], tuple[Bank, tuple[int, int]]] = {}
     for bank, a, b in _edges(grids):
         key = min(a, b), max(a, b)
         if key in open_edges:
-            del open_edges[key]
+            other, (start, _) = open_edges.pop(key)
+            shared[other, bank, 1 if start == a else -1] = 0.0
         else:
             open_edges[key] = bank, (a, b)
+    return open_edges, shared
+
+
+def sewn(grids: Mapping[str, NDArray[Any]]) -> list[list[dict[str, Any]]]:
+    """Recover shared edges by identity even where unrelated edges occupy the same place."""
+    _, matches = _banks(grids)
+    return [run["seam"] for run in _runs(matches)]
+
+
+def unsewn(grids: Mapping[str, NDArray[Any]], positions: NDArray[Any], tolerance: float) -> list[dict[str, Any]]:
+    """Compare only open edges. Both endpoints must match, in either order."""
+    open_edges, _ = _banks(grids)
     if not open_edges:
         return []
     banks, edges = zip(*open_edges.values(), strict=True)

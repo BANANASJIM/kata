@@ -141,6 +141,7 @@
   "visemes for speech": ["face.mouth_rig"],
   "cut sewing pattern pieces off the torso": ["garment.draft_from_body"],
   "find a non-manifold boundary point when drafting a panel from the body": ["garment.draft_from_body"],
+  "get editable lines back after draping without splitting seams": ["garment.panel_curves"],
   "make a shirt pattern from the body": ["garment.draft_from_body"],
   "align the clothing piece to the body points": ["garment.garment_align"],
   "move the hat so its markers meet the head's": ["garment.garment_align"],

@@ -10,6 +10,7 @@ from kata.core.algorithm import points_from, query, register
 from kata.core.arguments import ABOVE_ZERO, AT_LEAST_ZERO, NonNegative, NonNegativeInt, Vec3, real
 from kata.core.value import Data, Geometry
 from kata.kernels import native, normals
+from kata.kernels.garment import borders as panel_borders
 from kata.kernels.garment import draft
 from kata.kernels.mesh import extract, topology
 
@@ -30,6 +31,7 @@ def garment_assemble(
 
     Sample panel rows in XYZ against flat rest dimensions in metres. Seams pair named interfaces.
 
+    After draping a welded grid, give the geometry and this report to `panel_curves` for editable lines.
     Welding shares point IDs across panel boundaries. A welded multi-panel sheet uses its assembled
     shape for the 3D rest field. Cloth strain and mass use each panel's own flat cut.
     With weld_seams=False, pass report["seams"][name] as the point pairs of a soft_solve seam.
@@ -65,6 +67,41 @@ def garment_assemble(
     edges = np.asarray(report.pop("edges"), dtype=np.uint64).reshape(-1, 2)
     mesh["attributes"]["seam"] = {"level": "edge", "edges": edges, "values": np.ones(len(edges), bool)}
     return packing.to_geometry(mesh, {"deliver": deliver, "pattern": pattern}), report
+
+
+@query(id="panel_curves")
+def panel_curves(geometry: Geometry, assembly: Mapping[str, Any]) -> dict[str, Any]:
+    """Read draped panels back as editable vertical lines, keeping sewn edges together.
+
+    Pass the geometry after draping (with the original point IDs) and the report of `garment_assemble`
+    with welded rectangular grids. The result goes straight to `surface.surface_panels`. Each column in
+    `panels[name]["lines"]` lists anchor names from top to bottom. Edit a position in `anchors` once for
+    every line that uses it. All stations are kept exactly. Only shared point IDs define seams, so a
+    slit stays open even when its edges touch. Outline cuts and unwelded seams need a grid first.
+
+    >>> from kata.algorithms import garment, surface
+    >>> rows = [[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]
+    >>> sheet, info = garment.garment_assemble(pattern={"panels": {"tab": {"rows": rows, "rest": [1,1]}}})
+    >>> drawing = panel_curves(sheet, info)
+    >>> drawing["anchors"][drawing["panels"]["tab"]["lines"][0][-1]][2] = 0.02
+    >>> surface.surface_panels(**drawing)[0].face["size"].tolist()
+    [4]
+    """
+    if any(a != b for pairs in assembly["seams"].values() for a, b in pairs):
+        message = "Use garment_assemble with weld_seams=True before reading the draped panels"
+        raise ValueError(message)
+    grids = {}
+    for name, chart in assembly["charts"].items():
+        if chart["rows"] == 1:
+            message = f"panel {name!r} needs a rectangular grid to read its columns"
+            raise ValueError(message)
+        ids = packing.parse_uint64_ids(assembly["panel_point_ids"][name], name=name)
+        grids[name] = ids.reshape(chart["rows"], chart["columns"])
+    used = np.unique(np.concatenate([grid.ravel() for grid in grids.values()]))
+    positions = geometry.point["position"][packing.id_rows(geometry.point["id"], used)]
+    anchors = {str(key): point.tolist() for key, point in zip(used, positions, strict=True)}
+    panels = {name: {"lines": grid.T.astype(str).tolist()} for name, grid in grids.items()}
+    return {"panels": panels, "anchors": anchors, "seams": panel_borders.sewn(grids), "quads": True}
 
 
 @register(id="garment_prepare_soft")
