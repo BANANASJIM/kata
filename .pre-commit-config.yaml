@@ -34,7 +34,7 @@ repos:
         language: system
       - id: markdownlint
         name: markdownlint
-        entry: pixi run markdownlint-cli2
+        entry: pixi run node tools/dev/markdownlint.mjs
         language: system
         types: [markdown]
       - id: actionlint
