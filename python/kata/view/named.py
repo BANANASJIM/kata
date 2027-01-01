@@ -72,7 +72,10 @@ def comparison_regions(
             yield name, given, None
         else:
             if multipart:
-                msg = f"{label} needs slot names, slot:region names or a boolean mask. Use only for local IDs"
+                msg = (
+                    f"{label} needs slot names, slot:region names or a boolean mask. "
+                    f"Choose from {list(pieces)} or set look['only'] to one slot for local IDs"
+                )
                 raise ValueError(msg)
             ids = selection.point_ids(geometry, given, label=label, allow_face_regions=True)
             rows, _ = selection.lookup_ids(geometry.point["id"], ids, name=label)

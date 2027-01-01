@@ -353,7 +353,10 @@ def sheet(  # noqa: PLR0913
 
     Each row can hold several visible polygon surfaces. Distances use the nearest of all those surfaces.
     With several parts, `regions` names each slot and its `slot:region` faces. Reported IDs stay local
-    to the original slot. Use `only` to work with one part's point IDs or named lines.
+    to the original slot. Use `look={"only": "coat"}` to work with one part's point IDs or named lines.
+    Multipart region names are exact (no wildcards). Avoid colons in slot names. A boolean point mask
+    follows visible slots in input order, then each slot's point order. Distances are not restricted to
+    a matching slot, so isolate a layer with `only` to check a narrow gap between overlapping parts.
     `board.report.value["overlay"]` gives
     `whole` and `regions` in common-frame metres. Each has `forward` (result vertices to reference triangles),
     `reverse` (reference vertices and three interior samples per triangle to the result), the larger `max_m`

@@ -1509,7 +1509,7 @@ def crease(
         corner_value = sharpness
     strengths, corner_rows = _crease_targets(cage, groups, _rows(cage, vertices), mirror=mirror)
     if not strengths and not corner_rows:
-        msg = "select crease edges or corners"
+        msg = 'select crease edges or corners, e.g. sharpness={"hem": 1} for a named line'
         raise ValueError(msg)
     result, report = _edit(cage, "crease", sharpness=corner_value, mirror=mirror)
     if strengths:

@@ -100,6 +100,7 @@ def curve_fit(
     `controls={name: prefix_or_names}`. Results are keyed by the same names. Give them straight to
     `curve_sample` to see each fitted line at its own observation parameters. Use `closed=True`
     for all loops or `closed={"waist": True}` to close only selected lines. Omitted lines stay open.
+    Each line has its own control namespace. Matching control names alone do not join curves.
 
     Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit.
 
@@ -121,7 +122,7 @@ def curve_fit(
     """
     if isinstance(points, Mapping):
         if controls is not None and (not isinstance(controls, Mapping) or controls.keys() != points.keys()):
-            msg = "controls must match the names in points"
+            msg = f"controls must match the names in points {list(points)}. Omit controls to use the line names"
             raise ValueError(msg)
         if isinstance(closed, Mapping) and (unknown := closed.keys() - points.keys()):
             msg = f"closed names unknown lines {sorted(unknown)}. Choose from {list(points)}"
@@ -140,7 +141,7 @@ def curve_fit(
         msg = "give closed as a bool for one line"
         raise TypeError(msg)
     if controls is None or isinstance(controls, Mapping):
-        msg = "give a control name or a sequence of names for one line"
+        msg = 'give a control name or a sequence of names for one line, e.g. curve_fit(points, "hem")'
         raise ValueError(msg)
     return public_report(native.curve_fit(points, controls, closed, tangents, tolerance_m))
 
@@ -654,12 +655,15 @@ def curve_sample(
         return sample(curve, t, s_m)
     for places in (t, s_m):
         if isinstance(places, Mapping) and places.keys() != curve.keys():
-            msg = "sample places must match the curve names"
+            msg = (
+                f"sample places must match the curve names {list(curve)}. "
+                "Give a value for every line or one sequence shared by all"
+            )
             raise ValueError(msg)
     reports = {}
     for name, line in curve.items():
         if not isinstance(line, Mapping):
-            msg = f"expected a curve or a fit result for {name!r}"
+            msg = f"expected a curve or a fit result for {name!r}. For raw points use curve_sample(curve_fit(lines))"
             raise TypeError(msg)
         at = t[name] if isinstance(t, Mapping) else t
         distances = s_m[name] if isinstance(s_m, Mapping) else s_m
@@ -2435,7 +2439,8 @@ def surface_panels(  # noqa: PLR0913
     Use `quads=True` to keep the grid for subdivision. Only sewn edges share points. Each chart gives
     a grid of stable `point_ids` in row order. Direct calls return a uint64 array. For a saved step,
     use `np.asarray(chart["point_ids"], dtype=np.uint64)` to keep all bits. UVs stay separate.
-    Add thickness afterwards with `surface_shell`.
+    To write a direct report as JSON, call `.tolist()` on each ID array. Add thickness afterwards
+    with `surface_shell`.
     Each seam pairs two boundaries. Give `range=[first, last]` on either side to sew only that run of points,
     including both ends. Top is the first row, left the first column. A descending range reverses the
     pairing of samples, not the face winding. Adjacent faces must traverse their shared edge in opposite
@@ -2516,11 +2521,11 @@ def _roll_edges(  # noqa: PLR0913
     )
     if scale is not None:
         if scale not in cage.point or cage.point[scale].ndim != 1 or not np.all(cage.point[scale] > 0):
-            msg = "shell scale must name a positive scalar point attribute"
+            msg = f"shell scale {scale!r} must name a positive scalar point attribute. Omit scale for uniform thickness"
             raise ValueError(msg)
         extra *= cage.point[scale]
     if "_hem_scale" in cage.point:
-        msg = "roll needs a free point attribute named _hem_scale"
+        msg = "roll needs a free point attribute named _hem_scale. Rename that input column"
         raise ValueError(msg)
     local = (1 if scale is None else cage.point[scale]) + extra / thickness
     return cage.replace(point={"position": positions, "_hem_scale": local.astype(np.float32)})
@@ -2574,7 +2579,10 @@ def surface_shell(  # noqa: PLR0913
             regions[name] = "shell." + name
             other = "region/" + regions[name]
             if other in cage.face:
-                msg = f"shell needs a free region named {name} or {regions[name]}"
+                msg = (
+                    f"shell needs a free region named {name} or {regions[name]}. "
+                    "Rename one input region or start from the sheet before thickening"
+                )
                 raise ValueError(msg)
             swaps[key] = other
     # The thickness measurement uses the canonical names on both sides.
