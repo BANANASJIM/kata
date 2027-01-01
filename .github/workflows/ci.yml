@@ -1,5 +1,5 @@
-# `pixi run check-static` and `pixi run test-fast`, split so that a failed lint shows early and the two builds run side by
-# side. GPU, solver and external-tool tests run in the local gate, `pixi run check`. No job here reads a secret.
+# `pixi run check-static` and `pixi run test-fast`, split into jobs that run side by side. GPU, solver and external-tool
+# tests run in the local gate, `pixi run check`. No job here reads a secret.
 name: CI
 
 on:
@@ -19,42 +19,63 @@ concurrency:
 env:
   # Debug info would fill the runner's disk.
   CARGO_PROFILE_DEV_DEBUG: "0"
+  # sccache knows a file by its content, so what did not change is not compiled again, in Rust or in C++.
+  CARGO_INCREMENTAL: "0"
+  RUSTC_WRAPPER: sccache
+  CMAKE_C_COMPILER_LAUNCHER: sccache
+  CMAKE_CXX_COMPILER_LAUNCHER: sccache
+  SCCACHE_DIR: ${{ github.workspace }}/.cache/sccache
+  SCCACHE_CACHE_SIZE: 1G
 
 jobs:
-  lint:
-    name: Format and lint
+  changes:
+    name: What changed
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 5
     outputs:
-      code: ${{ steps.changes.outputs.code }}
+      native: ${{ steps.changes.outputs.native }}
+      key: ${{ steps.changes.outputs.key }}
+      tests: ${{ steps.changes.outputs.tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
-      # Documentation compiles nothing and runs no tests. The one exception is the page that is generated from the code.
+      # native: does anything that Rust or C++ is built from differ from the commit before, and its key.
+      # tests: what to run. Documentation runs nothing, a pull request what it can affect, main everything.
       - id: changes
-        if: github.event_name != 'workflow_dispatch'
         env:
           BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^' }}
         run: |
           [ "$BASE" = "HEAD^" ] || git fetch -q --depth=1 origin "$BASE"
-          same() { git diff --quiet --no-renames "$BASE" HEAD -- "$@"; }
-          if same . ':!*.md' ':!docs' ':!tools/site' ':!.github' &&
-            same .agents/skills/kata/SKILL.md .github/workflows/ci.yml; then code=false; else code=true; fi
-          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+          built_from=(. ':!*.md' ':!*.py' ':!docs' ':!tests' ':!examples' ':!board' ':!tools' ':!.agents' ':!.github' .github/workflows/ci.yml)
+          key=$(git ls-files -s -- "${built_from[@]}" | sha256sum | cut -c1-20)
+          tests=$(python3 tools/dev/affected_tests.py "$BASE")
+          if git diff --quiet --no-renames "$BASE" HEAD -- "${built_from[@]}"; then native=false; else native=true; fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then native=true; fi
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ -n "$tests" ]; then tests=tests; fi
+          printf '%s\n' "native=$native" "key=$key" "tests=$tests" | tee -a "$GITHUB_OUTPUT"
+
+  lint:
+    name: Format and lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - &pixi
         uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
         with:
           pixi-version: v0.84.2
           activate-environment: true
-          cache-write: ${{ github.ref == 'refs/heads/main' }}
+          cache-write: true
       - run: for task in fmt-rs fmt-check lint lint-extra lint-board fmt-cpp deny; do pixi run "$task"; done
 
   rust:
     name: Clippy and shaders
-    needs: lint
-    if: needs.lint.outputs.code != 'false'
+    needs: changes
+    if: needs.changes.outputs.native == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -64,23 +85,33 @@ jobs:
           persist-credentials: false
           submodules: recursive
       - *pixi
-      - &cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/cache@v5
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: pixi run clippy
+          path: .cache/sccache
+          key: sccache-rust-${{ needs.changes.outputs.key }}-${{ github.run_id }}
+          restore-keys: sccache-rust-
+      - run: pixi run clippy --timings
       - run: pixi run test-wgsl
+      - run: sccache --show-stats; du -sh .cache/sccache
+      - uses: actions/upload-artifact@v7
+        with: {name: timings-rust, path: target/cargo-timings}
 
-  python:
-    name: Types and fast tests
-    needs: lint
-    if: needs.lint.outputs.code != 'false'
+  build:
+    name: Build
+    needs: changes
+    if: needs.changes.outputs.tests != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - *checkout
       - *pixi
-      - *cargo
-      - run: pixi run types
-      - run: pixi run stubtest
-      - run: pixi run test-fast
+      - uses: actions/cache@v5
+        with:
+          path: .cache/sccache
+          key: sccache-build-${{ needs.changes.outputs.key }}-${{ github.run_id }}
+          restore-keys: sccache-build-
+      - run: pixi run cargo build --locked --release -p kata-py --timings
+      - run: pixi run develop
+      - run: sccache --show-stats; du -sh .cache/sccache
+      - uses: actions/upload-artifact@v7
+        with: {name: timings-build, path: target/cargo-timings}
