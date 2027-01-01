@@ -940,7 +940,7 @@ impl CardBuilder {
                     continue;
                 }
                 let cross = e_next.cross(e_prev);
-                let mut angle = cross.length().atan2(e_next.dot(e_prev));
+                let mut angle = pxfm::f_atan2(cross.length(), e_next.dot(e_prev));
                 if cross.dot(face_n) < -1e-12 * edge_scale {
                     angle = std::f64::consts::TAU - angle;
                 }

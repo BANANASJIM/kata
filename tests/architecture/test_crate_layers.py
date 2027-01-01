@@ -71,6 +71,7 @@ INFRA_CRATES = {
     "fs4",
     "glam",
     "half",
+    "pxfm",
     "rayon",
     "regex",
     "serde",

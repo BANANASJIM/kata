@@ -50,7 +50,7 @@ const TIP: [f64; 2] = [0.4, 0.5];
 /// Default thickness for a strand `width` metres wide when none is given.
 #[must_use]
 pub fn natural_thickness(width: f64) -> f64 {
-    THICKNESS[0] * width.powf(THICKNESS[1])
+    THICKNESS[0] * pxfm::f_pow(width, THICKNESS[1])
 }
 
 /// Share of its thickness that a strand has at `share` of its length from the root.

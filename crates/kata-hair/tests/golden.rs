@@ -14,9 +14,9 @@ const GOLDEN: [(&str, [&str; 4]); 8] = [
         "f1",
         [
             "9d0ddc6b7bcb782643d9ac3e7802ab4d",
-            "5f720b3aa77909308c01f22bf4e01309",
+            "8648e9766c944bfc9454858a142abc37",
             "c0cc79187b2d6c9487e8e5080195349e",
-            "c8337f96b9b6f194748eb0ae0906b6ec",
+            "6e97ee5ad9e828df061c4d8d56b6b1ed",
         ],
     ),
     (
@@ -32,9 +32,9 @@ const GOLDEN: [(&str, [&str; 4]); 8] = [
         "f3",
         [
             "464ccdea4ee3c27188c515bb55075192",
-            "36042a2ef4d572926a6522b9d2bf4552",
+            "2e9ce85c03f27f18722530ad87e7c7d6",
             "9e564dd1d274d0c8c2700c54fd2a3a7a",
-            "b427440b5a110e5e9e5f09672adb05b1",
+            "6eb4bf2de54392fa309f95784dce1e14",
         ],
     ),
     (
@@ -43,7 +43,7 @@ const GOLDEN: [(&str, [&str; 4]); 8] = [
             "f095ff4f2b34af17666b662141513a4a",
             "280509e81f30dc9fed7cffcf3ed77b03",
             "36f7970fdd1a840e7839a4fda5b3b9bf",
-            "5cfb9c115ce0b74a4a37e0e0538c5814",
+            "87c7bf05ff78e718b325e9e6b7dec4d6",
         ],
     ),
     (
@@ -70,7 +70,7 @@ const GOLDEN: [(&str, [&str; 4]); 8] = [
             "9dc75fe79e3351f4d305c10836cf6956",
             "5e90e819160180a289bb6df1c981d3c6",
             "c0cc79187b2d6c9487e8e5080195349e",
-            "6b51c748db200ba46a766d28567c3902",
+            "cb54d7c2ff23dff4960261c8290f66bf",
         ],
     ),
     (
