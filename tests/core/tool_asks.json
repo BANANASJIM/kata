@@ -454,6 +454,7 @@
   "scalp shows through the hair": ["surface.coverage_raycast"],
   "which directions show the bare scalp": ["surface.coverage_raycast"],
   "where is the surface concave or convex": ["surface.curvature"],
+  "fit a long pleat curve within tolerance": ["surface.curve_fit"],
   "fit a smooth curve through points": ["surface.curve_fit"],
   "fit many curves in one call": ["surface.curve_fit"],
   "3d curve from front and side drawings": ["surface.curve_lift"],

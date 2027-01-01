@@ -95,7 +95,7 @@ def curve_fit(
     tangents: _Tangents | None = None,
     tolerance_m: Positive | None = None,
 ) -> dict[str, Any]:
-    """Turn a row of 3D points, or many named rows in one call, into smooth curves with a few controls.
+    """Fit smooth curves to one or many rows of 3D points within a tolerance, even on long pleats.
 
     For several lines, give `points={name: row}`. Each name supplies the control prefix unless you give
     `controls={name: prefix_or_names}`. Results are keyed by the same names. Give them straight to
@@ -106,8 +106,9 @@ def curve_fit(
     Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit.
 
     Give one name for all `controls` to get as few as keep the curve within `tolerance_m` (0.00015) of the points and
-    of a smooth line through them, closer together where it turns: "a" gives "a.0", "a.1", ... Where 50 are too few,
-    `warnings` says so. A list of names gives that many, evenly spaced, and looks at the points only.
+    of a smooth line through them. "a" gives "a.0", "a.1", ... The search grows with the number of observations
+    and tries spacing by length, turn and input order. Check `warnings` for a tolerance it could not reach.
+    A list of names gives that many, evenly spaced, and looks at the points only.
     An open curve passes its `controls`, but a closed one stays inside them, so a ring written as its controls comes out
     smaller. Fit places here, or give them to `subd_fit` as `points`.
     `tangents` are the directions in which an open curve leaves its first point and arrives at its last, of any length.
