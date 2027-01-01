@@ -169,3 +169,19 @@ def test_oversized_roll_warns_about_self_intersections() -> None:
     _, rolled = surface.surface_shell(g, thickness_m=0.001, roll_m=0.003)
     assert rolled["crossings"]["count"] > 0
     assert any("Reduce roll_m" in w for w in rolled["warnings"])
+
+
+def test_narrow_folds_that_cross_only_when_subdivided_do_not_blame_the_roll() -> None:
+    rows = [[[x * 0.0004, y * 0.002, 0.004 * (x % 2)] for x in range(12)] for y in range(8)]
+    _, report = surface.surface_shell(surface.subd_cage(rows), thickness_m=0.0006, roll_m=0.0001)
+    assert report["crossings"]["count"] == 0
+    assert report["limit"]["crossings"]["count"] > 0
+    assert not report["warnings"]
+
+
+def test_rolled_hem_rejects_points_that_are_not_finite() -> None:
+    g = surface.subd_cage([[[x * 0.001, y * 0.001, 0.0] for x in range(10)] for y in range(10)])
+    position = g.point["position"].copy()
+    position[5] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        surface.surface_shell(g.replace(point={"position": position}), thickness_m=0.001, roll_m=0.001)

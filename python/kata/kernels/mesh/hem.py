@@ -75,7 +75,7 @@ def roll(  # noqa: PLR0913
             previous = x.copy()
             np.minimum.at(x, a, x[b] + length)
             np.minimum.at(x, b, x[a] + length)
-            if np.array_equal(x, previous):
+            if not (x < previous).any():
                 x[x == _REACH] = np.inf
                 return x
 

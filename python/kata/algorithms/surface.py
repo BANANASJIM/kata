@@ -2553,8 +2553,8 @@ def surface_shell(  # noqa: PLR0913
     Set `roll_m` for a raised hem at the closed edges, and `seams_m` for raised lines such as
     `{"placket": 0.001}`. At a junction the highest crest wins. The roll adds thickness and lifts the
     outer face. Its height falls off in metres along edges and eases off at tight turns. Start with
-    `roll_m` between 0.5 and 1.5 times `thickness_m` on a millimetre grid. Even a small roll can
-    cross a nearby fold. Check `warnings`, `crossings` and `limit` before increasing the height.
+    `roll_m` between 0.5 and 1.5 times `thickness_m`, and no more than 1.5 mm, on a millimetre grid. Even
+    a small roll can cross a nearby fold. Check `warnings`, `crossings` and `limit` before increasing the height.
     Textured cages keep front UV0. Lining and rim UV0 charts sit to its right, and UV1 packs the walls
     and rim into one tile for baking.
     Reports offset diagnostics, omitted attributes and level-1 Catmull-Clark limit thickness.
@@ -2593,11 +2593,10 @@ def surface_shell(  # noqa: PLR0913
     shell = packing.to_geometry(mesh, cage.whole)
     if roll_m or seams_m:
         shell = shell.replace(point={"_hem_scale": None})
-        direct = report["crossings"]["count"]
-        limit = report["limit"]["crossings"]["count"]
-        if direct or limit:
+        # Folds can cross at level 1 without any roll, so that count stays in the report.
+        if direct := report["crossings"]["count"]:
             report.setdefault("warnings", []).append(
-                f"Raised shell self-intersections: {direct} on the mesh, {limit} at subdivision level 1. "
+                f"Raised shell self-intersections: {direct}. "
                 "Reduce roll_m or seams_m and check the first crossing faces. If they persist at zero, "
                 "check thickness_m and the space between folds."
             )
