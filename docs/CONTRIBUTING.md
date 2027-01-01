@@ -34,14 +34,14 @@ Read [architecture.md](architecture.md) before writing code. Style and the rules
 
 - `main` changes only through a pull request, for maintainers too. Without write access, fork the repository first and open the pull request from your fork. Work on a branch, in a worktree of its own if you have several.
 - Sync with `origin/main` and run the full check on that commit. Two changes that each passed can still break together.
-- Write the description after [the template](../.github/pull_request_template.md), for someone who has not seen the code. [EXAMPLE](EXAMPLE) is a good example. Every section stays:
+- Write the description after [the template](../.github/pull_request_template.md), for someone who has not seen the code. [#463](https://github.com/BANANASJIM/kata/pull/463) is an example. Every section stays:
   - **What changed and why**, not a list of commits, and the issue it belongs to.
   - **Pictures**: before and after from the same camera for anything one can see, the result of one real call for a tool.
   - **Diagram**: mermaid, if data flow, structure or who calls what changed.
   - **Checks**: what was not checked as well.
   - **Review**, by someone who did not write the change.
 - Where a picture or a diagram has nothing to show, write `None:` and the reason. The `Description` job fails if a section is empty.
-- Do not commit these pictures. In the browser, drag them into the description. On the command line, name them in the body file and let a recent `gh` upload them. Renders and screenshots are fine, models and textures from games are not.
+- Do not commit these pictures. In the browser, drag them into the description. On the command line, put them beside the body file, name them in it and let a recent `gh` upload them. Renders and screenshots are fine, models and textures from games are not.
 
   ```sh
   python tools/dev/pr_body.py body.md  # the same check as on GitHub
