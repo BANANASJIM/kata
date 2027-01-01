@@ -9,6 +9,7 @@ import pytest
 
 import kata
 from kata.algorithms import rig, sculpt, shading, shape, skin, surface
+from kata.core.algorithm import registered
 
 
 def _assert_unfolded(cage: kata.Geometry, result: kata.Geometry) -> None:
@@ -319,7 +320,7 @@ def test_pose_skeleton_local_multi_axis_euler_drivers_and_validation() -> None:
         angle_deg = float(np.degrees(np.arccos(np.clip((np.trace(rel) - 1.0) * 0.5, -1.0, 1.0))))
         assert angle_deg == pytest.approx(expected_deg, abs=0.05)
 
-    schemas = kata.spec("pose_skeleton")["schemas"]
+    schemas = registered("pose_skeleton").spec["schemas"]
     assert set(schemas["Turn"]) == {"axis", "degrees"}
     assert set(schemas["EulerTurn"]) == {"x", "y", "z"}
 

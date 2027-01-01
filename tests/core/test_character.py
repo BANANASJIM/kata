@@ -255,7 +255,7 @@ def test_algorithm_caches_signature_and_type_hints(tmp_path: Path, monkeypatch: 
         _ = alg.spec
         c.step(alg, "M", id=f"s{idx}", delta=idx)
     assert sig_calls == 1
-    assert hint_calls == 1
+    assert hint_calls == 2  # with and without the ranges
 
 
 def test_recipe_extend_and_character_apply_steps(tmp_path: Path) -> None:

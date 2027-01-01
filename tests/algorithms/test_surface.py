@@ -13,6 +13,7 @@ import pytest
 import kata
 from kata.algorithms import garment, mesh, rig, surface, texture
 from kata.core import packing
+from kata.core.algorithm import registered
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -37,7 +38,6 @@ def _grid() -> kata.Geometry:
 
 
 def test_registration_and_revision(tmp_path: Path) -> None:
-    catalog = kata.spec()
     queries = {
         "curve_fit",
         "curve_sample",
@@ -62,9 +62,8 @@ def test_registration_and_revision(tmp_path: Path) -> None:
         "clearance",
         "surface_settle",
     }
-    assert queries <= set(catalog["queries"])
-    assert steps <= set(catalog["steps"])
-    assert queries.isdisjoint(catalog["steps"])
+    assert {kata.spec(name)["kind"] for name in queries} == {"query"}
+    assert {kata.spec(name)["kind"] for name in steps} == {"step"}
     c = kata.Character(kata.Library(tmp_path)).apply(
         surface.subd_cage, "base", id="make", rows=[[[x, y, 0] for x in range(2)] for y in range(2)]
     )
@@ -2119,7 +2118,7 @@ def test_surface_parting_edges_and_shell_selectors() -> None:
         "vector_heat_field",
         "surface_trace_guides",
     ):
-        assert "Selector" in kata.spec(algo_id)["schemas"], algo_id
+        assert "Selector" in registered(algo_id).spec["schemas"], algo_id
 
 
 def test_named_curves_keep_their_own_sample_places() -> None:

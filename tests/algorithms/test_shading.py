@@ -463,8 +463,6 @@ def _octagonal_prism() -> Geometry:
 
 
 def test_recompute_normals_smooth_tri_quad_ngon_and_preserves_attributes() -> None:
-    assert "recompute_normals" in kata.spec()["steps"]
-
     # Corner-angle weighting check: at origin (0,0,0), a 90-deg quad in XY (+Z normal) meets a
     # 30-deg triangle in XZ (+Y normal); angle-weighted normal must be proportional to (pi/2)*Z + (pi/6)*Y.
     positions = np.array(
@@ -709,7 +707,6 @@ def _bumpy_grid() -> Geometry:
 
 
 def test_transfer_proxy_normals_internal_laplacian_and_preserves_attributes() -> None:
-    assert "transfer_proxy_normals" in kata.spec()["steps"]
     spec = kata.spec("transfer_proxy_normals")
     assert spec["module"] == "kata.algorithms.shading"
     assert spec["summary"]

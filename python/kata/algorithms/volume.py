@@ -1,4 +1,4 @@
-"""Volumetric tetrahedral meshing, explicit volume construction, interior updates and quality queries."""
+"""Tetrahedra inside a mesh, for soft body simulation."""
 
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
@@ -180,7 +180,9 @@ def tet_mesh(  # noqa: PLR0913
     fiber: Vec3 = (1.0, 0.0, 0.0),
     stretch: Positive = 1.0,
 ) -> tuple[Data, dict[str, Any]]:
-    """Generate a boundary-conforming tetrahedral `Volume` `Data` inside a closed surface `geometry`.
+    """Fill a closed mesh with tetrahedra, for a soft body simulation of flesh.
+
+    Generate a boundary-conforming tetrahedral `Volume` `Data` inside a closed surface `geometry`.
 
     Accepts triangle or polygon (e.g. quad) closed manifold surfaces, including multi-shell solids with
     enclosed cavities, and rejects open, non-manifold, isolated-vertex or self-intersecting surfaces.
@@ -314,7 +316,9 @@ def tet_volume(  # noqa: PLR0913
     stretch: Positive = 1.0,
     cell_moduli_pa: Any = None,
 ) -> tuple[Data, dict[str, Any]]:
-    """Construct a validated `Volume` `Data` from explicit tetrahedral `cells` and optional interior nodes.
+    """Make a volume for simulation from tetrahedral cells of your own.
+
+    Construct a validated `Volume` `Data` from explicit tetrahedral `cells` and optional interior nodes.
 
     Validates positive rest volume on every cell and exact oriented boundary conformance against
     `packing.triangles(geometry)`.
@@ -570,7 +574,9 @@ def tet_update(
     untangle_iters: NonNegativeInt = 32,
     on_inversion: Literal["remesh", "error", "warn"] = "remesh",
 ) -> tuple[Data, dict[str, Any]]:
-    """Propagate surface rest and pose edits on `geometry` into a `Volume` `Data`'s interior nodes.
+    """Update the tetrahedra inside a soft body after its surface was edited or posed.
+
+    Propagate surface rest and pose edits on `geometry` into a `Volume` `Data`'s interior nodes.
 
     Rest edits run Stage 1 (3D P1 FEM harmonic solve), Stage 2 (Garanzha-Kaporin barrier untangling if
     inverted), and optionally Stage 3 (`on_inversion='remesh'`) remesh + cell-field transfer. Pose
@@ -646,7 +652,9 @@ def tet_update(
 
 @query(id="tet_quality")
 def tet_quality(volume: Data, geometry: Geometry | None = None) -> dict[str, Any]:
-    """Audit rest and current-pose tetrahedral quality metrics for a `Volume` `Data`.
+    """Check the tetrahedra of a soft body for bad or inverted cells before a simulation.
+
+    Audit rest and current-pose tetrahedral quality metrics for a `Volume` `Data`.
 
     When `geometry` is provided, checks topology conformance, aligns surface IDs, and reports whether
     `geometry`'s rest surface still matches the volume's stored `rest_surface_digest`.
@@ -755,7 +763,9 @@ def moduli_from_pins(  # noqa: PLR0913
     core_moduli_pa: _Moduli,
     transition_m: Positive,
 ) -> tuple[Data, dict[str, Any]]:
-    """Assign spatially varying per-tetrahedron moduli transitioning smoothly from pinned boundary nodes.
+    """Make a soft body stiffer near the points that hold it, and softer away from them.
+
+    Assign spatially varying per-tetrahedron moduli transitioning smoothly from pinned boundary nodes.
 
     Computes shortest-path distance along tetrahedral mesh edges from `pins` (a flat sequence of surface
     point IDs or nested groups of surface point IDs), applies a C1 smoothstep ramp over `transition_m`
@@ -1011,7 +1021,9 @@ def enclosing_cage(  # noqa: PLR0913
     smooth_iters: NonNegativeInt = 2,
     target_edge_m: Positive | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Construct a watertight outward-oriented enclosing surface shell around a geometry or sub-surface.
+    """Wrap a closed, simpler shell around a mesh, for a cage deformer or to fill with tetrahedra.
+
+    Construct a watertight outward-oriented enclosing surface shell around a geometry or sub-surface.
 
     Selects all faces or at most one of `ids`, `region`, or `faces`. Closed components are offset outward by
     `outer_margin_m`; open surface patches are thickened into watertight slabs (`+outer_margin_m` outer sheet,

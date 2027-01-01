@@ -10,6 +10,7 @@ import pytest
 
 import kata
 from kata.algorithms import curve, garment, hair, rig, texture
+from kata.core.algorithm import registered
 from kata.core.arguments import Length, NonNegativeInt, Positive, Range
 from tests.core import toy
 
@@ -432,7 +433,7 @@ def test_record_checks_preserve_values_reported_by_the_call() -> None:
 def test_solver_field_and_vector_limits_precede_the_solve() -> None:
     from kata.algorithms import simulate  # noqa: PLC0415
 
-    assert kata.spec("soft_solve")["schemas"]["SoftSolverSpec"]["attempts"]["range"] == "[1, 4294967295]"
+    assert registered("soft_solve").spec["schemas"]["SoftSolverSpec"]["attempts"]["range"] == "[1, 4294967295]"
     with pytest.raises(ValueError, match=r"solver.attempts.*got 0"):
         simulate.soft_solve(bodies={}, iterations=1, tolerance_n=1e-3, solver={"attempts": 0})
     with pytest.raises(ValueError, match=r"gravity.*3 components.*got 2"):

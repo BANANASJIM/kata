@@ -498,7 +498,7 @@ def test_freeze_at_and_spec_refusals(character: kata.Character, tmp_path: Path) 
         character.at("nope")
 
     # kata.spec error contracts.
-    with pytest.raises(kata.Refused, match="unknown algorithm, query, or API"):
+    with pytest.raises(kata.Refused, match="nothing is named"):
         kata.spec("typo")
     with pytest.raises(kata.Refused, match="positive integer"):
         kata.spec("weld", version=0)

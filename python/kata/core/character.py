@@ -133,7 +133,7 @@ type StepSpec = (
 
 @dataclass(frozen=True)
 class At:
-    """Read a slot as it was after `step`; with no step, as it was just before the reading step.
+    """Read a slot as an earlier step left it, untouched by later changes: after `step`, or just before the reader.
 
     Use `At(slot, prev_step)` rather than `Live(slot)` when overwriting a slot from an earlier step.
     """
@@ -144,7 +144,7 @@ class At:
 
 @dataclass(frozen=True)
 class Live:
-    """Read a slot as it is now: the reading step runs again whenever the slot changes."""
+    """Keep an input up to date with a slot: the step that reads it runs again whenever the slot changes."""
 
     slot: str
 
@@ -397,7 +397,9 @@ def tell(what: str, news: Iterable[str]) -> None:
 
 @dataclass(frozen=True, eq=False, init=False)
 class Character:
-    """Immutable character holding a recipe, store, Library and receipt; every edit returns a new Character.
+    """Start and edit a character: a recipe of steps that you add to, change or undo. Each edit gives a new Character.
+
+    Immutable character holding a recipe, store, Library and receipt; every edit returns a new Character.
 
     `receipt` reports the change that made it; an earlier character is still whole, so undo is keeping the old one
     and a branch is two variables. `cache` configures persistent disk caching (`"auto"`, a folder path, or `False`/
@@ -442,7 +444,7 @@ class Character:
 
     @cached_property
     def steps(self) -> tuple[Step, ...]:
-        """The recipe with every use expanded."""
+        """List everything that was done to build a character: all steps in order, with shared recipes expanded."""
         return self._expanded[0]
 
     @cached_property
@@ -454,7 +456,7 @@ class Character:
 
     @cached_property
     def values(self) -> Mapping[str, value.Value]:
-        """Every slot and its value."""
+        """Get all meshes and other results of a character: every slot and its value."""
         computed = MappingProxyType(self._evaluation.values())
         events.emit("values.computed", {"character": self})
         return computed
@@ -464,12 +466,12 @@ class Character:
 
     @property
     def sources(self) -> dict[str, tuple[str, ...]]:
-        """Call-site provenance for each expanded step that recorded one (`step id -> (file:line, ...)`)."""
+        """Tell which line of your script made each step (`step id -> (file:line, ...)`), where recorded."""
         return {step.id: step.source for step in self.steps if step.source}
 
     @property
     def pending(self) -> list[str]:
-        """The step IDs passed over because their code or an asset is missing here and no value was given by `freeze`.
+        """Tell which steps could not run and were skipped: code or an asset is missing here, and no value was given.
 
         The Library and the recipe alone decide it. `warnings` says what each one lacks.
         """
@@ -494,7 +496,7 @@ class Character:
         return found
 
     def at(self, step: str) -> Character:
-        """The character as it was after `step`.
+        """Go back to an earlier state: the character as it was after `step`.
 
         For a top-level `Step`, returns a branched character whose recipe is truncated at `step` so later edits and
         `kata.save` build from that point. For an expanded step inside a `Use`, returns a read-only time slice.
@@ -505,7 +507,7 @@ class Character:
         return replace(self, upto=step, receipt=receipts.Receipt())
 
     def changed(self, changed: Recipe, *, op: str = "changed", **summary: Any) -> Character:
-        """The character with another recipe, and the receipt of the difference; raises if it cannot be built."""
+        """Apply a whole edited recipe to a character, with a receipt of the difference; raises if it cannot build."""
         known = {id(entry) for entry in self.recipe.entries}
         entries = tuple(
             entry if id(entry) in known else replace(entry, parameters=self._stored(entry.parameters))
@@ -596,7 +598,7 @@ class Character:
         return made
 
     def plan(self, changed: Recipe) -> list[str]:
-        """The steps another recipe would run, by fingerprint alone."""
+        """Tell which steps would rerun if you change something, before you wait for it: those of another recipe."""
         return replace(self, recipe=changed, upto=None)._evaluation.plan()  # noqa: SLF001
 
     def _id(self, wanted: str, *, taken: set[str] | None = None) -> str:
@@ -758,7 +760,7 @@ class Character:
         note: Any = None,
         **arguments: Any,
     ) -> Step:
-        """A step that calls an algorithm, a built-in one or an asset from `library.get(id)`, not yet in the recipe.
+        """Create a step without running it, for `apply_steps` or `insert`, from an algorithm or `library.get(id)`.
 
         `writes` is a slot, or a mapping of output name to slot. Each argument goes by the algorithm's parameter
         name. A data input takes a slot path, `At`, `Live` or an asset; a bare path reads live where the
@@ -780,7 +782,7 @@ class Character:
         note: Any = None,
         **arguments: Any,
     ) -> Character:
-        """Append a step calling `found` to the recipe and return the updated character with a receipt.
+        """Run a tool on a character: add a step that calls `found`, and get the changed character with a receipt.
 
         `found` is a built-in algorithm, one from `kata.algorithm.publish`, or its asset from `library.get(id)`.
 
@@ -803,7 +805,7 @@ class Character:
         )
 
     def apply_steps(self, steps: Iterable[StepSpec]) -> Character:
-        """The character with several steps appended in a single evaluation and receipt.
+        """Run several operations in one go: add many steps with a single evaluation and receipt.
 
         Each item is a `Step` (from `step()`) or an `(algorithm, writes[, arguments])` tuple where `arguments` is
         a mapping of `id`, `note` and algorithm inputs or parameters. In-flight step IDs and written slots are
@@ -842,7 +844,15 @@ class Character:
         outer: Mapping[str, str] | None = None,
         **parameters: Any,
     ) -> Character:
-        """Append a use of a shared recipe."""
+        """Reuse a preset: append a use of a shared recipe from the Library.
+
+        `shared` is a recipe asset, as from `library.get("ear")`, and `parameters` are those that it declares. `prefix`
+        goes before the names of its own slots, and `outer` maps the slots it shares with the character to slots here.
+
+        The character stays with the version it was given. Once the Library has a newer one,
+        `c.replace(id, library.get("ear"))` takes it over, for each character that uses it. That keeps `prefix`, `outer`
+        and `changes`; give `parameters` again.
+        """
         self._require_editable("use")
         if shared.form != "recipe":
             message = f"asset {shared.id} version {shared.version} has form {shared.form!r}, not 'recipe'"
@@ -931,7 +941,7 @@ class Character:
         include_frozen: bool = False,
         **about: Any,
     ) -> asset.Asset:
-        """Store a recipe, this character's unless another is given, in the Library as a shared recipe.
+        """Save the steps of a character as a preset for other characters: a shared recipe in the Library.
 
         `outer` declares the slots it reads or writes outside itself, each {"default": path, "doc": text} with
         both optional; `parameters` declares its parameters, each {"default": value, "targets": [[step id,
@@ -981,7 +991,7 @@ class Character:
         return self.library.add(id, content, kind="recipe", **about)
 
     def revise(self, id: str | Mapping[str, Mapping[str, Any]], **parameters: Any) -> Character:
-        """Change parameters of a step or a use, or of several at once, where one alone would not fit the others:
+        """Change the parameters of an earlier step; what depends on it is made again. Several at once as a mapping:
         `c.revise({"shell": {"curves": curves}, "locks": {"strips": strips}})`.
         """
         self._require_editable("revise")
@@ -1088,7 +1098,7 @@ class Character:
         note: Any = ...,
         **arguments: Any,
     ) -> Character:
-        """Replace an existing step or use in place while keeping its `id` and position.
+        """Swap a step or use for another one in the same place, with the same `id`.
 
         Available slots for implicit `previous` reads are checked strictly against entries before `id`.
         When replacing a step, `writes` defaults to the replaced step's outputs and `note` is preserved
@@ -1147,7 +1157,7 @@ class Character:
         note: Any = None,
         **arguments: Any,
     ) -> Character:
-        """Insert a new step or shared-recipe use immediately `before` or `after` an existing entry.
+        """Add a step or shared-recipe use in the middle of the recipe, `before` or `after` an existing entry.
 
         Available slots for implicit `previous` reads are checked strictly against entries before the insertion
         point. Pass a recipe `Asset` (omitting `writes`) to insert a `Use`.
@@ -1233,19 +1243,19 @@ class Character:
         return {**entry.parameters, **updates}
 
     def remove(self, id: str) -> Character:
-        """The character with the named entry deleted from its recipe."""
+        """Delete a step or use from the recipe of a character, as to undo one edit and keep the later ones."""
         self._require_editable("remove")
         return self.changed(self.recipe.remove(id), op="remove", id=id)
 
     def move(self, id: str, *, before: str | None = None) -> Character:
-        """The character with the named entry moved before another entry (or to the end)."""
+        """Change the order of steps: put one before another entry, or at the end."""
         self._require_editable("move")
         return self.changed(self.recipe.move(id, before=before), op="move", id=id, before=before)
 
     def freeze(
         self, id: str, value: value.Value | dict[str, value.Value] | None = None, *, note: Any = None
     ) -> Character:
-        """Keep a step's value from now on: the one it has, or `value`, which is how to fill a pending step.
+        """Lock the result of a step so that it is not recomputed, or give a pending step its `value`.
 
         The steps before it can change without it running again, until `unfreeze`; the steps after it run once more,
         from the kept value. A pending step has no value of its own, so give one, such as a result computed elsewhere
@@ -1286,7 +1296,7 @@ class Character:
         )
 
     def unfreeze(self, id: str) -> Character:
-        """The character with a frozen step going by its algorithm again: computed, or pending without its code."""
+        """Let a frozen step be computed again: it goes by its algorithm, or is pending without its code."""
         self._require_editable("unfreeze")
         self._step(id)
         return self.changed(self._with_freeze(id, None), op="unfreeze", id=id)
@@ -1322,11 +1332,11 @@ class Character:
         return replace(self.recipe, entries=tuple(entries))
 
     def writers(self, slot: str) -> list[str]:
-        """The steps that write a slot, in order."""
+        """Tell which steps write or edit a slot, in order."""
         return [step.id for step in self.steps if slot in step.writes.values()]
 
     def report(self, step_id: str) -> dict[str, Any] | None:
-        """The report dictionary produced by `step_id`, or None when that step returns no report.
+        """Read what one step reported: what it measured and warned about. None when that step returns none.
 
         `report["warnings"]` is an empty list when the step has no warnings.
         Also see `Character.reports` for all non-None step reports indexed by step id.
@@ -1337,7 +1347,7 @@ class Character:
 
     @property
     def reports(self) -> dict[str, dict[str, Any]]:
-        """Every non-None reachable step report in recipe order, keyed by step id (skipping pending steps)."""
+        """Read the numbers and reports of every step at once, by step id in recipe order (pending steps have none)."""
         _ = self.values
         evaluation = self._evaluation
         found = {id: evaluation.result(node).report for (id, _), node in evaluation.reachable.items()}
@@ -1365,7 +1375,7 @@ class Character:
 
     @cached_property
     def warnings(self) -> tuple[str, ...]:
-        """The warnings about results that still stand in a slot. `earlier_warnings` has those later steps wrote over.
+        """List any warnings on the character as it is now: what its steps noticed about results still in a slot.
 
         Also why any step is pending, and which use writes over earlier work. Each is led by the ID of the step or use.
 
@@ -1383,7 +1393,7 @@ class Character:
 
     @property
     def earlier_warnings(self) -> dict[str, dict[str, list[str]]]:
-        """The warnings about a result that no slot holds any more: `{warning: {slot: [steps that wrote it since]}}`.
+        """List old problems that later edits may have fixed: `{warning: {slot: [steps that wrote it since]}}`.
 
         Those steps may have mended it, left it or made it worse. Kata does not know, so measure or look at the slot
         as it is now when one matters. Only the slot of the step itself is named: another part that was made from the
@@ -1392,7 +1402,7 @@ class Character:
         return copy.deepcopy(self._step_warnings[1])
 
     def trace(self, slot: str, point_ids: Iterable[int], *, follow_inputs: bool = True) -> list[str]:
-        """Steps that created, removed or changed the points and their upstream sources, once each in recipe order.
+        """Find which steps made or moved given points: each step once, in recipe order, with those before it.
 
         Follow surviving IDs in Geometry inputs and source links for derived IDs. A frozen result is an origin.
         Set `follow_inputs=False` to see only edits in this slot. See `trace_details` for slots and call sites.
@@ -1403,7 +1413,7 @@ class Character:
     def trace_details(
         self, slot: str, point_ids: Iterable[int], *, follow_inputs: bool = True
     ) -> list[tuple[str, str, tuple[str, ...]]]:
-        """As `trace`, with a (slot, step ID, source locations) tuple per contributing output in recipe order."""
+        """As `trace`, also with the slot and the place in your code: (slot, step ID, source locations) for each."""
         if not isinstance(follow_inputs, bool):
             message = "follow_inputs must be a bool"
             raise TypeError(message)
@@ -1422,7 +1432,7 @@ class Character:
 
     @property
     def parts(self) -> dict[str, list[dict[str, Any]]]:
-        """Each slot that holds a Geometry, and the assets its steps name."""
+        """List the parts of a character: each slot that holds a mesh, and the assets its steps name."""
         return {
             slot: [
                 ref
@@ -1436,7 +1446,7 @@ class Character:
 
     @property
     def made_into(self) -> dict[str, dict[str, str]]:
-        """Each slot other values of its kind were made from: `{slot: {slot made from it: step id}}`.
+        """Tell which slots were derived from which, to find leftovers: `{slot: {slot made from it: step id}}`.
 
         Only what was made from the slot's value as it stands counts, not from one a later step replaced.
         """
@@ -1450,12 +1460,12 @@ class Character:
         return {slot: made for slot, made in rows.items() if made}
 
     def making(self, slot: str) -> Iterator[evaluate.Making]:
-        """How a slot came to its value, last first: each step that wrote it, with calls for its values."""
+        """Tell how a mesh or other slot was made, last step first: each that wrote it, with calls for its values."""
         return self._evaluation.making(slot)
 
     @property
     def connections(self) -> list[dict[str, Any]]:
-        """Each step that reads another slot live: its id, what it writes, and what it reads."""
+        """Tell which parts depend live on others: each step that reads another slot live, what it writes and reads."""
         rows: list[dict[str, Any]] = []
         for step in self.steps:
             live = dict(step.live)
@@ -1471,12 +1481,12 @@ class Character:
         return rows
 
     def attributes(self, slot: str) -> dict[str, dict[str, Any]]:
-        """The attributes of a slot's value: element, type and rows of each."""
+        """List the attribute columns of a mesh or other slot: element, type and rows of each."""
         _, arrays = value.pack(self[slot])
         return {name: {"type": str(array.dtype), "shape": list(array.shape)} for name, array in arrays.items()}
 
     def to_dot(self, *, name: str = "recipe") -> str:
-        """The evaluated recipe graph as read-only Graphviz DOT text."""
+        """Draw a diagram of the recipe, which step feeds which, as Graphviz DOT text."""
         evaluation = self._evaluation
         lines = [
             f'digraph "{_dot_escape(name)}" {{',

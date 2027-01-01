@@ -1,4 +1,4 @@
-"""Bake expression controls, compose named poses and audit surface motion."""
+"""Facial expressions as morphs: make, mix and check them."""
 
 import math
 from collections import defaultdict
@@ -23,7 +23,9 @@ type Mixes = Mapping[str, Mapping[str, Finite]]
 def expression_bind(
     geometry: Geometry, *, iterations: NonNegativeInt, controls: Profile
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Bake named controls from basis morphs, landmark curves and moved regions into `morph/expression.<name>`.
+    """Create facial expressions, such as a smile or anger, as morphs: from curves, regions and other morphs.
+
+    Bake named controls from basis morphs, landmark curves and moved regions into `morph/expression.<name>`.
 
     To keep a shape you already have as a morph, use `shape.morph`.
 
@@ -196,7 +198,7 @@ def expression_mix(
     options: Mapping[str, Mapping[str, Any]] | None = None,
     compounds: bool | Mapping[str, Mapping[str, float]] = False,
 ) -> tuple[Data, dict[str, Any]]:
-    """Merge expression tables and mix named poses from morphs, joint turns and other expressions.
+    """Combine morphs, visemes and joint turns into a named expression control, such as half a smile with a blink.
 
     Later tables replace earlier poses of the same name. Apply binds next, then expand mixes in dependency order.
     Binds contain morphs (morph, weight, optional slot) and optional joints (axis, degrees).
@@ -283,7 +285,9 @@ def _available_poses(parts: Mapping[str, Geometry], expressions: Data) -> Profil
 def expression_check(
     parts: Mapping[str, Geometry], expressions: Data, *, standard: Mapping[str, Any], extra: Mixes | None = None
 ) -> dict[str, Any]:
-    """Audit morph motion against explicit grouped controls and compounds. Joint motion requires a rig and is excluded.
+    """Check whether blendshapes break the face: faces that flip over, and bad combinations.
+
+    Audit morph motion against explicit grouped controls and compounds. Joint motion requires a rig and is excluded.
     Each reversed face appears once by stable ID, with the earliest weight at minimum projected triangle area.
 
     >>> from kata import Data

@@ -1062,7 +1062,7 @@ def test_spec_lists_the_standard_names() -> None:
     assert "upper_arm.L" in names["joints"]
     assert "eye.blink" in names["expressions"]["eye"]
     assert "eye.L.inner" in names["landmarks"]["head"]
-    assert any(row["name"] == "kata.spec" for row in kata.spec(search="standard names")["api"])
+    assert any('kata.spec("standard")' in text for text in kata.spec("spec", search="standard names")["found"])
 
 
 @pytest.mark.parametrize("export", ["glb", "vrm", "usd", "usd all", "mtlx", "map", "render"])

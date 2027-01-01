@@ -10,6 +10,7 @@ import pytest
 
 import kata
 from kata.algorithms import deform, sculpt, source
+from kata.core.algorithm import registered
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -254,7 +255,7 @@ def test_envelope_relief_silhouette_bandpass_soft_select_weights_and_clearance_g
 
 def test_layer_overrides_use_the_declared_relief_limits() -> None:
     sheet = _quad_grid(2, 2)
-    group = kata.spec("envelope_relief")["schemas"]["ReliefGroup"]
+    group = registered("envelope_relief").spec["schemas"]["ReliefGroup"]
     assert group["bending_weight"]["range"] == "[0, 1]"
     with pytest.raises(ValueError, match=r"groups\[0\].bending_weight.*\[0, 1\].*1.5"):
         deform.envelope_relief(sheet, groups=[{"obstacles": "body", "bending_weight": 1.5}])

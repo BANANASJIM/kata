@@ -7,6 +7,7 @@ import pytest
 import kata
 from kata.algorithms import rig, skin
 from kata.core import packing
+from kata.core.algorithm import registered
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 
@@ -814,7 +815,7 @@ def test_a_wrong_turn_is_answered_with_the_right_form(turn: dict[str, Any], mess
 
 
 def test_the_spec_gives_the_form_of_a_turn() -> None:
-    schemas = kata.spec("pose_skeleton")["schemas"]
+    schemas = registered("pose_skeleton").spec["schemas"]
     assert set(schemas["Turn"]) == {"axis", "degrees"}
     assert schemas["Reach"]["pole"]["required"]
     assert "move" in schemas["Move"]

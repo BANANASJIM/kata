@@ -9,6 +9,7 @@ import pytest
 
 import kata
 from kata.algorithms import sculpt, surface
+from kata.core.algorithm import registered
 from kata.core.store import Store
 from kata.io.native import DiskCache
 
@@ -255,4 +256,4 @@ def test_curve_set_supports_selector_and_multi_line_start_and_named_at() -> None
         with pytest.raises((TypeError, ValueError)):
             surface.curve_set({"bad": bad_spec})
 
-    assert "Selector" in kata.spec("curve_set")["schemas"]
+    assert "Selector" in registered("curve_set").spec["schemas"]

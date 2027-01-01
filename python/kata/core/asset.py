@@ -322,7 +322,7 @@ def _stage_content(folder: Path, form: str, content: Any) -> str:
 
 @dataclass(frozen=True, init=False)
 class Library:
-    """Assets under the folders the agent names, searched in order. Versions are only ever added, to the first."""
+    """Open folders of reusable assets: presets, shared recipes, algorithms, textures. New versions go to the first."""
 
     roots: tuple[Path, ...]
     _cache: _AssetCache = field(init=False, repr=False, compare=False, hash=False)
@@ -379,7 +379,7 @@ class Library:
         return False
 
     def ids(self, *, kind: str | None = None, form: str | None = None) -> list[str]:
-        """List sorted asset IDs available across Library folders, optionally filtered by `kind` or `form`."""
+        """List which assets are stored in a Library, optionally of one `kind` or `form`."""
         if kind is not None and not isinstance(kind, str):
             message = f"kind must be a str or None, got {type(kind).__name__}"
             raise Refused(message)
@@ -396,7 +396,7 @@ class Library:
         ]
 
     def versions(self, id: str) -> list[int]:
-        """The versions of `id` across every folder."""
+        """List which versions of an asset or preset there are, across every folder."""
         if not _is_valid_asset_id(id):
             return []
         folders = [root / id for root in self.roots if (root / id).is_dir()]
@@ -457,7 +457,7 @@ class Library:
         uses: tuple[tuple[str, int], ...] = (),
         extra: Mapping[str, Any] | None = None,
     ) -> Asset:
-        """Store content as the next version of `id` (requires keyword-only `kind`, `source`, `author`, `license`).
+        """Store a new version of an asset in a Library (needs `kind`, `source`, `author`, `license`).
 
         If an existing version of `id` already matches the content digest and metadata, returns that existing
         `Asset` without creating a duplicate version.
@@ -603,7 +603,7 @@ class Library:
         return replace(info, content=content)
 
     def get(self, id: str, version: int | None = None) -> Asset:
-        """One version of an asset, the latest when none is named, from the first folder that holds it.
+        """Fetch an asset by its id: the latest version when none is named, from the first folder that has it.
 
         Its content must match its recorded check, and every folder that holds it must record the same check.
         """

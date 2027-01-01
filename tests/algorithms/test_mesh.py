@@ -13,6 +13,7 @@ from numpy.typing import ArrayLike, NDArray
 import kata
 from kata.algorithms import mesh, rig, shading, shape, skin, surface
 from kata.core import packing
+from kata.core.algorithm import QUERIES, TABLE, registered
 from kata.core.value import digest as value_digest
 from kata.kernels import native
 from kata.kernels.mesh import seam_curve
@@ -72,9 +73,8 @@ def _brute_force(points: np.ndarray, faces: np.ndarray, origin: np.ndarray, dire
 
 
 def test_only_geometry_modifying_ops_are_registered_algorithms() -> None:
-    catalog = kata.spec()
-    registered = set(catalog["steps"])
-    queries = set(catalog["queries"])
+    registered = {entry.id for entry in TABLE.values()}
+    queries = QUERIES.keys()
     assert {
         "weld",
         "flip_caps",
@@ -3847,4 +3847,4 @@ def test_mesh_domain_selectors_landmarks_extract_repetition_and_specs() -> None:
         "set_landmarks",
         "repetition_report",
     ):
-        assert "Selector" in kata.spec(algo_id)["schemas"], algo_id
+        assert "Selector" in registered(algo_id).spec["schemas"], algo_id

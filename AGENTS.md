@@ -8,7 +8,7 @@ Kata is an agent-native toolkit for game-quality anime characters. Its user is a
 
 | To | Read |
 | --- | --- |
-| Use Kata | [README.md](README.md). `kata.spec()` lists step algorithms and queries. |
+| Use Kata | [README.md](README.md). `kata.spec(search="...")` finds a tool by what you want to do, `kata.spec()` lists all of them by module. |
 | Understand what it is for and what it leaves out | [docs/overview.md](docs/overview.md) |
 | Look up a term or the recompute rule | [docs/data-model.md](docs/data-model.md) |
 | **Write or move any code** | [docs/architecture.md](docs/architecture.md): layers, where new code goes, rules that must hold |

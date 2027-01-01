@@ -1,4 +1,4 @@
-"""Deforming geometries and skeletons with smooth fields and per-vertex displacements."""
+"""Bend, warp and re-pose meshes, lay parts on surfaces, stop clothes from clipping."""
 
 import math
 from collections.abc import Mapping, Sequence
@@ -340,7 +340,9 @@ def deform_field(  # noqa: PLR0913
     joints: Sequence[str] | None = None,
     **refs: Geometry | Skeleton,
 ) -> tuple[Data, dict[str, Any]]:
-    """Resolve field terms and optional controls into a world-coordinate field Data.
+    """Describe a soft deformation, as moving or turning a few handles with falloff, for `deform` to apply to any part.
+
+    Resolve field terms and optional controls into a world-coordinate field Data.
 
     Pass any referenced geometries or skeletons as keyword inputs (`At` the pre-deform step when sharing
     one field across connected parts) so every part sees the same anchors and revising this single step
@@ -481,7 +483,7 @@ def deform(  # noqa: PLR0913
     folds: FoldPolicy | None = None,
     gap: NonNegative | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Deform a geometry with a resolved field `Data`, updating normals, morphs and any `rest` shape.
+    """Bend or reshape a mesh by a field from `deform_field`. Normals, morphs and the rest shape come along.
 
     >>> from kata.algorithms.deform import deform_field
     >>> from kata.core.value import Geometry
@@ -519,7 +521,9 @@ def deform_residual(  # noqa: PLR0913
     folds: FoldPolicy | None = None,
     gap: NonNegative | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Add only the deformation that following supports did not already give a driven geometry.
+    """Add the rest of a deformation to a part that already follows its supports, without applying it twice.
+
+    Add only the deformation that following supports did not already give a driven geometry.
 
     `before` is this slot before the support deform (`At`), `now` is this slot right after the support
     deform (`At`), and `geometry` is its current value (`previous`). Later support rotations turn the
@@ -558,7 +562,9 @@ def displace(
     folds: FoldPolicy | None = None,
     gap: NonNegative | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Apply raw per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape.
+    """Move every point of a mesh by an array of offsets in meters that you have worked out yourself.
+
+    Apply raw per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape.
 
     Applies fixed vertex-row deltas that do not adapt to upstream topology or proportion changes; for parametric
     edits prefer `deform.surface_conform`, `deform.resolve_clearance`, `deform.deform_field`,
@@ -632,7 +638,9 @@ def patch_sculpt(  # noqa: PLR0913
     domain: tuple[UnitInterval, UnitInterval] = (0.0, 1.0),
     pin_edges: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Lift, slide and roll a drifting crest on a rectangular quad patch.
+    """Raise a long fold or ridge on a strip of quads, as the crest of a wave in cloth or hair.
+
+    Lift, slide and roll a drifting crest on a rectangular quad patch.
 
     Supply stable point IDs in root-to-end rows, left to right, or a face region name with a corresponding
     `<name>/root` edge line. `window=(a,b,c,d)` ramps up over a-b and down over c-d with quintic easing,
@@ -697,7 +705,9 @@ def deform_skeleton(
     joints: Sequence[str] | None = None,
     tolerance: NonNegative = 1e-5,
 ) -> tuple[Skeleton, dict[str, Any]]:
-    """Move skeleton joints to follow a deformed skinned geometry and update inverse bind matrices.
+    """Refit the bones after a mesh was reshaped: move them along with the body they belong to.
+
+    Move skeleton joints to follow a deformed skinned geometry and update inverse bind matrices.
 
     >>> import numpy as np
     >>> from kata.core.value import Geometry, Skeleton
@@ -742,7 +752,7 @@ def displace_points(  # noqa: PLR0913
     rigid_region: str | None = None,
     part: str | None = None,
 ) -> NDArray[np.float32]:
-    """Read-only query: where `points` `(N, 3)` would move under a resolved `field`.
+    """Preview where points would land under a `deform_field`, without moving anything.
 
     With `geometry`, geodesic detours and rigid fitting apply as in `deform`, so passing
     `geometry.point["position"]` matches `deform(geometry, field, ...)` bit for bit.
@@ -938,7 +948,9 @@ def cage_bind(  # noqa: PLR0913
     ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
     region: str | None = None,
 ) -> tuple[Data, dict[str, Any]]:
-    """Bind target `geometry` points to a tetrahedral or surface `cage`.
+    """Tie a detailed mesh to a simpler cage around it, so that `cage_deform` can move it with that cage.
+
+    Bind target `geometry` points to a tetrahedral or surface `cage`.
 
     `method` is `auto` (`tet` when `volume` is supplied, else `mvc`), `tet`, `surface`, `mvc` or `green`.
     For an open or closed simulation cage choose `method="surface"`. First evaluate or model the fine mesh
@@ -1073,7 +1085,9 @@ def cage_deform(  # noqa: PLR0913
     region: str | None = None,
     ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`.
+    """Move a detailed mesh with its simpler cage, as to take the result of a simulation over to the final mesh.
+
+    Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`.
 
     For a surface binding pass a deformed cage with matching polygons and point IDs, or its `soft_solve`
     result. Local rotations blended across cage edges carry offsets, normals and tangents.
@@ -1232,7 +1246,9 @@ def surface_conform(  # noqa: PLR0913
     gap: NonNegative | None = None,
     respect_stiffness: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff.
+    """Press or shrink-wrap a part onto a surface, such as a collar or belt: chosen points touch, the rest follows.
+
+    Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff.
 
     By default, `point["stiffness"]` damps point motion by `1 - stiffness`.
     A value of 1 pins the point. Set `respect_stiffness=False` to ignore the field.
@@ -1331,7 +1347,9 @@ def resolve_clearance(  # noqa: PLR0913
     update_rest: bool = False,
     **more_obstacles: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Push overlapping layers clear of obstacles and report remaining vertex and face crossings.
+    """Stop clothes or hair from going into the body or clipping the skin: push them out, report what still crosses.
+
+    Push overlapping layers clear of obstacles and report remaining vertex and face crossings.
 
     For clothes or hair that clip through the skin.
     Accepts a single `Geometry`, a sequence or mapping of `Geometry` objects via `obstacles`, and/or named
@@ -1773,7 +1791,9 @@ def surface_relax(  # noqa: PLR0913
     gap: NonNegative | None = None,
     respect_stiffness: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Relax `geometry` along `target` with optional X=0 symmetry and 1D feature-curve locks, preserving attributes.
+    """Even out the quads of a mesh, smooth its topology without leaving the surface, or lay it closer to a target.
+
+    Relax `geometry` along `target` with optional X=0 symmetry and 1D feature-curve locks, preserving attributes.
 
     By default, `point["stiffness"]` damps each relaxation step by `1 - stiffness`.
     A value of 1 pins the point. Set `respect_stiffness=False` to ignore the field.
@@ -2043,7 +2063,9 @@ def envelope_relief(  # noqa: PLR0913
     update_rest: bool = True,
     **more_obstacles: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Transfer smooth, silhouette-preserving relief from enclosed or nearby obstacle layers onto `geometry`.
+    """Let the shape of what lies beneath show through clothes, as a body or a belt under cloth.
+
+    Transfer smooth, silhouette-preserving relief from enclosed or nearby obstacle layers onto `geometry`.
 
     Accepts either flat obstacle inputs (`obstacles` and/or `**more_obstacles`) or per-layer `groups`
     (`[{"obstacles": ..., "smooth_radius_m": ..., "blend_m": ..., "thickness_m": ..., "weight": ...}, ...]`,
@@ -2194,7 +2216,7 @@ def transfer_morphs(  # noqa: PLR0913
     regularization: NonNegative = 1e-6,
     zero_threshold: NonNegative = 1e-7,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Refit the mouth shapes, blinks and other morphs of one character to another shape of the same mesh.
+    """Move blendshapes to a reshaped face: take visemes, blinks and other morphs over to another shape of the mesh.
 
     A morph is how far each point goes, so after `surface.subd_fit` pulls a cage into another face its morphs are still
     those of the old one: too wide a mouth, a jaw that opens past the chin. Give the cage before the pull as `source`
@@ -2289,7 +2311,9 @@ def rbf_warp(  # noqa: PLR0913
     update_rest: bool = True,
     respect_stiffness: bool = True,
 ) -> tuple[Geometry | Skeleton, dict[str, Any]]:
-    """Warp a `Geometry` or `Skeleton` with a 3D sparse-landmark RBF + affine spatial warp.
+    """Stretch a mesh or skeleton to match another by pairs of points: landmarks land in place, the rest follows.
+
+    Warp a `Geometry` or `Skeleton` with a 3D sparse-landmark RBF + affine spatial warp.
 
     By default, `point["stiffness"]` damps point motion by `1 - stiffness`.
     A value of 1 pins the point. Set `respect_stiffness=False` to ignore the field.
@@ -2395,7 +2419,7 @@ def geodesic_weights(
     geodesic_band_m: Positive | None = None,
     weld: bool = True,
 ) -> dict[str, Any]:
-    """Compute surface weights for handles named by the caller, one column per handle.
+    """Get smooth falloff weights round regions or points, measured along the surface, one column for each handle.
 
     A seed is a face region or edge line (with or without `region/`), a landmark, or stable point IDs.
     To move a landmark exactly, all corners with positive barycentric weight are seeded.
@@ -2532,7 +2556,9 @@ def harmonic_pose(  # noqa: PLR0913
     mode: Literal["harmonic", "voronoi"] = "harmonic",
     geodesic_band_m: Positive | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Re-pose an unrigged surface with harmonic handle weights and dual quaternion skinning.
+    """Pose a mesh that has no skeleton: turn or move chosen regions, and the rest bends smoothly in between.
+
+    Re-pose an unrigged surface with harmonic handle weights and dual quaternion skinning.
 
     Give each handle a `region` (face region, line, or landmark) or stable point `ids`.
     Omit motion to anchor those points. A `turn` uses an axis and degrees or Euler degrees

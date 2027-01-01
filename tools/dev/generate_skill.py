@@ -11,6 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import kata
+from kata.core.algorithm import registered
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT = ROOT / ".agents" / "skills" / "kata" / "SKILL.md"
@@ -58,16 +59,17 @@ def _group_catalog(catalog: dict[str, list[dict[str, str]]]) -> dict[str, list[t
     grouped: dict[str, list[tuple[str, dict[str, str]]]] = defaultdict(list)
     for kind, key in (("step", "steps"), ("query", "queries")):
         for entry in catalog[key]:
-            if entry["module"].startswith("kata.algorithms."):
-                grouped[entry["module"]].append((kind, entry))
+            module = entry["name"].partition(".")[0]
+            if module in kata.algorithms.__all__:
+                grouped[f"kata.algorithms.{module}"].append((kind, entry))
     for entries in grouped.values():
-        entries.sort(key=lambda item: (item[1]["fn"], item[0], item[1]["id"]))
+        entries.sort(key=lambda item: item[1]["name"])
     return dict(sorted(grouped.items()))
 
 
 def _constraints(id: str) -> str:
     parts = []
-    spec = kata.spec(id)
+    spec = registered(id).spec
     parameters = dict(spec["parameters"])
     for schema, fields in spec.get("schemas", {}).items():
         parameters.update({f"{schema}.{name}": field for name, field in fields.items() if "range" in field})
@@ -99,8 +101,8 @@ def _render_modules_section(catalog: dict[str, list[dict[str, str]]]) -> list[st
         lines.append(f"{mod_doc} {import_hint}" if mod_doc else import_hint)
         lines.extend(["", "| Function | Kind | Summary | Ranges and choices |", "| --- | --- | --- | --- |"])
         for kind, entry in entries:
-            fn_label = f"`{entry['fn']}`" if entry["fn"] == entry["id"] else f"`{entry['fn']}` (`{entry['id']}`)"
-            lines.append(f"| {fn_label} | {kind} | {_cell(entry['summary'])} | {_constraints(entry['id'])} |")
+            id = entry["name"].rpartition(".")[2]
+            lines.append(f"| `{id}` | {kind} | {_cell(entry['summary'])} | {_constraints(id)} |")
     return lines
 
 
@@ -145,18 +147,23 @@ def render_skill() -> str:
             "holds it to the `Library`, or give the step its value with `Character.freeze(id, value)`; "
             "`freeze(id)` alone keeps the value a step has. Either stays until `unfreeze(id)`."
         ),
-        "- **Discover in one call**: inspect APIs, filtered summaries, or full parameter specs from live code:",
+        (
+            "- **Look for a tool before you write one**: say what you want to do, in your own words. The best tools "
+            "come first, each with what it is for and, where that does not tell, the passage that answers. If `found` "
+            "is empty, nothing clearly matches, which does not mean that Kata has no tool: look at `nearest` and "
+            "search again in other words. Only `absent` says what Kata leaves out:"
+        ),
         "",
         "```python",
         "import kata",
         "",
-        'kata.spec("api")  # top-level, types, and Character signatures',
-        'kata.spec("export_vrm")  # full docstring and signature of any top-level or Character API',
+        'kata.spec(search="stop the skirt clipping the legs")  # the tools that do it, best first',
+        'kata.spec("subd_fit", search="keep both sides the same")  # the parts of one long docstring about something',
+        'kata.spec("clearance")  # one tool in full: parameters, ranges, docstring; also "Character.apply"',
+        "kata.spec()  # every module, what it is about and its tools",
+        'kata.spec(module="shading")  # one module; input_type="Skeleton" lists what takes that type',
+        'kata.spec("api")  # top-level functions, types, and Character signatures',
         'kata.spec("standard")  # the part slots, joints, expressions and landmarks a finished character uses',
-        'kata.spec("shading.recompute_normals")  # qualified module.fn or bare id lookup',
-        'kata.spec(search="insert an edge loop")  # what you want to do; best first, not every word has to match',
-        'kata.spec(module="shading")  # filter by algorithm module',
-        'kata.spec(input_type="Skeleton")  # filter by accepted value type',
         "```",
         "",
         "## Common Chains",

@@ -1,4 +1,4 @@
-"""Polygon cage queries and edits addressed by stable point and face IDs, or by the names of lines and regions."""
+"""Edit a quad cage: edge loops, bevels, extrusions, patches, bridges, edge flow; check its quality."""
 
 import functools
 from collections.abc import Iterable, Mapping, Sequence
@@ -355,7 +355,9 @@ def _cage_face_ids(cage: Geometry, view: Geometry, report: Mapping[str, Any]) ->
 def cage_topology(
     cage: Geometry, surface: Geometry | None = None, *, level: PositiveInt | None = None, start: Geometry | None = None
 ) -> dict[str, Any]:
-    """Report cage topology and quad quality. Give a level to check both cage and limit surface for intersections.
+    """Check a mesh: count triangles, quads and poles, find inside-out, bad or folded faces and self-intersections.
+
+    Report cage topology and quad quality. Give a level to check both cage and limit surface for intersections.
 
     Reports boundary loops, interior valences, irregular poles (with touching `regions` when `face["region/*"]`
     columns exist), explicit triangle/quad/ngon counts, quad aspect/skew stats, and `valid` with
@@ -404,7 +406,9 @@ def cage_topology(
 
 @query(id="trace_loop")
 def trace_loop(cage: Geometry, edge: Chain | None = None, mode: Literal["loop", "ring"] = "loop") -> dict[str, Any]:
-    """Read all named lines in order, one named line, or a quad loop or ring from a seed edge.
+    """Read the points of all named lines at once, or of an edge loop or edge ring from one edge, in order.
+
+    Read all named lines in order, one named line, or a quad loop or ring from a seed edge.
 
     Omit `edge` to get `lines` keyed by name in alphabetical order. Each has `point_ids`, the corresponding
     point `rows` in this geometry, and `closed`. A closed line lists its first point once. Regions that do
@@ -502,7 +506,7 @@ def ring_remove(
 
 @register(id="quad_patch", point_sources=_no_point_sources)
 def quad_patch(sides: Sequence[ArrayLike], *, region: str | None = None) -> tuple[Geometry, dict[str, Any]]:
-    """Fill a closed loop of 2..6 ordered XYZ point chains with quads, as a mesh of its own.
+    """Fill a hole or outline with quads: a closed loop of 2 to 6 lines of points becomes a mesh of its own.
 
     To close a hole of a mesh you have, use `roll_in` with `close=True`: it keeps the IDs and names there.
 
@@ -542,7 +546,9 @@ def resample(  # noqa: PLR0913
     all_quad: bool = False,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Space the points of a line anew by arc length, with `count` of them, and bridge to the rows beside it.
+    """Change how many points an edge line has, evenly spaced, with quads to the rows beside it.
+
+    Space the points of a line anew by arc length, with `count` of them, and bridge to the rows beside it.
 
     Names and creases along the line stay where they were along its length, to the nearest new edge.
 
@@ -578,7 +584,9 @@ def resample(  # noqa: PLR0913
 def densify(
     cage: Geometry, *, edges: Edges, stops: Faces = (), mirror: bool = False
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Add columns of edges: cut strips of quads in half, each from a seed edge, optionally ending at given faces.
+    """Add edge loops to one part of a cage for more resolution: cut strips of quads in half.
+
+    Add columns of edges: cut strips of quads in half, each from a seed edge, optionally ending at given faces.
 
     Set `mirror=True` on an X=0 symmetric cage to mirror seed edges and stop faces bilaterally.
 
@@ -595,7 +603,7 @@ def densify(
 def reroute(
     cage: Geometry, *, edge: str | Sequence[Point], to: Point, mirror: bool = False
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Turn an edge between two faces to another pair of corners, to change where the flow of edges leads.
+    """Spin an edge between two faces to another pair of corners, to fix the edge flow of a mesh.
 
     Set `mirror=True` on an X=0 symmetric cage to rotate the mirrored edge identically across X=0.
 
@@ -609,7 +617,7 @@ def reroute(
 
 @register(id="pole_move", point_sources=_topology_sources)
 def pole_move(cage: Geometry, *, pole: Point, toward: Point, mirror: bool = False) -> tuple[Geometry, dict[str, Any]]:
-    """Move a three- or five-pole to an adjacent regular interior point.
+    """Move a pole, a point where three or five edges meet, to the next point, for a better edge flow.
 
     Set `mirror=True` on an X=0 symmetric cage to move both mirrored poles with matching quad rotations.
 
@@ -751,7 +759,7 @@ def roll_in(  # noqa: PLR0913
     region: str | None = None,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Grow new rows of quads from an opening, through rings you draw, and close them off at the end.
+    """Extrude inward from an opening with new rows of quads, as for a mouth, eye socket or hem, or fill the hole.
 
     For a mouth cavity behind the lips, an eye socket, a nostril, an ear hole, the hem of a sleeve or a sock, or to
     fill a hole. `vertices` is the whole opening: the name of its line, or stable point IDs in order. Give the shape as
@@ -1071,7 +1079,9 @@ def patch_replace(  # noqa: PLR0913
     all_quad: bool = True,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Replace a patch of faces with prepared geometry by exact-boundary stitching or bridging.
+    """Swap an area of faces for other geometry, such as a new eye socket or ear, and stitch it in.
+
+    Replace a patch of faces with prepared geometry by exact-boundary stitching or bridging.
 
     Removes `faces` (stable face IDs or `face["region/*"]` names) and inserts `patch`:
 
@@ -1174,7 +1184,9 @@ def patch_replace(  # noqa: PLR0913
 def surface_layer(
     cage: Geometry, *, faces: Faces, offset: Vec3, region: str, mirror: bool = False
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Copy selected faces into a new region translated by offset.
+    """Copy chosen faces as a second layer, moved by an offset, as for a pocket or a flap.
+
+    Copy selected faces into a new region translated by offset.
 
     Set `mirror=True` on an X=0 symmetric cage to copy both sides symmetrically.
 
@@ -1259,7 +1271,9 @@ def subdivide_region(  # noqa: PLR0913
     preserve_boundary: bool = True,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Refine selected quads without T-junctions. Use `3x` to limit transitions to edge neighbors.
+    """Add detail to an area: subdivide chosen quads only, with clean quads around them.
+
+    Refine selected quads without T-junctions. Use `3x` to limit transitions to edge neighbors.
 
     On an all-quad cage give one of `ids` (stable face IDs or names), `region` (`face["region/<name>"]`), or `mask`.
     Each level refines the selected faces or their children, including any open rim edges they own.
@@ -1321,7 +1335,7 @@ def inset(  # noqa: PLR0913
     boundary: bool = True,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Inset or extrude faces, by name or stable ID, with a border of quads around them.
+    """Inset or extrude faces, with a border of quads around them.
 
     Set `thickness_m > 0` to offset the rim inward along an even-thickness miter bisector, `depth_m != 0` to
     displace the inset region along its smoothed normal (supporting pure extrude when `thickness_m=0.0`),
@@ -1355,7 +1369,7 @@ def bevel(  # noqa: PLR0913
     segments: Literal[1, 2] = 1,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Bevel a line of edges into a strip of quads (`segments=1`), or lay a support loop on each side (`segments=2`).
+    """Bevel, chamfer or round off a hard edge: a strip of quads (`segments=1`), or support loops beside it (`2`).
 
     `vertices` is the name of the line, or point IDs such as `trace_loop(cage, seed_edge)["point_ids"]`. Use
     `segments=1` on closed loops or open lines from border to border; `segments=2` keeps the line in the middle and ends
@@ -1396,7 +1410,9 @@ def edge_slide(  # noqa: PLR0913
     closed: bool = False,
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Slide a chain or loop of vertices along adjacent transverse edges without changing topology or IDs.
+    """Slide an edge loop along the surface between its neighbors, without changing topology or IDs.
+
+    Slide a chain or loop of vertices along adjacent transverse edges without changing topology or IDs.
 
     Pass either `factor` (signed fraction along transverse spokes) or `distance_m` (signed world-space distance in
     meters). Set `even=True` with `factor` to slide all vertices by a uniform world distance scaled by the mean spoke
@@ -1481,7 +1497,7 @@ def crease(
     vertices: str | Sequence[Point] = (),
     mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Keep an edge or corner sharp after subdivision, or make it soft again.
+    """Keep edges, named lines or corners sharp after subdivision, each as much as you say, or make them soft again.
 
     Pass `sharpness={"hem": 1, "collar": 3}` alone to set several named lines in one edit.
     Where lines overlap the sharpest value wins, independent of their order.
@@ -1555,7 +1571,9 @@ def curve_bind(  # noqa: PLR0913
     level: PositiveInt = 1,
     tolerance_m: Positive | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Bind a directed curve to an ordered point chain and refit its limit samples.
+    """Make a line of edges follow a curve: pull its points onto it, with more points along it where asked.
+
+    Bind a directed curve to an ordered point chain and refit its limit samples.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
@@ -1648,7 +1666,9 @@ def bridge_loops(  # noqa: PLR0913
     rows: PositiveInt = 2,
     all_quad: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Connect two open boundary loops on two geometries (or one when `b is None`) with a quad transition strip.
+    """Connect two open edge loops with a strip of quads, as an arm to the opening of a torso.
+
+    Connect two open boundary loops on two geometries (or one when `b is None`) with a quad transition strip.
 
     Auto-detects the closest pair of open boundary loops when `loop_a` or `loop_b` is omitted (or resolves named
     lines / ordered stable point IDs). With `all_quad=True` (default), bridges any even-sum pair of edge counts

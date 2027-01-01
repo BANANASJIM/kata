@@ -1,4 +1,4 @@
-"""Fit anatomy and edit body proportions."""
+"""Change body proportions, shape muscles, fit bones inside the body, check its open ends."""
 
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Required, TypedDict
@@ -17,7 +17,9 @@ from kata.kernels.native import body as native_body
 def structure_align(
     skin: Geometry, *, layout: Any, joints: Any, **parts: Geometry
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
-    """Fit segment bones under closed skin and carry their muscles to target joints in metres.
+    """Move bones and muscles to where the joints are now, inside the skin: each bone with its muscles.
+
+    Fit segment bones under closed skin and carry their muscles to target joints in metres.
 
     >>> from kata.core.value import Geometry
     >>> skin = Geometry.polygons([[0,0,0],[4,0,0],[0,4,0],[0,0,4]], [0,2,1,0,1,3,0,3,2,1,2,3])
@@ -106,7 +108,9 @@ def body_proportion(  # noqa: PLR0913
     respect_stiffness: bool = True,
     **parts: Geometry,
 ) -> tuple[dict[str, Geometry | Skeleton], dict[str, Any]]:
-    """Edit segment lengths, profiles, joint targets and an optional continuous skin mesh.
+    """Change body proportions: longer legs, wider shoulders, a slimmer waist, with skeleton, muscles and skin together.
+
+    Edit segment lengths, profiles, joint targets and an optional continuous skin mesh.
 
     Passing a rig reserves the output key `skeleton`; passing `skin` reserves the output key `skin`.
     When `skin` is provided, it deforms smoothly across all layout segments (using skin weights when rigged,
@@ -183,7 +187,9 @@ def cuff_check(  # noqa: PLR0913
     skeleton: Skeleton | None = None,
     symmetry_axis: Literal["x", "y", "z"] = "x",
 ) -> dict[str, Any]:
-    """Measure modular basemodel open-loop cuffs: vertex counts, planarity, edge lengths, symmetry and alignment.
+    """Check whether neck, wrist and ankle openings match, to swap heads, hands and feet: counts, flatness, symmetry.
+
+    Measure modular basemodel open-loop cuffs: vertex counts, planarity, edge lengths, symmetry and alignment.
 
     Discovers all open boundary loops automatically (labeled by protocol joints when `skeleton` is provided),
     or inspects explicitly named edge lines, point-ID chains, or edge `Selector` expressions in `cuffs`. When
@@ -238,7 +244,9 @@ class MuscleProfileSpec(TypedDict, total=False):
 def muscle_profile(
     geometry: Geometry, *, profile: MuscleProfileSpec | Mapping[str, Any]
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Shape each shell along long_axis with transverse width_axis and fixed points.
+    """Shape the bulge of a muscle along its length: thicker, flatter, a bigger belly. Its ends stay in place.
+
+    Shape each shell along long_axis with transverse width_axis and fixed points.
 
     `profile["fixed"]` accepts stable point IDs, line/landmark/face-region names, or a `Selector` expression.
     Set width_scale, depth_scale, guide_m or sections to edit the belly. Ends stay in place.
@@ -269,7 +277,9 @@ def muscle_shape(
     insertion_ids: str | Sequence[int | str] | ArrayLike | selection.Selector,
     shape: Any,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Taper a muscle between two patches of points by relative surface distance.
+    """Make a muscle, such as a biceps, taper towards the two places where it attaches.
+
+    Taper a muscle between two patches of points by relative surface distance.
 
     `origin_ids` and `insertion_ids` accept stable point IDs, line/landmark/face-region names, or `Selector`
     expressions. Supply width_axis and optional width_scale, depth_scale, guide_m and sections in shape.

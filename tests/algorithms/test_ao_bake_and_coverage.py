@@ -215,7 +215,5 @@ def test_surface_coverage_raycast_full_partial_region_and_empty() -> None:
     assert rep_far["uncovered_ratio"] == pytest.approx(1.0)
 
     # Verify registered in kata.spec() as query and steps.
-    spec = kata.spec()
-    assert "bake_ao" in spec["steps"]
-    assert "bake_attribute" in spec["steps"]
-    assert "coverage_raycast" in spec["queries"]
+    assert {kata.spec(name)["kind"] for name in ("bake_ao", "bake_attribute")} == {"step"}
+    assert kata.spec("coverage_raycast")["kind"] == "query"

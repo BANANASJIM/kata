@@ -21,9 +21,6 @@ if TYPE_CHECKING:
 
 
 def test_fair_is_registered_in_catalog() -> None:
-    catalog = kata.spec()
-    assert "fair" in catalog["steps"]
-    assert "fair" not in catalog["queries"]
     assert kata.spec("fair")["kind"] == "step"
 
 
@@ -644,9 +641,6 @@ def _sym_quad_mesh(*, id_base: int = (1 << 63) + 10) -> kata.Geometry:
 
 
 def test_symmetrize_is_registered_in_catalog() -> None:
-    catalog = kata.spec()
-    assert "symmetrize" in catalog["steps"]
-    assert "symmetrize" not in catalog["queries"]
     assert kata.spec("symmetrize")["kind"] == "step"
 
 

@@ -1803,7 +1803,6 @@ def test_uipc_and_stark_attachments_parity_fem_rigid_and_fem_fem() -> None:
 
 
 def test_soft_diagnostics_registered_exact_volume_svd_stretch_and_edge_filter() -> None:
-    assert "soft_diagnostics" in kata.spec()["queries"]
     assert kata.spec("soft_diagnostics")["kind"] == "query"
 
     # Anisotropic scaling F = diag(1.5, 0.8, 1.0): J = V/V0 = 1.2, stretches = (1.5, 1.0, 0.8).

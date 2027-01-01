@@ -10,6 +10,7 @@ import pytest
 
 import kata
 from kata.algorithms import body, deform, garment, mesh, sculpt, shape, source, surface
+from kata.core.algorithm import registered
 from tests.core import toy
 
 if TYPE_CHECKING:
@@ -71,7 +72,7 @@ def test_sculpt_pins_and_selection_weights_accept_expressions() -> None:
 
 
 def test_subd_fair_schema_matches_required_and_optional_fields() -> None:
-    schemas = kata.spec("subd_fair")["schemas"]
+    schemas = registered("subd_fair").spec["schemas"]
     fields = schemas["SubdFairSettings"]
     required = {"vertices", "fair", "hinge", "max_move_m"}
     assert fields.keys() == required | {"keep", "mirror"}

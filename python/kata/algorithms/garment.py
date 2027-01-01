@@ -1,4 +1,4 @@
-"""Pattern geometry, membrane preparation and garment inspection."""
+"""Clothes from sewing patterns: panels, seams, pleats, fabric, lining, fit."""
 
 from collections.abc import Mapping, Sequence
 from typing import Annotated, Any
@@ -26,7 +26,9 @@ def _validate_fixed(geometry: Geometry, fixed: str | Sequence[int | str] | selec
 def garment_assemble(
     *, pattern: Mapping[str, Any], weld_seams: bool = True, deliver: bool = True
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Sample panel rows in XYZ against flat rest dimensions in metres. Seams pair named interfaces.
+    """Sew a garment from flat pattern panels that you place round the body: seams, pleats, gathers, elastic.
+
+    Sample panel rows in XYZ against flat rest dimensions in metres. Seams pair named interfaces.
 
     Welding shares point IDs across panel boundaries. A welded multi-panel sheet uses its assembled
     shape for the 3D rest field. Cloth strain and mass use each panel's own flat cut.
@@ -76,7 +78,9 @@ def garment_prepare_soft(  # noqa: PLR0913
     guide_n_m: NonNegative = 0.0,
     thickness_m: NonNegative | None = None,
 ) -> tuple[dict[str, Geometry | Data], dict[str, Any]]:
-    """Prepare a membrane with panel-local rest metrics, grain springs, pleat hinges, and machine/elastic cords.
+    """Set the fabric of a garment for `soft_solve`, which drapes it: stretch, bending, weight, pleats, elastic cords.
+
+    Prepare a membrane with panel-local rest metrics, grain springs, pleat hinges, and machine/elastic cords.
 
     Pass `bodies={"cloth": parts["body"]}` to `soft_solve`. In a recipe write the `body` output to a slot and
     read it as `bodies={"cloth": kata.Live("cloth_cfg")}` so edits to the cut, fabric and gravity reach the solve.
@@ -186,7 +190,9 @@ def _location(geometry: Geometry, point: Any) -> Any:
 def garment_align(
     geometry: Geometry, target: Geometry | None = None, *, pairs: Sequence[tuple[Any, Any]]
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Fit a similarity to XYZ, point IDs, landmark names, or single-point `Selector` mappings.
+    """Move, turn and scale a garment or hat as a whole so that its markers meet places on the body.
+
+    Fit a similarity to XYZ, point IDs, landmark names, or single-point `Selector` mappings.
 
     `residual_m` is the largest pair error.
 
@@ -212,7 +218,11 @@ def garment_fold(
     folds: Mapping[str, Mapping[str, Any]],
     pinned: str | Sequence[int | str] | selection.Selector = (),
 ) -> Geometry:
-    """Displace along normals by fold depth in metres around UV polylines.
+    """Press folds or creases into cloth along lines drawn in its UV space.
+
+    Displace along normals by fold depth in metres around UV polylines. This dents or raises cloth that lies open, as
+    a crease line or a soft fold, and adds no cloth. For pleats, where the cloth lies in layers, give the panel a
+    `pleat` in `garment_assemble`.
 
     `pinned` takes stable point IDs, line/landmark/face-region names, or a `Selector` expression.
 
@@ -231,9 +241,11 @@ def garment_fold(
 
 @register(id="garment_shell")
 def garment_shell(geometry: Geometry, *, thickness_m: NonNegative) -> Geometry:
-    """Add a lining and rim. The outer sheet keeps its point and face IDs.
+    """Give finished cloth thickness: add a lining inside and a rim. The outer sheet keeps its point and face IDs.
 
-    See also: `surface.surface_shell`, `surface.surface_offset`, `shape.offset`.
+    For cloth that is folded into its final shape: in tight folds the lining is thinner, so that it does not cross
+    itself, and the rim has triangles. Every open edge is closed. To subdivide or edit the result later, to choose the
+    edges that close, or to vary the thickness, use `surface.surface_shell`, which makes quads only.
 
     >>> from kata.algorithms.garment import garment_assemble
     >>> rows = [[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]
@@ -253,10 +265,13 @@ def garment_measure(
     contacts: Sequence[Mapping[str, Any]] = (),
     **colliders: Geometry,
 ) -> dict[str, Any]:
-    """Inspect strain and self crossings. Supply the pattern for panel and sewing metrics.
-    Supply contacts by part name for clearance. Face IDs, including the two incident faces in
-    stack and thread worst pairs, work with mesh.locate. face_strain is the peak absolute principal
-    stretch error in polygon order, relative to the flat cut for pattern panels or rest otherwise.
+    """Check the fit of a garment: where the cloth is stretched or tight, crosses itself, or is in the body.
+
+    Inspect strain and self crossings. Supply the pattern for panel and sewing metrics.
+    The body counts only if `contacts` names it, as `contacts=[{"part": "body"}], body=body`.
+    Face IDs, including the two incident faces in stack and thread worst pairs, work with mesh.locate.
+    face_strain is the peak absolute principal stretch error in polygon order, relative to the flat cut for
+    pattern panels or rest otherwise.
     Unmeasured faces have None.
 
     >>> from kata import Geometry
@@ -293,7 +308,9 @@ def garment_measure(
 def garment_seam_anchors(
     geometry: Geometry, *, pattern: Mapping[str, Any], seam: str, at: Sequence[float]
 ) -> list[dict[str, Any]]:
-    """Sample a seam or interface by fractional material arc length as stable face anchors.
+    """Pick points along a seam, by a share of its length, to attach a button, lace or trim there.
+
+    Sample a seam or interface by fractional material arc length as stable face anchors.
 
     >>> from kata.algorithms.garment import garment_assemble
     >>> rows = [[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]
@@ -425,7 +442,9 @@ def draft_from_body(  # noqa: PLR0913
     seams: bool = True,
     smooth_iters: NonNegativeInt = 2,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Draft fitted panels from face regions, stable face IDs, or face `Selector` expressions with SLIM rest patterns.
+    """Make fitted clothes from the body: copy an area of skin as panels with flat sewing patterns.
+
+    Draft fitted panels from face regions, stable face IDs, or face `Selector` expressions with SLIM rest patterns.
 
     Give each disk a name in `panels` (mapping each panel name to a region name, face ID sequence, or face
     `Selector`), or pass a single region (its name is kept), face ID list, or top-level face `Selector` (named

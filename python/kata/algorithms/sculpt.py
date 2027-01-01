@@ -1,4 +1,4 @@
-"""Soft selection, sculpt brushes, curve-guided strokes and partial point holds."""
+"""Soft selection, sculpt brushes and strokes along a curve."""
 
 from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Literal, Required, TypedDict
@@ -257,7 +257,7 @@ def soft_select(  # noqa: PLR0913
     pin: PinSpec | selection.Selector | Sequence[int] | Mapping[str, Any] | None = None,
     respect_stiffness: bool = True,
 ) -> dict[str, Any]:
-    """Compute soft-selection weights in `[0, 1]` on a geometry, keyed by stable point ID.
+    """Select points with a soft falloff round a place, landmark or region, for `sculpt`; by stable point ID.
 
     Select by one of `at` (3D point), `anchor` (`{face, barycentric}`), `landmark` (name in `whole["landmarks"]`
     using `{face, triangle, barycentric}` by stable face ID), `region` (name of `face["region/<name>"]`), `faces`
@@ -319,7 +319,7 @@ def proximity_weights(  # noqa: PLR0913
     pin: PinSpec | selection.Selector | str | Sequence[int] | Mapping[str, Any] | None = None,
     respect_stiffness: bool = True,
 ) -> dict[str, Any]:
-    """Select points by distance to another surface or to a nearby fold of the same mesh.
+    """Select the points close to another mesh, or in a narrow gap, as between fingers or in a cloth fold.
 
     The result contains stable point `ids`, positive `weights` and matching `distances_m`. Pass it to `weights=`
     in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance` or
@@ -458,7 +458,7 @@ def sculpt(  # noqa: PLR0913
     transport: Literal["surface", "vertex"] = "surface",
     folds: FoldPolicySpec | Mapping[str, float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Apply one sculpt brush (`grab`, `inflate`, `smooth`, `flatten`, `pinch`, or `crease`) over weighted vertices.
+    """Sculpt with a brush, as to puff up cheeks: grab, inflate, smooth, flatten, pinch or crease chosen points.
 
     Give either `weights` (from `soft_select`, frozen by stable point ID so upstream edits keep acting on the same
     material points) or `selection` (a soft selection or a set selector such as `{"exclude": ["rim"]}`, resolved
@@ -545,7 +545,7 @@ def stroke(  # noqa: PLR0913
     transport: Literal["surface", "vertex"] = "surface",
     folds: FoldPolicySpec | Mapping[str, float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Apply a curve-guided surface sculpt stroke with radius-bounded geodesic or Euclidean falloff.
+    """Sculpt along a curve: a groove, ridge, fold or crease of a given width on a surface.
 
     Give `curve` a polyline, a `surface.curve_set` or a Geometry with named edge lines. Use `curve_name` to
     choose a line when there is more than one. A points list is a polyline, a fitted curve is sampled along
@@ -673,7 +673,9 @@ def hold_points(
     ids: Any = None,
     region: str | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Hold chosen points (and their `rest` coordinates, when present) where `reference` has them.
+    """Keep chosen points or lines still, such as a wrist ring, while the rest of the mesh is reshaped.
+
+    Hold chosen points (and their `rest` coordinates, when present) where `reference` has them.
 
     Pass `reference=kata.At(slot, step_id)` in a recipe to freeze a subset of points at an earlier step while
     letting the rest of the geometry follow upstream changes. Reports `{requested, held, missing, seam_m}` under

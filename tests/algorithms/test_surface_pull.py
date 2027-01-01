@@ -14,6 +14,7 @@ from numpy.typing import ArrayLike, NDArray
 
 import kata
 from kata.algorithms import mesh, surface, topology
+from kata.core.algorithm import registered
 
 TURN = np.linspace(0, 2 * np.pi, 24, endpoint=False)
 LEVELS = np.linspace(0, 0.3, 16)
@@ -2420,7 +2421,7 @@ def test_subd_measure_at_and_subd_curves_prefix_and_selectors() -> None:
         surface.subd_measure(tagged, at={"point": True})
     with pytest.raises(TypeError, match="integer IDs"):
         surface.subd_measure(tagged, at={"face": True})
-    assert {"SubdProbeSpec", "Selector"} <= set(kata.spec("subd_measure")["schemas"])
+    assert {"SubdProbeSpec", "Selector"} <= set(registered("subd_measure").spec["schemas"])
 
     # subd_curves: bare str lines, 'region/' prefix in lines & tolerance_m, and collision error.
     one_bare = surface.subd_curves(tagged, "mid", tolerance_m={"default": 0.001, "region/low": 0.002})

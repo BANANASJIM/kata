@@ -1,4 +1,4 @@
-"""Eye, brow and mouth rigs, facial layers and measurements."""
+"""Eyes, eyelids, gaze, brows, mouth, teeth and tongue."""
 
 import base64
 import math
@@ -118,7 +118,7 @@ def eye_rig(
     joints: Mapping[str, str] | None = None,
     **supports: Geometry,
 ) -> tuple[dict[str, Geometry | Skeleton | Data], dict[str, Any]]:
-    """Make the eyelids of a face blink, smile and follow the gaze, and give it joints for the eyes.
+    """Make the eyelids blink, smile and follow the gaze, and give the face joints for the eyes.
 
     The face needs an open eye on each side with the landmarks `eye.L.inner`, `eye.L.outer`, `eye.R.inner` and
     `eye.R.outer` on its rim (`mesh.set_landmarks`). Nothing else has to be given. A `skeleton` has `head` where the
@@ -259,7 +259,7 @@ def brow_rig(
     brows: Mapping[str, Line | None] | None = None,
     cheek_lift: bool = True,
 ) -> tuple[dict[str, Geometry | Data], dict[str, Any]]:
-    """Move the brow ridges and cheeks while holding the eye rims still.
+    """Make a face raise, lower and frown its brows, and lift its cheeks, while the eye rims stay still.
 
     Mark `brow.L.inner`, `brow.L.mid`, `brow.L.outer` and their right counterparts, or name open edge
     regions `brow.L` and `brow.R`. Alternatively give `brows={"rest": line}` from the inner end to the tail
@@ -780,7 +780,9 @@ def mouth_rig(  # noqa: PLR0913
     joints: Mapping[str, str] | None = None,
     keep_existing: bool = True,
 ) -> tuple[dict[str, Geometry | Skeleton | Data], dict[str, Any]]:
-    """Seal the resting lip profile, tag mouth curves, and author VRM 1.0 viseme and expression morphs.
+    """Make the mouth open and talk: seal the lips at rest and make visemes and mouth expressions as morphs.
+
+    Seal the resting lip profile, tag mouth curves, and author VRM 1.0 viseme and expression morphs.
 
     Locates the mouth opening from explicit edge regions (`region/mouth.upper` and `region/mouth.lower`, or
     `region/mouth_rim`), an `opening` selector, or corner landmarks (`mouth.R`/`mouth.L` or
@@ -899,7 +901,9 @@ def mouth_layers(  # noqa: PLR0913
     tessellation: str | Mapping[str, Any] | None = None,
     joints: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
-    """Build all-quad oral cavity, stylized upper/lower dental arches, and tongue anchored to `whole["mouth"]`.
+    """Build the inside of the mouth: teeth, tongue and the cavity behind the lips.
+
+    Build all-quad oral cavity, stylized upper/lower dental arches, and tongue anchored to `whole["mouth"]`.
 
     Generates clean quad-topology meshes with non-overlapping UVs, regions (`mouth.cavity`, `mouth.teeth_upper`,
     `mouth.teeth_lower`, `mouth.tongue`), skinning to `head` and `jaw`, and synchronized viseme morphs. Automatically
@@ -964,7 +968,7 @@ def eye_layers(  # noqa: PLR0913
     joints: Mapping[str, str] | None = None,
     **supports: Geometry,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
-    """Build the eye behind the lids of a face from `eye_rig`: iris, pupil, highlight, cornea, white, inner lid, shadow.
+    """Build an eye in layers behind the lids: white, iris, pupil, highlight, cornea, inner lid, shadow.
 
     The face knows its design from `eye_rig`. `design` changes keys of it for these layers alone, such as `glints`; one
     the lids go by too is changed with `eye_rig`. Choose `roles` one by one, or the `groups`
@@ -1025,7 +1029,9 @@ def face_measure(  # noqa: PLR0913
     joints: Mapping[str, str] | None = None,
     pitch_deg: Finite | None = 15.0,
 ) -> dict[str, Any]:
-    """Measure an explicit rig, optionally sampling expression closures and iris travel.
+    """Measure a rigged face: how far eyes and mouth open, and how far the iris travels.
+
+    Measure an explicit rig, optionally sampling expression closures and iris travel.
 
     >>> from kata import Geometry
     >>> marks = {"mouth.upper": dict(face=0, triangle=1, barycentric=[0, 0, 1]),
@@ -1233,7 +1239,7 @@ def eye_gaze(  # noqa: PLR0913
     joints: Mapping[str, str] | None = None,
     pitch_scale_deg: Positive | None = None,
 ) -> Data:
-    """Turn the eyes by degrees or aim at a world point, blink, smile, and take the lids along.
+    """Make the eyes look left, right, up, down or at a point, blink and smile, and take the lids along.
 
     `expressions` is the table from `eye_rig`; without it only the joints turn. Pass the pose to `rig.pose_skeleton` and
     then to `skin.pose_skin` for every part, which moves each morph of the names in it. `blink` is one number or `(left,
@@ -1470,7 +1476,7 @@ def eye_fit(  # noqa: PLR0913
     corners: Sequence[Sequence[float]] | None = None,
     prior: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Read an eye off a drawing: lids traced in pixels from the inner to the outer corner, and boxes around its parts.
+    """Trace an eye from a drawing or concept art, to build that eye: lids traced in pixels, and boxes around its parts.
 
     `trace` has them in opening widths. With `corners`, where the inner and the outer corner of that eye are in the head
     in metres, `lids` has the resting lids for `eye_rig`. With a design as `prior`, `design` is that one with what the

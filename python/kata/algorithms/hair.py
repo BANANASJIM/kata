@@ -1,4 +1,4 @@
-"""Anime hair guide construction, closed-section card sweeping, continuous canopy detachment, and rail lofting."""
+"""Hair meshes from guide curves: locks, caps that split into locks, flat pieces."""
 
 import hashlib
 import itertools
@@ -354,7 +354,9 @@ def _mirrored_guide(spec: Mapping[str, Any], _name: str) -> dict[str, Any]:
 
 @register(id="hair_guides")
 def hair_guides(*, guides: Mapping[str, Mapping[str, Any] | None], mirror: bool = False) -> Geometry:
-    """Build directed-tree edge-curve `Geometry` IR with standard curve attributes and region masks.
+    """Draw hair by its center lines: named guide curves with points, width and twist, for bangs, side locks, back.
+
+    Build directed-tree edge-curve `Geometry` IR with standard curve attributes and region masks.
 
     Each named guide specifies `points` (at least 2 for roots, or 1+ when branching from `parent` at
     `branch_at`), optional `width`, `thickness` in metres, `twist` (degrees), and `normal` (outward reference normal).
@@ -583,7 +585,9 @@ def hair_cards(  # noqa: PLR0913
     custom_closed: bool = True,
     custom_creases: Sequence[NonNegativeInt] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Sweep directed-tree edge-curve `Geometry` IR into anime hair cards with manifold Y-splits and dual UV.
+    """Make hair: turn guide curves into solid anime locks with a section shape, tips and UVs.
+
+    Sweep directed-tree edge-curve `Geometry` IR into anime hair cards with manifold Y-splits and dual UV.
 
     A card runs along a smooth curve through the guide points. It gets more rings where the curve turns by more than
     `max_turn_deg` from one to the next, down to a twentieth of its width apart. `max_turn_deg=None` sweeps straight
@@ -732,7 +736,9 @@ def hair_canopy(  # noqa: PLR0913
     custom_closed: bool = True,
     custom_creases: Sequence[NonNegativeInt] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Sweep a canopy that splits into locks at `split_u` and check it against optional `body` and `cover` surfaces.
+    """Make a smooth hair cap over the head that splits into separate locks lower down, as for a bob or bangs.
+
+    Sweep a canopy that splits into locks at `split_u` and check it against optional `body` and `cover` surfaces.
 
     As in `hair_cards`, check the middle and both edges of each strand against `body` underneath and
     `cover` above. These checks populate `report["warnings"]` and, with a cover, `report["cover"]`.
@@ -862,7 +868,9 @@ def hair_sheet(  # noqa: PLR0913
     custom_closed: bool = True,
     custom_creases: Sequence[NonNegativeInt] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Loft two edge rails and an optional third crest rail for varying thickness and ridge position.
+    """Make a lock or flat piece of hair between a left and a right edge curve, with or without a third for its crest.
+
+    Loft two edge rails and an optional third crest rail for varying thickness and ridge position.
 
     Give `pairs` by guide name or zero-based chain index. A name must mark exactly one whole edge chain.
     Without `pairs`, consecutive chains form pairs. Specify groups explicitly if the number of chains

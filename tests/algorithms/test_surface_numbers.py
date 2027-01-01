@@ -9,6 +9,7 @@ import pytest
 
 import kata
 from kata.algorithms import surface
+from kata.core.algorithm import registered
 
 
 @pytest.fixture
@@ -96,10 +97,10 @@ def test_boolean_loft_counts_and_stations_are_refused(*, flag: bool | np.bool_) 
 
 def test_surface_ranges_in_specs_and_recipes(tmp_path: Path, grid: kata.Geometry) -> None:
     assert kata.spec("curve_sample")["parameters"]["t"]["range"] == "[0, 1]"
-    assert kata.spec("curve_set")["schemas"]["GuideCurve"]["tolerance_m"]["range"] == "> 0"
+    assert registered("curve_set").spec["schemas"]["GuideCurve"]["tolerance_m"]["range"] == "> 0"
     assert kata.spec("surface_trace_guides")["parameters"]["detach_u"]["range"] == "(0, 1]"
-    assert kata.spec("surface_settle")["schemas"]["SettleContactSpec"]["reach"]["range"] == ">= 0"
-    assert kata.spec("subd_fit")["schemas"]["SubdStageSpec"]["tangent"]["range"] == "[0, 1]"
+    assert registered("surface_settle").spec["schemas"]["SettleContactSpec"]["reach"]["range"] == ">= 0"
+    assert registered("subd_fit").spec["schemas"]["SubdStageSpec"]["tangent"]["range"] == "[0, 1]"
     settings = {"stages": [{"tangent": 0}, {"tangent": 1.1}]}
     with pytest.raises(ValueError, match=r"settings.stages\[1\].tangent.*subd_fit") as direct:
         surface.subd_fit(grid, settings=settings)

@@ -11,6 +11,7 @@ import pytest
 import kata
 from kata import Data, Geometry, Live
 from kata.algorithms import shape, simulate, source
+from kata.core.algorithm import registered
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -27,9 +28,9 @@ def _fold() -> Geometry:
 
 
 def test_live_signed_hinge_schema_and_material() -> None:
-    spec = kata.spec("oriented_hinges")
+    spec = registered("oriented_hinges").spec
     assert spec["inputs"]["geometry"]["type"] == ["Geometry"]
-    assert spec["returns"] == "kata.core.value.Data"
+    assert spec["returns"] == "Data"
     geometry = _fold().replace(point={"bending_scale": [1, 3, 9, 9]})
     cfg = simulate.oriented_hinges(geometry, bending_nm=0.01, body={"bending_regions": {"base": 3}})
     assert isinstance(cfg, Data)

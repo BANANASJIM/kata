@@ -584,7 +584,7 @@ def _validate_ids(
 
 @dataclass(frozen=True, eq=False)
 class Geometry:
-    """Points, corners, faces and edges, each with named attribute columns, and attributes of the whole.
+    """The data type of a mesh or curve: points, corners, polygon faces and edges, with columns of attributes on each.
 
     A face is `size` consecutive corners; a corner names its `point`. Points and faces carry a stable `id`.
     """
@@ -618,7 +618,7 @@ class Geometry:
         point_ids: Any = None,
         face_ids: Any = None,
     ) -> Geometry:
-        """Build a polygon `Geometry` from `(N, 3)` `positions`, flat or nested `corners` indices, and `sizes`.
+        """Make a mesh from arrays: `(N, 3)` `positions`, flat or nested `corners` indices, and `sizes`.
 
         `sizes` may be a scalar (default `3` for triangles, `4` for quads) or a per-face corner-count sequence.
         `point_ids` and `face_ids` default to `0..N-1` `uint64` row numbers.
@@ -642,7 +642,7 @@ class Geometry:
         )
 
     def replace(self, **changes: Mapping[str, Any]) -> Geometry:
-        """A geometry with some attributes set; an attribute given as None is removed."""
+        """Set or remove attributes of a mesh, such as positions, colors or UVs; None removes one."""
         return Geometry(
             **{name: _merged(getattr(self, name), change) for name, change in changes.items()},
             **{name: getattr(self, name) for name in (*standard.ELEMENTS, "whole") if name not in changes},
@@ -667,7 +667,7 @@ class Geometry:
 
 @dataclass(frozen=True, eq=False)
 class Skeleton:
-    """A table of joints: names, and a column per property, as the standard's `joint` table lists them.
+    """How bones are stored: joint names, and a column per property, as the standard's `joint` table lists them.
 
     `parent` and `follow` are rows of other joints, -1 for none; `translation`, `rotation` (quaternion) and `scale`
     are the rest pose relative to the parent.
@@ -706,7 +706,7 @@ class Skeleton:
 
 @dataclass(frozen=True, eq=False, init=False)
 class Image:
-    """Pixels as height by width by channels, in a named color space."""
+    """How a texture or picture is stored: an array of pixels, height by width by channels, in a named color space."""
 
     _pixels: _Slot
     colorspace: str
@@ -734,7 +734,7 @@ class Image:
 
 @dataclass(frozen=True, eq=False)
 class Data:
-    """Plain data that JSON can hold, with named arrays beside it."""
+    """Settings and other plain data that JSON can hold, with named arrays beside it, such as a material or a pose."""
 
     value: Any = None
     arrays: Arrays = field(default_factory=dict)
@@ -752,7 +752,7 @@ class Data:
         return f"Data({', '.join(parts)})"
 
     def to_plain(self) -> Any:
-        """Return a mutable plain-Python copy of `self.value` (dicts and lists) safe for JSON and export APIs."""
+        """Get the content of a `Data` as plain dicts and lists that you may change or write as JSON."""
         return _thaw_plain(self.value)
 
     def _pack(self) -> tuple[dict[str, Any], Mapping[str, _Slot]]:

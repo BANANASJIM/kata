@@ -194,7 +194,7 @@ def pick_point(slot: str, geometry: Geometry, prim: int, position: list[float], 
 
 @dataclass(frozen=True, eq=False)
 class Picture:
-    """One drawing: channel images, camera, look, drawn geometry, PNG bytes and renderer report.
+    """What a render contains: the image, depth, normals and IDs of one drawing, its camera, look and report.
 
     `images` holds `color` (`uint8` RGBA composited onto the opaque `background`, so alpha is always 255),
     `mask` (`bool` `(H, W)`, True on foreground geometry and False on background), `id` (`int32` `[part, prim]`,
@@ -210,12 +210,12 @@ class Picture:
     report: Data
 
     def save(self, file: str | Path) -> None:
-        """Write the displayed image (`present` when configured, else `color`) as a PNG, its captions below it."""
+        """Write a render to a PNG file, its captions below it (`present` when configured, else `color`)."""
         with open(file, "wb") as out:  # noqa: PTH123
             out.write(self.png)
 
     def pick(self, x: int, y: int) -> dict[str, Any] | None:
-        """What the pixel shows: slot, face stable ID (None for faceless curves), point stable IDs, position and depth.
+        """Tell what you clicked in a render: slot, face ID (None for curves), point IDs, position and depth at a pixel.
 
         `regions` has the names of the face regions there and `lines` the nearest named lines, with how far they are in
         metres. None where the pixel shows no geometry. See also: `mesh.locate`, which looks up faces by their IDs.
@@ -232,7 +232,7 @@ class Picture:
     def points_at(
         self, mm: ArrayLike, *, edge: bool = False, also: tuple[Picture, ArrayLike] | None = None
     ) -> NDArray[np.float64]:
-        """The points of the scene at `(right, up)` millimetres of the grid that `look={"grid": True}` draws.
+        """Get 3D points from places read off a render: `(right, up)` millimetres of the grid of `look={"grid": True}`.
 
         Read places off such a picture and give one pair or many, as `picture.points_at([(34, 77), (28, 70)])`: the
         result has a world point for each, ready for `surface.curve_trace`, `curve_fit` or `surface_rings`.
@@ -272,7 +272,7 @@ class Picture:
         return points.reshape(*places.shape[:-1], 3)
 
     def parts_at(self, mm: ArrayLike, *, edge: bool = False) -> list[str | None]:
-        """The slots of the parts that `points_at` puts these places on, None where there is none.
+        """Tell which part is at places read off a render with a grid, as `points_at` takes them, or None.
 
         With `edge=True` these are the parts whose edges they are, such as the lashes or the lid.
         """
@@ -1237,7 +1237,9 @@ def render(
     look: Data | Mapping[str, Any] | None = None,
     size: tuple[int, int] | None = None,
 ) -> Picture:
-    """Draw the Geometry values from `camera` with `look`.
+    """Show a model: draw a picture of it from a camera, shaded, as wireframe, or colored by weights, regions or data.
+
+    Draw the Geometry values from `camera` with `look`.
 
     `values` may be a mapping of slot paths to values or a `Character`. Both polygon meshes and faceless
     edge-curve `Geometry` values (`edge["point"]` non-empty, no faces) are rendered; faceless edge curves expand
@@ -1247,6 +1249,10 @@ def render(
     any of `only`, `hide`, `cull`, `clip`, `cage`, `names`, `grid`, `backdrop`, `morphs`, `shader`, `normals`,
     `attribute`, `group_by`, `colormap`, `range`, `lighting`, `outline`, `shadows`, `msaa`, `present`, `frames`, `base`,
     `background`, `backend`, `materials`, `images`, `assign`, `wireframe`, `poles`, `uv_set` and `checker_tiles`.
+
+    `look["shader"]` is one of `"hybrid"` (default), `"clay"`, `"flat"`, `"toon"`, `"cel"`, `"pbr"`, `"mtoon"`,
+    `"matcap"`, `"zebra"`, `"backface"`, `"polygroup"`, `"attribute"`, `"uv_checker"` or `"debug.<channel>"`. The end
+    of this text says what they show.
 
     `morphs` draws a shape other than the rest shape: `{"mouth.aa": 1.0, "eye.blink": 0.5}` moves every part that has a
     morph of that name, by that weight, and leaves the others. A name that no part has is in the report's `warnings`.
@@ -1309,7 +1315,7 @@ def render(
     16). The long orange arm points along +U and the short green arm along +V. Set `uv_set` to a corner column name
     (default `"uv"`). Parts without that column appear gray.
 
-    Built-in `look["shader"]` names: `"hybrid"` (default), `"clay"`, `"flat"`, `"toon"`, `"backface"` (triangle
+    What the shaders show: `"backface"` (triangle
     winding and normal-inversion diagnostic: front faces cool blue, back faces crimson, front faces whose stored
     shading normal opposes geometric normal amber), `"zebra"` (reflection-stripe
     continuity diagnostic), `"matcap"` (procedural view-space glossy studio MatCap for surface continuity and normal
