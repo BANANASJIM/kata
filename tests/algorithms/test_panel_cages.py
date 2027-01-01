@@ -61,3 +61,14 @@ def test_hem_eases_off_at_a_tight_turn() -> None:
     )
     rolled, _ = surface.surface_shell(ring, thickness_m=0.0001, roll_m=0.001)
     np.testing.assert_allclose(rolled.point["position"][:8], ring.point["position"], atol=1e-8)
+
+
+@pytest.mark.parametrize("name", ["front", "lining", "rim"])
+def test_shell_keeps_a_panel_name(name: str) -> None:
+    rows = [[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], [[0.0, 1.0, 0.0], [1.0, 1.0, 0.0]]]
+    g, _ = surface.surface_panels({name: {"rows": rows}}, quads=True)
+    shell, report = surface.surface_shell(g, thickness_m=0.001)
+    assert report["regions"][name] == "shell." + name
+    assert shell.face["region/" + name].all()
+    assert shell.face["region/shell." + name].sum() == (4 if name == "rim" else 1)
+    assert report["limit"]["front"]["min_mm"] > 0

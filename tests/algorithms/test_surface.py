@@ -579,9 +579,10 @@ def test_surface_shell_rim_regions_ids_and_limit() -> None:
     with pytest.raises(ValueError, match="positive"):
         surface.surface_shell(zero_scale, thickness_m=0.05, scale="t")
 
-    # Reject input that already owns front/lining/rim region.
+    # Both names for the same region are already occupied.
+    taken = cage.replace(face={"region/front": [True] * 4, "region/shell.front": [False] * 4})
     with pytest.raises(ValueError, match="free region"):
-        surface.surface_shell(shell, thickness_m=0.01)
+        surface.surface_shell(taken, thickness_m=0.01)
 
 
 def test_clearance_untouched_ids_region_and_morph_transport() -> None:

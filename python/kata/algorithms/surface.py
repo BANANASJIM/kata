@@ -2507,9 +2507,11 @@ def surface_shell(  # noqa: PLR0913
     roll_m: NonNegative = 0.0,
     seams_m: Mapping[str, NonNegative] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Give a sheet thickness: an inner side and a closed rim, as for a collar, armor or a hat.
+    """Give a sheet or mesh thickness: an inner side and a closed rim, as for a jacket, collar, armor or hat.
 
-    Thicken a polygon cage inward by `thickness_m` into a manifold shell with front, lining and rim regions.
+    Thicken a polygon cage inward by `thickness_m`. The generated face regions are `front`, `lining` and
+    `rim`. An input panel keeps its name: if `front` is taken, the new region is `shell.front`, and likewise
+    for the other two. The report gives the generated names in `regions`. Edge names never conflict.
 
     Optional `scale` names a positive scalar point attribute multiplying `thickness_m`. Optional `rim`
     names the lines, lists the pairs of stable point IDs, or gives an edge `Selector` for the boundary edges to close
@@ -2533,10 +2535,28 @@ def surface_shell(  # noqa: PLR0913
     if roll_m or seams_m:
         cage = _roll_edges(cage, pairs, thickness=thickness_m, height=roll_m, seams=seams_m or {}, scale=scale)
         scale = "_hem_scale"
+    regions = {}
+    swaps = {}
+    for name in ("front", "lining", "rim"):
+        regions[name] = name
+        key = "region/" + name
+        if key in cage.face:
+            regions[name] = "shell." + name
+            other = "region/" + regions[name]
+            if other in cage.face:
+                msg = f"shell needs a free region named {name} or {regions[name]}"
+                raise ValueError(msg)
+            swaps[key] = other
+    # The thickness measurement uses the canonical names on both sides.
+    if swaps:
+        cage = cage.replace(face={**dict.fromkeys(swaps), **{other: cage.face[key] for key, other in swaps.items()}})
     mesh, report = native.surface_shell(packing.from_geometry(cage), thickness_m, scale=scale, rim=pairs)
+    report["regions"] = regions
     shell = packing.to_geometry(mesh, cage.whole)
     if roll_m or seams_m:
         shell = shell.replace(point={"_hem_scale": None})
+    if swaps:
+        shell = shell.replace(face={k: shell.face[v] for a, b in swaps.items() for k, v in ((a, b), (b, a))})
     lines = [name for name in shell.edge if name.startswith(selection.REGION_PREFIX)]
     outer = np.isin(shell.point["id"], cage.point["id"])[shell.edge["point"]].all(axis=1) if lines else None
     return shell.replace(edge={name: shell.edge[name] & outer for name in lines}), report
