@@ -419,17 +419,34 @@ def test_pieces_that_pass_through_each_other_elsewhere_change_nothing() -> None:
     assert report["regions"]["unmarked"].get("beside", 0) == 0
 
 
-@pytest.mark.parametrize("slips", [False, True])
-def test_a_curve_can_slip_between_walls_closer_than_a_cage_row(*, slips: bool) -> None:
-    cage = _slab((30, 40, 1.2), 9, 13)
-    plate = _slab((30, 40, 0.4), 31, 21)
+@pytest.mark.parametrize("tolerance", [None, 1e-4])
+@pytest.mark.parametrize(("thickness", "depth"), [(0.4, 0), (0.6, 0), (1, 0.35), (2.4, 0.25), (0.4, 0.65)])
+def test_a_curve_can_slip_between_walls_closer_than_a_cage_row(
+    thickness: float, depth: float, tolerance: float | None
+) -> None:
+    cage = _slab((30, 40, max(1.2, thickness * 1.3)), 9, 13)
+    plate = _slab((30, 40, thickness), 31, 21)
     y = np.linspace(-20, 20, 41)
-    z = np.interp(y, [5, 8], [0.2, -0.2]) if slips else np.full_like(y, 0.2)
+    z = np.interp(y, [5, 8], [thickness / 2, thickness * (depth - 0.5)])
     front = np.c_[np.full_like(y, 15), y, z] / 1e3
     ids = cage.point["id"].reshape(13, -1)
     curves = {"front": {"points": front.tolist(), "start": ids[:, 8]}}
-    settings = {"backend": "cpu", "curves": curves, "tolerance_m": 1e-4}
+    settings: dict[str, Any] = {"backend": "cpu", "curves": curves}
+    if tolerance is not None:
+        settings["tolerance_m"] = tolerance
     laid, report = surface.subd_fit(cage, plate, settings=settings)
-    assert any("slip to the wall" in word for word in report["warnings"]) == slips
+    assert any("slip to the wall" in word for word in report["warnings"]) == (depth < 0.5)
     skin = surface.subd_evaluate(laid, level=2)[0].point["position"][: ids.size].reshape(13, -1, 3)
     assert skin[:, 8, 2].min() > 0
+
+
+def test_an_isolated_dip_inside_both_wall_tolerances_keeps_the_guide() -> None:
+    cage = _slab((30, 40, 1.2), 9, 13)
+    plate = _slab((30, 40, 0.25), 31, 21)
+    y = np.linspace(-20, 20, 41)
+    z = np.full_like(y, 0.125)
+    z[12] = -0.1
+    front = np.c_[np.full_like(y, 15), y, z] / 1e3
+    curves = {"front": {"points": front.tolist(), "start": cage.point["id"].reshape(13, -1)[:, 8]}}
+    _, report = surface.subd_fit(cage, plate, settings={"backend": "cpu", "curves": curves})
+    assert not any("slip to the wall" in word for word in report["warnings"])
