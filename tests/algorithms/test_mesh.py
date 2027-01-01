@@ -3863,3 +3863,26 @@ def test_crossing_locations_name_both_panels_and_sides_in_stable_face_order() ->
     assert pair[0] == {"regions": ["cuff", "lining"], "min_m": [0, 0, -1], "max_m": [2, 0, 1]}
     assert pair[1]["regions"] == ["flap"]
     assert mesh.intersecting_pairs(parts, detail=True, max_pairs=0)["pairs"]["coat", "tab"]["locations"] == []
+
+
+def test_find_lines_tells_which_lines_go_round_a_place() -> None:
+    points = [[x, y, z] for y in range(4) for x, z in ((0, 0), (2, 0), (2, 2), (0, 2))]
+    faces = [
+        [4 * y + k, 4 * y + (k + 1) % 4, 4 * y + 4 + (k + 1) % 4, 4 * y + 4 + k] for y in range(3) for k in range(4)
+    ]
+    g = kata.Geometry.polygons(points, faces, 4)
+    for y in range(4):
+        g, _ = mesh.tag_region(g, f"ring{y}.L", line=[4 * y + k for k in range(4)], closed=True)
+    g, _ = mesh.tag_region(g, "seam", line=[0, 4, 8, 12])
+    found = mesh.find_lines(g, near=[1, 2.1, 1], closed=True, limit=2)
+    assert [line["name"] for line in found] == ["ring2.L", "ring3.L"]
+    assert found[0] == {
+        "name": "ring2.L",
+        "closed": True,
+        "middle": [1, 2, 1],
+        "width_m": round(2 * 2**0.5, 4),
+        "distance_m": 0.1,
+    }
+    assert mesh.find_lines(g, near="ring1.L")[0]["name"] == "ring1.L"
+    assert [line["name"] for line in mesh.find_lines(g, closed=False)] == ["seam"]
+    assert [line["name"] for line in mesh.find_lines(g, names="*.L")] == [f"ring{y}.L" for y in range(4)]

@@ -72,10 +72,33 @@ def test_a_step_inside_a_use_is_revised_by_its_id(lib: kata.Library) -> None:
     again = moved.revise({"left/lift": {"delta": 1}, "right/lift": {"delta": 2}})
     assert (toy.xs(again["rider"]), toy.xs(again["R/rider"])) == ([2, 12], [3, 13])
     assert len(again.recipe.get("left").changes) == 1  # type: ignore[union-attr]
-    with pytest.raises(kata.Refused, match="no step 'drop' of its own; it has"):
+    with pytest.raises(kata.Refused, match="has no step 'drop'; it has"):
         c.revise("left/drop", delta=1)
     with pytest.raises(kata.Refused, match="data input"):
         c.revise("left/follow", support="body")
+
+
+def test_a_step_in_a_recipe_inside_a_recipe_is_revised_by_its_whole_id(lib: kata.Library, tmp_path: Path) -> None:
+    c = kata.Character(lib).apply(load, "body", id="body", value=toy_host(lib))
+    c = c.use(_shared(lib), id="pair", outer={"host": "body"})
+    c = c.apply(toy.shift, "rider", id="more", delta=10)
+    outer = c.share("nest", **toy.ABOUT)
+    nested = kata.Character(lib).use(outer, id="n")
+    moved = nested.revise("n/pair/lift", delta=3).revise("n/more", delta=20)
+    assert toy.xs(moved["rider"]) == [24, 34]
+    again = moved.revise("n/pair/lift", delta=5)
+    assert toy.xs(again["rider"]) == [26, 36]
+    assert again.parameters("n/pair/lift") == {"delta": 5}
+    kata.save(again, tmp_path / "again")
+    assert toy.xs(kata.open(tmp_path / "again", lib)["rider"]) == [26, 36]
+    with pytest.raises(kata.Refused, match=r"pair, used as 'pair', has no step 'drop'; it has \['rider', 'lift'"):
+        nested.revise("n/pair/drop", delta=1)
+
+
+def test_a_step_of_the_character_may_have_the_id_of_a_use_in_front(lib: kata.Library) -> None:
+    c = kata.Character(lib).apply(load, "body", id="body", value=toy_host(lib))
+    c = c.use(_shared(lib), id="left", outer={"host": "body"}).apply(toy.shift, "rider", id="left/extra", delta=1)
+    assert toy.xs(c.revise("left/extra", delta=4)["rider"]) == [5, 15]
 
 
 @pytest.fixture

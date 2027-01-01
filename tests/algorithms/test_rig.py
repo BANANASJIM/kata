@@ -398,11 +398,21 @@ def test_joints_on_lines_of_a_part_and_of_its_other_side() -> None:
         ({"points": ["body", "low.L"], "toward": [1, 0, 0]}, "toward and share together"),
         ({"points": ["body", "low.L"], "point": [0, 0, 0]}, "takes one of"),
         ({"points": ["body", "low.K"]}, "did you mean 'low"),
+        ({"points": "low.L"}, "takes the part and what is on it"),
+        ({"points": ["body", "low.L"], "toward": [0, 0, 0], "share": 1}, "toward is a direction"),
+        ({"joint": "b"}, r"not there yet; joints so far: \['root'\]"),
+        ({"landmark": ["body", "navel"]}, "has no landmark 'navel'"),
     ],
 )
 def test_an_anchor_says_what_it_lacks(place: rig.Anchor, told: str) -> None:
     with pytest.raises(ValueError, match=told):
-        rig.append_chains(chains=[[("a", place)]], body=_plate())
+        rig.append_chains(chains=[[("root", [0, 0, 0]), ("a", place)]], body=_plate())
+
+
+def test_an_anchor_can_be_at_a_joint_before_it() -> None:
+    between: rig.Anchor = {"mix": [({"joint": "a"}, 0.5), ({"joint": "b"}, 0.5)]}
+    s = rig.append_chains(chains=[[("a", [0, 0, 0]), ("b", [0, 4, 0]), ("c", between)]])
+    np.testing.assert_allclose(rig.world_matrices(s)[2, :3, 3], [0, 2, 0])
 
 
 def test_helper_joints_turn_half_as_far_on_both_sides() -> None:

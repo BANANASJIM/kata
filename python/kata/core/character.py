@@ -395,6 +395,11 @@ def tell(what: str, news: Iterable[str]) -> None:
     )
 
 
+def _holding(entries: Iterable[Step | Use], id: str) -> Use | None:
+    """The use that the step `id` is inside of, by the ID in front of it."""
+    return next((entry for entry in entries if isinstance(entry, Use) and id.startswith(f"{entry.id}/")), None)
+
+
 @dataclass(frozen=True, eq=False, init=False)
 class Character:
     """Start and edit a character: a recipe of steps that you add to, change or undo. Each edit gives a new Character.
@@ -994,10 +999,11 @@ class Character:
         """Change the parameters of an earlier step; what depends on it is made again. Several at once as a mapping:
         `c.revise({"shell": {"curves": curves}, "locks": {"strips": strips}})`.
 
-        A step that came with a shared recipe goes by the ID of its use and its own, as `"rig/arms"`, and only this
-        character changes. `kata.spec("body.rig", library=c.library)` lists the steps of one with their parameters. A
-        parameter is replaced as a whole. To change one entry of a mapping, give all of it:
-        `rows={**c.parameters("rig/arms")["rows"], "forearm.L": 4}`.
+        A step that came with a shared recipe goes by the ID of its use and its own, as `"body/smooth"`, or those of all
+        the uses it is inside of, and only this character changes. `kata.spec("body.start", library=c.library)` lists
+        the steps of a recipe, `c.steps` all of a character with their whole IDs, and `c.parameters(id)` the settings of
+        one. A parameter is replaced as a whole. To change one entry of a mapping, give all of it:
+        `rows={**c.parameters("arms")["rows"], "forearm.L": 4}`.
         """
         self._require_editable("revise")
         changes = {id: parameters} if isinstance(id, str) else id
@@ -1009,11 +1015,17 @@ class Character:
             raise Refused(message)
         recipe = self.recipe
         for name, given in changes.items():
-            used = next((e for e in recipe.entries if isinstance(e, Use) and name.startswith(f"{e.id}/")), None)
+            own = any(entry.id == name for entry in recipe.entries)
+            used = None if own else _holding(recipe.entries, name)
             if used is None:
                 recipe = recipe.revise(name, parameters=self._revised(name, given))
             else:
-                recipe = recipe.revise(used.id, changes=self._revised_inside(used, name, given))
+                step = next((step for step in self.steps if step.id == name), None)
+                if step is not None:
+                    self._check_revision(name, step, given)
+                updates = {key: self._parameter(value) for key, value in given.items()}
+                inside = self._changes_inside(used, name.removeprefix(f"{used.id}/"), updates)
+                recipe = recipe.revise(used.id, changes=inside)
         try:
             return self.changed(recipe, op="revise", id=", ".join(changes))
         except Failed as error:
@@ -1254,20 +1266,24 @@ class Character:
         updates = {name: self._parameter(given) for name, given in parameters.items()}
         return {**entry.parameters, **updates}
 
-    def _revised_inside(self, used: Use, id: str, parameters: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
-        """The changes of a use with parameters of one of its steps given anew."""
-        inner = id.removeprefix(f"{used.id}/")
-        own = [item["id"] for item in self.library.get(used.recipe, used.version).content["entries"]]
-        step = next((step for step in self.steps if step.id == id), None)
-        if inner not in own or step is None:
-            message = f"{used.recipe} has no step {inner!r} of its own; it has {own}"
+    def _changes_inside(self, used: Use, inner: str, updates: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
+        """The changes of a use with parameters of one of its steps given anew, at any depth."""
+        content = self.library.get(used.recipe, used.version).content
+        entries = Recipe.from_json(content).entries
+        deeper = None if any(entry.id == inner for entry in entries) else _holding(entries, inner)
+        target = inner if deeper is None else deeper.id
+        if target not in {entry.id for entry in entries}:
+            message = f"{used.recipe}, used as {used.id!r}, has no step {inner!r}; it has {[e.id for e in entries]}"
             raise Refused(message)
-        self._check_revision(id, step, parameters)
-        none: Mapping[str, Any] = {"parameters": {}}
-        before = next((change for change in used.changes if change.get("revise") == inner), none)
-        given = {name: self._parameter(value) for name, value in parameters.items()}
-        rest = tuple(change for change in used.changes if change is not before)
-        return (*rest, {"revise": inner, "parameters": {**before["parameters"], **given}})
+        before: Mapping[str, Any] = next((change for change in used.changes if change.get("revise") == target), {})
+        change = {"revise": target, "parameters": before.get("parameters", {})}
+        nested = before.get("changes", ())
+        if deeper is None:
+            change["parameters"] = {**change["parameters"], **updates}
+        else:
+            nested = self._changes_inside(replace(deeper, changes=nested), inner.removeprefix(f"{target}/"), updates)
+        rest = tuple(item for item in used.changes if item is not before)
+        return (*rest, change | ({"changes": nested} if nested else {}))
 
     def remove(self, id: str) -> Character:
         """Delete a step or use from the recipe of a character, as to undo one edit and keep the later ones."""

@@ -1,5 +1,6 @@
 """Combine, cut, mirror, weld, name and check meshes; find crossings, holes and loose pieces."""
 
+import fnmatch
 import functools
 import itertools
 from collections.abc import Mapping, Sequence
@@ -10,7 +11,15 @@ from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import PointRows, points_from, query, register
-from kata.core.arguments import Finite, NonNegative, NonNegativeInt, Positive, Range, UnitInterval
+from kata.core.arguments import (
+    Finite,
+    NonNegative,
+    NonNegativeInt,
+    Positive,
+    PositiveInt,
+    Range,
+    UnitInterval,
+)
 from kata.core.value import Data, Geometry, Skeleton, require_geometry
 from kata.geometry import inspection, transfer
 from kata.kernels import native
@@ -1565,6 +1574,67 @@ def _inside(
     rows, _ = selection.lookup_ids(geometry.point["id"], flat, name="border", label="point", allow_empty=False)
     tables = transfer.tables(geometry)
     return mesh_extract.mask_inside_border(tables, mesh_extract.face_links(tables), rows.reshape(-1, 2), seeds)
+
+
+@query(id="find_lines")
+def find_lines(
+    geometry: Geometry,
+    *,
+    near: str | Sequence[float] | selection.Row | selection.Selector | None = None,
+    closed: bool | None = None,
+    names: str | Sequence[str] = "*",
+    limit: PositiveInt = 20,
+) -> list[dict[str, Any]]:
+    """List the named lines of a mesh, such as those at an elbow: where each is, and whether it goes all the way round.
+
+    A body has hundreds of them. `near` is a place, `[x, y, z]`, or the name of a line, a landmark or a face region,
+    and the lines come nearest first. `closed=True` leaves those that go all the way round a limb, as
+    `skin.bind_lines` and an anchor of `rig.append_chains` want them. `names` takes patterns, such as `"*.L"`.
+
+    Each has its `name`, whether it is `closed`, its `middle` and how wide it is, `width_m`, and with `near` how far
+    from there it or its middle is, `distance_m`. To see them, draw them by name:
+
+        found = [line["name"] for line in find_lines(cage, near="elbow.L", closed=True, limit=6)]
+        kata.render({"body": cage}, look={"names": [f"body:{name}" for name in found]})
+
+    See also: `topology.trace_loop`, for the points of a line in order, and `tag_region`, to name one.
+
+    >>> from kata.algorithms.mesh import tag_region
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2, 3]], 4)
+    >>> g, _ = tag_region(g, "low", line=[0, 1])
+    >>> g, _ = tag_region(g, "rim", line=[0, 1, 2, 3], closed=True)
+    >>> [(line["name"], line["closed"], line["distance_m"]) for line in find_lines(g, near=[1, 1, 0])]
+    [('rim', True, 0.0), ('low', False, 1.0)]
+    """
+    places = geometry.point["position"].astype(np.float64)
+    target = None
+    if isinstance(near, str | Mapping):
+        ids = selection.point_ids(geometry, near, label="near", allow_face_regions=True)
+        target = places[selection.lookup_ids(geometry.point["id"], ids)[0]].mean(axis=0)
+    elif near is not None:
+        target = np.asarray(near, dtype=np.float64)
+    wanted = [names] if isinstance(names, str) else list(names)
+    found = []
+    for name in selection.region_names(geometry.edge):
+        edges = geometry.edge["point"][geometry.edge[f"{selection.REGION_PREFIX}{name}"]]
+        if not len(edges) or not any(fnmatch.fnmatchcase(name, pattern) for pattern in wanted):
+            continue
+        rows, uses = np.unique(edges, return_counts=True)
+        # Each point of a closed line has two of its edges.
+        round_it = bool((uses == 2).all())  # noqa: PLR2004
+        if closed is not None and round_it != closed:
+            continue
+        line = places[rows]
+        middle = line.mean(axis=0)
+        about = {"name": name, "closed": round_it, "middle": middle.round(4).tolist()}
+        about["width_m"] = round(2 * float(np.linalg.norm(line - middle, axis=1).mean()), 4)
+        if target is not None:
+            about["distance_m"] = round(float(np.linalg.norm(np.vstack([line, middle]) - target, axis=1).min()), 4)
+        found.append(about)
+    if target is not None:
+        found.sort(key=lambda line: (line["distance_m"], line["name"]))
+    return found[:limit]
 
 
 @register(id="tag_region")

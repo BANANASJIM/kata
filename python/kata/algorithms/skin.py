@@ -976,6 +976,18 @@ def _apart_from_each_other(level: Sequence[_Bend]) -> list[_Bend]:
     return [replace(bend, share=np.where(taken & ~own, 0, bend.share)) for bend, own in zip(level, inner, strict=True)]
 
 
+def _distance(geometry: Geometry, rows: NDArray[np.intp]) -> NDArray[np.float64]:
+    """How far each point is from some along the surface, and endless on pieces of the mesh that have none of them."""
+    far = np.zeros(len(geometry.point["id"]), dtype=bool)
+    seeds = list(rows)
+    for piece, _ in split_components(len(far), packing.triangles(geometry)):
+        if not np.isin(piece, rows).any():
+            far[piece] = True
+            seeds.append(piece[0])
+    found = native.heat_distance(packing.surface(geometry), geometry.point["position"][seeds])
+    return np.where(far, np.inf, found)
+
+
 def _wide_share(
     geometry: Geometry, name: str, blend: Mapping[str, Any], line: NDArray[np.intp], beyond: NDArray[np.bool_]
 ) -> NDArray[np.float64]:
@@ -986,7 +998,7 @@ def _wide_share(
     ramp = np.ones(len(beyond))
     if "widths" in blend:
         seeds = geometry.point["position"][np.unique(line)]
-        away = np.where(beyond, 0, native.heat_distance(packing.surface(geometry), seeds))
+        away = np.where(beyond, 0, _distance(geometry, np.unique(line)))
         ramp = np.clip(1 - away / (blend["widths"] * _width(seeds)), 0, 1)
     if "none_at" in blend:
         none = _free_points(geometry, name, blend["none_at"], beyond)
@@ -1018,6 +1030,20 @@ def _free_points(geometry: Geometry, name: str, given: Any, beyond: NDArray[np.b
     return before
 
 
+def _blend_of(name: str, given: Any, rows: int | Mapping[str, int]) -> Mapping[str, Any]:
+    """What was given for a joint as a `Blend`, which has nothing but its line if only that was given."""
+    fields = Blend.__annotations__.keys()
+    if not isinstance(given, Mapping) or not given.keys() & fields:
+        return {"all_past": given}
+    if "all_past" not in given:
+        message = f"lines[{name!r}] gives {sorted(given)} without all_past, the line that the blend leads to"
+        raise ValueError(message)
+    if not isinstance(rows, int) and name in rows and len(given) > 1:
+        message = f"rows are for a hinge, and lines[{name!r}] is a wide blend; its width is in widths and none_at"
+        raise ValueError(message)
+    return given
+
+
 def _bends(
     geometry: Geometry,
     skeleton: Skeleton,
@@ -1036,7 +1062,7 @@ def _bends(
     found = {}
     for name, given in lines.items():
         joint = skin_kernel.joint_index(skeleton.names, name)
-        blend: Mapping[str, Any] = given if isinstance(given, Mapping) and "all_past" in given else {"all_past": given}
+        blend = _blend_of(name, given, rows)
         past = blend["all_past"]
         ids, closed = selection.chain_ids(geometry, past, label=f"lines[{name!r}]")
         line = transfer.pairs_along(packing.id_rows(geometry.point["id"], np.asarray(ids, np.uint64)), closed=closed)
@@ -1072,14 +1098,13 @@ def _odd_lines(geometry: Geometry, skeleton: Skeleton, bends: Mapping[str, _Bend
     told, far = [], []
     for name, bend in bends.items():
         above = next((up for row in _ancestors(skeleton, bend.joint) if (up := skeleton.names[row]) in bends), None)
-        if bend.wide:
-            continue
-        if above is not None and np.array_equal(bend.beyond, bends[above].beyond):
+        same = above is not None and np.array_equal(bend.beyond, bends[above].beyond)
+        if same and not bend.wide:
             told.append(
                 f"{name}: its line {bend.label} is that of {above} above it in the skeleton, so the two share what "
                 "lies past it; give each the line where it bends"
             )
-        elif above is not None and (bend.beyond & ~bends[above].beyond).any():
+        elif above is not None and not same and (bend.beyond & ~bends[above].beyond).any():
             told.append(
                 f"{name}: its line {bend.label} is not past {bends[above].label}, the line of {above} above it in the "
                 "skeleton; look whether the two are swapped"
@@ -1092,12 +1117,13 @@ def _odd_lines(geometry: Geometry, skeleton: Skeleton, bends: Mapping[str, _Bend
         middle = geometry.point["position"][bend.line].astype(np.float64).mean(axis=0)
         ahead, width = _ahead(geometry, skeleton, bend)
         off = skin_kernel.distance_to_segments(middle, _bones(skeleton, bend.joint))
-        if off > width / 2:
+        # The line of a wide blend lies out on the limb, where the bone has room to pass beside its middle.
+        if off > (width if bend.wide else width / 2):
             told.append(
                 f"{name}: its line {bend.label} does not go round its bone, which passes {off * 1000:.1f} mm from the "
                 f"middle of a line {width * 1000:.1f} mm wide; look whether it is the line of another joint"
             )
-        elif abs(ahead) > _FAR_WIDTHS * width:
+        elif abs(ahead) > _FAR_WIDTHS * width and not bend.wide:
             side = "beyond" if ahead > 0 else "before"
             far.append(f"{name} {abs(ahead) * 1000:.1f} mm {side}, {abs(ahead) / width:.1f} widths of {bend.label}")
     if far:
@@ -1165,22 +1191,26 @@ def bind_lines(  # noqa: PLR0913
     - **A hinge, such as a knee or a finger joint:** the name of a line, or a row beside one, `{"beside": "elbow.L",
       "rows": 2, "toward": "biceps.L"}`. The points of the line go halfway, and `rows` rows on both sides blend.
     - **A shoulder, a hip, a knuckle or a spine,** which blends over a wide area before the line: a `Blend`, such as
-      `{"all_past": "arm_top.L", "widths": 1.2, "none_at": ["chest.L"]}`.
+      `{"all_past": "thigh_root.L", "none_at": ["hip.L", "spine"]}`, or with `"widths": 1.2`.
     - **`helpers`,** as given to `rig.helper_joints`, takes up to half of the blend of the joint it follows, so that the
       bend keeps its thickness.
     - **`mirror=True`** does the other side as well, by the `.L` and `.R` in names.
 
-    Call it once for each part, from the trunk outward, to change one without the others: points before every line keep
-    the weights they had, or without any go to the parent of the first joints. Weights follow the mesh and not the
-    distance to a bone, and what is past a line takes nothing of the joint beside it, so a thumb stays out of the next
-    finger. A joint that no line goes round gets nothing, such as the first bone of a thumb: give it its points
-    with `skin_paint` and `smooth_weights`. Weights stay through pulls, subdivision and mirroring: bind the cage once.
+    Call it once for each part, from the trunk outward, so that one can be changed without the others: points before
+    every line keep the weights they had, or without any go to the parent of the first joints. To change a part, revise
+    its step. A second call for the same joint goes on top of the first, whose blend stays.
+
+    Weights follow the mesh and not the distance to a bone, and what is past a line takes nothing of the joint beside
+    it, so a thumb stays out of the next finger. A joint that no line goes round gets nothing, such as the first bone of
+    a thumb: give it its points with `skin_paint` and `smooth_weights`. Weights stay through pulls, subdivision and
+    mirroring: bind the cage once.
 
     A line belongs where the joint turns. The report has `ahead_m`, how far each line lies from its joint along the
     bone, below 0 before it, `past`, how many points each joint leads, and `apart`, the pieces that no line is on, such
     as a nail of its own, by size and the ID of a point. It warns of a line more than half its width from its joint, not
     past the line of the joint above, or not around the bone of its joint.
-    See also: `mesh.tag_region`, to name a line, `bind_chains`, which goes by distance, for hair and cloth.
+    See also: `mesh.find_lines`, for the lines there are, `mesh.tag_region`, to name one, `bind_chains`, which goes by
+    distance, for hair and cloth.
     `look={"shader": "attribute", "attribute": "weight/<joint>"}` shows the weights of a joint.
 
     >>> from kata.algorithms.rig import append_chains

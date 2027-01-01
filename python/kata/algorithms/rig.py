@@ -151,7 +151,7 @@ class Anchor(TypedDict, total=False):
     mix: "Sequence[tuple[Anchor, float]]"
 
 
-def _check_anchor(spec: Anchor | Settings, refs: Mapping[str, Geometry]) -> None:
+def _check_anchor(spec: Anchor | Settings, refs: Mapping[str, Geometry], pivots: Settings) -> None:
     ways = {"point", "joint", "mix", "center", "points", "landmark"}
     if len(spec.keys() & ways) != 1 or spec.keys() - ways - {"toward", "share"}:
         message = f"an anchor takes one of {sorted(ways)}, got {sorted(spec)}"
@@ -159,6 +159,16 @@ def _check_anchor(spec: Anchor | Settings, refs: Mapping[str, Geometry]) -> None
     if ("toward" in spec) != ("share" in spec) or ("toward" in spec and "points" not in spec):
         message = f"an anchor takes toward and share together, with points, got {sorted(spec)}"
         raise ValueError(message)
+    if "toward" in spec and not np.linalg.norm(spec["toward"]) > 0:
+        message = f"toward is a direction, such as [0, 0, 1] for the front, got {list(spec['toward'])}"
+        raise ValueError(message)
+    if "joint" in spec and spec["joint"] not in pivots:
+        message = f"an anchor is at joint {spec['joint']!r}, which is not there yet; joints so far: {list(pivots)}"
+        raise ValueError(message)
+    for way in ("points", "landmark"):
+        if way in spec and (isinstance(spec[way], str) or len(spec[way]) != 2):  # noqa: PLR2004
+            message = f'{way} takes the part and what is on it, as ["body", "elbow.L"], got {spec[way]!r}'
+            raise ValueError(message)
     given = spec["center"] if "center" in spec else spec.get("points", spec.get("landmark", (None,)))[0]
     if given is not None and given not in refs:
         message = f"an anchor is on {given!r}, which is not given; give that part by keyword, as {given}=..."
@@ -190,13 +200,17 @@ def _on_part(spec: Settings, refs: Mapping[str, Geometry]) -> NDArray[np.float64
         return np.asarray(g.point["position"][np.unique(triangles)], float).mean(axis=0)
     ref, key = spec["landmark"]
     g = refs[ref]
+    marks = g.whole.get("landmarks", {})
+    if key not in marks:
+        message = f"{ref!r} has no landmark {key!r}{selection.did_you_mean(key, marks)}; landmarks: {sorted(marks)}"
+        raise ValueError(message)
     (anchor,) = packing.anchor_rows(g, [g.whole["landmarks"][key]])
     corners = np.asarray(g.point["position"][packing.triangles(g)[anchor["face"]]], float)
     return np.asarray(anchor["barycentric"], float) @ corners
 
 
 def _anchor(spec: Anchor | Settings, refs: Mapping[str, Geometry], pivots: Settings) -> NDArray[np.float64]:
-    _check_anchor(spec, refs)
+    _check_anchor(spec, refs, pivots)
     if "point" in spec:
         return np.asarray(spec["point"], float)
     if "joint" in spec:
@@ -261,9 +275,11 @@ def append_chains(
     Each joint is a name and a place in the model: `[x, y, z]`, or an `Anchor` on a part given by keyword, such as the
     middle of the line where the part bends. A chain hangs under `parent`, or under the joint it begins with:
 
-        spine = [("pelvis", {"points": ["body", "hip"]}), ("spine", {"points": ["body", "waist"]})]
-        leg = ["pelvis", ("thigh.L", {"points": ["body", "groin.L"]}), ("shin.L", {"points": ["body", "knee.L"]})]
-        rig.append_chains(chains=[spine, leg], body=body)
+        spine = [("pelvis", {"points": ["body", ["hip.L", "hip.R"]]}), ("neck", {"points": ["body", "neck"]})]
+        leg = ["pelvis", ("thigh.L", {"points": ["body", "thigh_root.L"]}), ("shin.L", {"points": ["body", "knee.L"]})]
+        rig.append_chains(chains=[spine, leg], mirror=True, body=body)
+
+    These lines are on `body.start`. `mesh.find_lines` tells which lines a mesh has near a place.
 
     Joints with anchors go to the right places on every body that has those lines, and move when its shape changes.
     `mirror=True` makes the chains of the other side from those of one, by the `.L` and `.R` in names.
@@ -282,9 +298,9 @@ def append_chains(
                 message = f"{joint!r} has no place; only the first of a chain can be the name of a joint that is there"
                 raise TypeError(message)
             name, at = joint
-            placed.append((name, _anchor(at, refs, pivots) if isinstance(at, Mapping) else np.asarray(at, float)))
+            pivots[name] = _anchor(at, refs, pivots) if isinstance(at, Mapping) else np.asarray(at, float)
+            placed.append((name, pivots[name]))
         skeleton = _append_chains(skeleton, parent=start, chains=[[(name, at.tolist()) for name, at in placed]])
-        pivots |= dict(placed)
     return Skeleton() if skeleton is None else skeleton
 
 

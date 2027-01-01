@@ -1930,6 +1930,30 @@ def test_a_wide_blend_falls_over_a_width_and_up_to_points_that_have_none() -> No
         skin.bind_lines(g, s, lines=wrong)
 
 
+def test_a_wide_blend_leaves_a_piece_of_its_own_alone() -> None:
+    g, s = _sleeve()
+    size = g.corner["point"].reshape(-1, 4)
+    button = Geometry.polygons(g.point["position"] * 0.1 + np.array([3, 8, 0], np.float32), size, 4)
+    dressed, _ = mesh.combine(arm=g, button=button)
+    for blend in ({"widths": 2.0}, {"none_at": "r4"}):
+        given: Any = {"hand": {"all_past": "r8", **blend}}
+        bound, report = skin.bind_lines(dressed, s, lines=given)
+        assert not _shares(bound, "hand")[52:].any()
+        assert [piece["points"] for piece in report["apart"]] == [52]
+
+
+def test_a_wide_blend_says_what_is_wrong() -> None:
+    g, s = _sleeve()
+    far = rig.append_chains(s, parent="up", chains=[[("other", [9, 2, 0]), ("end", [9, 6, 0])]])
+    _, report = skin.bind_lines(g, far, lines={"fore": "r2", "other": {"all_past": "r8", "widths": 1.0}})
+    assert any("other: its line r8 does not go round its bone" in told for told in report["warnings"])
+    missing: Any = {"hand": {"widths": 1.0}}
+    with pytest.raises(ValueError, match="without all_past"):
+        skin.bind_lines(g, s, lines=missing)
+    with pytest.raises(ValueError, match="rows are for a hinge"):
+        skin.bind_lines(g, s, lines={"hand": {"all_past": "r8", "widths": 1.0}}, rows={"hand": 2})
+
+
 def test_a_joint_takes_all_past_the_line_it_has_in_common_with_the_joint_above() -> None:
     g, s = _sleeve()
     lines = {"fore": {"all_past": "r8", "widths": 3.0}, "hand": {"all_past": "r8", "widths": 1.0}}
