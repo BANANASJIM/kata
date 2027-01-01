@@ -433,6 +433,7 @@ Skin weights: bind, copy, smooth, paint, fit to poses, correct and measure. Impo
 
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
+| `attachment_gaps` | query | Find floating straps, rings and trim by checking the gaps at their attachment points or edges. | `tolerance_m: float >= 0` |
 | `bind_chains` | step | Skin hair, ribbons or a skirt to chains of bones, each strand to its own chain only. | `isolate_by: Optional[Literal['region', 'structure']]`, `metric: Literal['euclidean', 'geodesic']`, `falloff_m: float > 0`, `root_blend_m: float >= 0`, `smooth_iters: int >= 0`, `max_influences: int >= 1` |
 | `bind_lines` | step | Make skin weights from the lines where a part bends: fingers, toes, an elbow, a knee, a twist, a sleeve. | `rows: int >= 0` |
 | `bind_rigid` | step | Attach a hard part, such as an earring, armor or a button, fully to one bone. | — |

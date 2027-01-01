@@ -423,6 +423,7 @@
   "weights for finger joints": ["skin.bind_lines"],
   "attach the earring fully to the head bone": ["skin.bind_rigid"],
   "how far the glove stands off the hand": ["skin.closest_points"],
+  "which straps and rings are floating off their attachment points": ["skin.attachment_gaps"],
   "nearest point on the other mesh": ["skin.closest_points"],
   "added new bones, mesh doesn't know them yet": ["skin.extend_joints"],
   "match weight joint list to the new skeleton": ["skin.extend_joints"],

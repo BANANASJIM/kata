@@ -369,3 +369,32 @@ def test_small_tilt_in_first_sheet_does_not_stop_propagation() -> None:
     gaps = np.diff(out.point["position"][:, 2].reshape(-1, 4), axis=0)
     assert gaps.min() > 0.0018
     assert report["self_crossing_pairs_after"] == 0
+
+
+def test_attachment_gaps_check_only_declared_points_and_supports() -> None:
+    ribbon = Geometry.polygons([[0, 0, 0], [0.1, 0, 0.004], [0, 0.1, 1]], [0, 1, 2], point_ids=[7, 9, 14])
+    ribbon = mesh.tag_region(ribbon, "root", line=[7, 9])[0]
+    links: dict[str, tuple[str, str | list[int], str | tuple[str, str]]] = {
+        "root": ("bow", "root", "shoe"),
+        "pin": ("bow", [7], ("shoe", "front")),
+        "raised": ("bow", [9], ("shoe", "front")),
+    }
+    gaps = skin.attachment_gaps({"bow": ribbon, "shoe": _walls()}, links, tolerance_m=0.001)
+    assert gaps["root"]["off_ids"] == [9]
+    assert gaps["root"]["max_m"] == pytest.approx(0.004)
+    assert gaps["root"]["min_m"] == 0
+    assert gaps["pin"]["off_ids"] == []
+    assert gaps["pin"]["face_ids"].tolist() == [_FRONT]
+    assert gaps["raised"]["min_m"] == pytest.approx(0.004)
+    with pytest.raises(ValueError, match="absent"):
+        skin.attachment_gaps({"bow": ribbon, "shoe": _walls()}, {"absent": ("bow", [], "shoe")}, tolerance_m=0)
+
+
+def test_attachment_gap_measures_the_width_of_a_tilted_hem() -> None:
+    tab = Geometry.polygons([[0, 0, 0.0001], [0.01, 0, 0.0021], [0, 0.01, 0.04]], [0, 1, 2])
+    tab = mesh.tag_region(tab, "hem", line=[0, 1])[0]
+    parts = {"tab": tab, "wall": _walls()}
+    gaps = skin.attachment_gaps(parts, {"hem": ("tab", "hem", "wall")}, tolerance_m=0.0005)
+    assert gaps["hem"]["coverage"] == pytest.approx(0.2)
+    assert gaps["hem"]["off_ids"] == [1]
+    assert gaps["hem"]["worst_point_m"] == pytest.approx([0.01, 0, 0.0021])

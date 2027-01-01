@@ -6,7 +6,7 @@ from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, NotRequired, TypedDict
+from typing import Annotated, Any, Literal, NamedTuple, NotRequired, TypedDict
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -201,6 +201,89 @@ def _pose_skin(
     return packing.to_geometry(mesh, out_whole)
 
 
+class _Attachment(NamedTuple):
+    name: str
+    ids: NDArray[Any]
+    samples: NDArray[Any]
+    edges: NDArray[Any] | None
+
+
+def _line_coverage(samples: NDArray[Any], edges: NDArray[Any], distances: NDArray[Any], tolerance: float) -> float:
+    """Fraction of the line within tolerance, interpolating distance on each half of an edge."""
+    lengths = np.linalg.norm(samples[edges[:, 0]] - samples[edges[:, 1]], axis=1)
+    if not lengths.sum():
+        message = "cannot measure coverage of a zero-length line"
+        raise ValueError(message)
+    ends = distances[edges]
+    middle = distances[-len(edges) :, None]
+    low, high = np.minimum(ends, middle), np.maximum(ends, middle)
+    share = np.divide(tolerance - low, high - low, out=(high <= tolerance).astype(float), where=high > low)
+    return float(np.average(share.clip(0, 1).mean(axis=1), weights=lengths))
+
+
+@query(id="attachment_gaps")
+def attachment_gaps(
+    geometries: Mapping[str, Geometry],
+    attachments: Mapping[str, tuple[str, str | Sequence[int] | selection.Selector, str | tuple[str, str]]],
+    *,
+    tolerance_m: NonNegative,
+) -> dict[str, Any]:
+    """Find floating straps, rings and trim by checking the gaps at their attachment points or edges.
+
+    Give each attachment a name and a triple (part, points, support). Select stable point IDs, a landmark,
+    a named line or a face region on the part. The support is a mesh name or (mesh name, face region).
+    Only the points you name are checked, leaving the free ends alone.
+
+    Each record gives unsigned vertex-to-surface distances in metres. For a ring that needs contact
+    anywhere, check `min_m`. For a whole edge, `off_ids` lists points beyond the tolerance and `max_m`
+    gives the largest gap. `point_ids`, `distance_m` and support `face_ids` correspond row by row.
+    For named lines only, the extrema also include edge midpoints. `coverage` estimates the share
+    of the length within tolerance by linear interpolation between those samples and the vertices.
+    `worst_point_m` is the furthest sample. Use `mesh.intersecting_pairs` separately for crossings.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons([[0,0,0], [1,0,0], [0,1,0]], [0,1,2])
+    >>> tab = g.replace(point={"position": g.point["position"] + [0,0,0.004]})
+    >>> links = {"pin": ("tab", [0], "belt")}
+    >>> attachment_gaps({"tab": tab, "belt": g}, links, tolerance_m=0.001)["pin"]["off_ids"]
+    [0]
+    """
+    groups: defaultdict[tuple[str, str | None], list[_Attachment]] = defaultdict(list)
+    for name, (part, points, support) in attachments.items():
+        g = geometries[part]
+        target, region = (support, None) if isinstance(support, str) else support
+        ids = selection.point_ids(g, points, label=name, allow_face_regions=True)
+        rows, _ = selection.lookup_ids(g.point["id"], ids, name=name, allow_empty=False)
+        selected = g.point["id"][rows]
+        samples = g.point["position"][rows]
+        edges = None
+        if isinstance(points, str) and selection.region_name(points) in selection.region_names(g.edge):
+            edges = packing.id_rows(selected, np.asarray(selection.edge_ids(g, points), dtype=np.uint64))
+            samples = np.vstack([samples, samples[edges].mean(axis=1)])
+        groups[target, region].append(_Attachment(name, selected, samples, edges))
+
+    result = {}
+    for (target, region), links in groups.items():
+        hit = _closest_points(geometries[target], np.vstack([link.samples for link in links]), region=region)
+        start = 0
+        for name, selected, samples, edges in links:
+            distances = hit["distance"][start : start + len(samples)]
+            vertices = distances[: len(selected)]
+            result[name] = {
+                "min_m": float(distances.min()),
+                "max_m": float(distances.max()),
+                "worst_point_m": samples[distances.argmax()].tolist(),
+                "point_ids": selected,
+                "distance_m": vertices,
+                "face_ids": hit["face"][start : start + len(selected)],
+                "off_ids": selected[vertices > tolerance_m].tolist(),
+            }
+            if edges is not None:
+                result[name]["coverage"] = _line_coverage(samples, edges, distances, tolerance_m)
+            start += len(samples)
+    return result
+
+
 @query(id="closest_points")
 def closest_points(  # noqa: PLR0913
     geometry: Geometry,
@@ -241,7 +324,7 @@ def closest_points(  # noqa: PLR0913
     Check outward winding with `{"cull": "back"}`. For a thin double wall, pass normals to find the side
     you mean even when the other wall is nearer.
 
-    See also: `surface.round_facets`, `mesh.ray_hits`, `Picture.points_at`.
+    See also: `attachment_gaps`, `surface.round_facets`, `mesh.ray_hits`, `Picture.points_at`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
