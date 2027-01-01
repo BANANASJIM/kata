@@ -2119,3 +2119,19 @@ def test_surface_parting_edges_and_shell_selectors() -> None:
         "surface_trace_guides",
     ):
         assert "Selector" in kata.spec(algo_id)["schemas"], algo_id
+
+
+def test_named_curves_keep_their_own_sample_places() -> None:
+    lines = {"hem": [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [1.0, 0.0, 0.0]], "cuff": [[0.0, 1.0, 0.0], [0.0, 2.0, 0.0]]}
+    fits = surface.curve_fit(lines)
+    assert fits == {name: surface.curve_fit(line, name) for name, line in lines.items()}
+    curves = {k: f["curve"] for k, f in fits.items()}
+    params = {k: f["t"] for k, f in fits.items()}
+    sampled = surface.curve_sample(fits)
+    assert sampled == surface.curve_sample(curves, t=params)
+    assert sampled == {k: surface.curve_sample(c, t=params[k]) for k, c in curves.items()}
+    assert len(surface.curve_sample(fits, count=5)["cuff"]["samples"]) == 5
+    with pytest.raises(ValueError, match="match"):
+        surface.curve_sample(curves, t={"hem": [0.0, 1.0]})
+    with pytest.raises(ValueError, match="match"):
+        surface.curve_fit(lines, controls="one")
