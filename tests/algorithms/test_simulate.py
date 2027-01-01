@@ -27,7 +27,7 @@ def test_soft_solve_returns_unique_points_for_seam_split_geometry() -> None:
         corner={"uv": [[0.0, 0.0], [0.4, 0.0], [0.4, 1.0], [0.0, 1.0], [0.6, 0.0], [1.0, 0.0], [1.0, 1.0], [0.6, 1.0]]},
     )
     assert len(packing.from_geometry(sheet)["positions"]) == 8
-    soft = simulate.soften(sheet, material={"kind": "membrane", "tension_n_m": 20.0, "area_n_m": 40.0})
+    soft = simulate.soften(sheet, material={"kind": "membrane", "tension_n_m": 20, "area_n_m": 40})
     results, _ = simulate.soft_solve(
         bodies={"sheet": {"fixed": [100, 102, 103, 105]}},
         iterations=50,
@@ -43,7 +43,7 @@ def test_soft_solve_returns_unique_points_for_seam_split_geometry() -> None:
     assert np.array_equal(placed.corner["uv"], sheet.corner["uv"])
 
 
-SOLID = {"kind": "solid", "mu_pa": 800.0, "kappa_pa": 2400.0}
+SOLID = {"kind": "solid", "mu_pa": 800, "kappa_pa": 2400}
 SURFACE = {"tension_n_m": 40.0, "area_n_m": 80.0}
 CELLS_SINGLE = [[0, 1, 2, 3]]
 CELLS_SUBDIVIDED = [[4, 1, 2, 3], [0, 4, 2, 3], [0, 1, 4, 3], [0, 1, 2, 4]]

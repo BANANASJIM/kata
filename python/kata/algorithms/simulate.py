@@ -70,7 +70,7 @@ def _body(geometry: Geometry) -> dict[str, Any]:
     soft = geometry.whole.get("soft", {"kind": "rigid"})
     if soft["kind"] != "rigid":
         name, first, second = MODULI[soft["kind"]]
-        moduli = {"values": [[soft[first], soft[second]]], "level": "part"}
+        moduli = {"values": [[float(soft[first]), float(soft[second])]], "level": "part"}
         body["attributes"][name] = moduli
     return body
 
