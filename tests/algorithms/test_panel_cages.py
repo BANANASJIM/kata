@@ -132,3 +132,31 @@ def test_joined_seams_use_the_higher_crest(lower: float) -> None:
     assert z[15, 7] == pytest.approx(z[6, 7])
     assert z[24, 7] == pytest.approx(z[6, 7] * lower / 0.001)
     assert z.max() <= 0.001
+
+
+def test_roll_and_crease_have_the_same_reach_on_fine_and_coarse_grids() -> None:
+    def profile(n: int) -> np.ndarray[tuple[int, int], np.dtype[np.float32]]:
+        step = 0.001 / n
+        g = surface.subd_cage([[[i * step, j * step, 0.0] for i in range(10 * n + 1)] for j in range(8 * n + 1)])
+        ids = g.point["id"].reshape(8 * n + 1, 10 * n + 1)
+        g, _ = mesh.tag_region(g, "hem", line=ids[0].tolist())
+        g, _ = mesh.tag_region(g, "stitch", line=ids[:, 0].tolist())
+        shell, _ = surface.surface_shell(g, thickness_m=0.0001, roll_m=0.0001, rim="hem", seams_m={"stitch": 0.0001})
+        z: np.ndarray[tuple[int, int], np.dtype[np.float32]] = shell.point["position"][: ids.size, 2].reshape(
+            ids.shape
+        )[::n, ::n]
+        return z
+
+    coarse = profile(1)
+    fine = profile(10)
+    np.testing.assert_allclose(coarse, fine, atol=1e-9)
+    assert fine[0, 0] == pytest.approx(fine[0, 10])
+    assert fine[8, 6] < 0
+
+
+def test_rolled_hem_thickens_with_local_scale() -> None:
+    g = surface.subd_cage([[[x * 0.002, y * 0.002, 0.0] for x in range(8)] for y in range(8)])
+    g = g.replace(point={"fabric": np.full(64, 0.5)})
+    shell, _ = surface.surface_shell(g, thickness_m=0.001, roll_m=0.001, scale="fabric")
+    outer, lining = np.split(shell.point["position"], 2)
+    np.testing.assert_allclose(np.linalg.norm(outer - lining, axis=1), 0.5 * (0.001 + 0.48 * outer[:, 2]), atol=1e-8)

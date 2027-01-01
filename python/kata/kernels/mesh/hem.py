@@ -22,7 +22,8 @@ _WELT = 0.0034
 _GROOVE = 0.004
 _GROOVE_WIDTH = 0.002
 _END_FADE = 0.005
-_NEIGHBOURHOOD = 6
+# Beyond four widths the largest Gaussian tail is below float32 precision.
+_REACH = 4 * _SHOULDER
 _MAX_CURVATURE = 570
 _BEND_FADE = 460
 
@@ -68,12 +69,15 @@ def roll(  # noqa: PLR0913
 
     def distance(rows: NDArray[Any]) -> NDArray[np.float64]:
         # Stay on the fabric, even where two pleats almost touch.
-        x = np.full(len(p), np.inf)
+        x = np.full(len(p), _REACH)
         x[rows] = 0
-        for _ in range(_NEIGHBOURHOOD):
+        while True:
+            previous = x.copy()
             np.minimum.at(x, a, x[b] + length)
             np.minimum.at(x, b, x[a] + length)
-        return x
+            if np.array_equal(x, previous):
+                x[x == _REACH] = np.inf
+                return x
 
     if rim is None:
         edges, count = np.unique(np.sort(np.stack([a, b], 1), axis=1), axis=0, return_counts=True)
