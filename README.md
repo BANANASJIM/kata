@@ -140,6 +140,7 @@ Kata is not a replacement for Blender. Render the final picture there, or in a g
 
 ## Read more, or join in
 
+- [Documentation site](https://bananasjim.github.io/kata/): guides, ideas and every public function
 - [Overview](docs/overview.md): the ideas behind Kata
 - [Data model](docs/data-model.md): steps, values, and what is made again after a change
 - [Architecture](docs/architecture.md): how the code is divided

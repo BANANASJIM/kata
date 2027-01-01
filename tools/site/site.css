@@ -1,0 +1,47 @@
+/* Colors of the pictures in docs/images: a dark blue ground and orange guide lines. */
+:root {
+  --kata-ground: #161924;
+  --md-text-font: system-ui, sans-serif;
+  --md-code-font: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+
+[data-md-color-scheme="default"][data-md-color-primary] {
+  --md-primary-fg-color: #b4490b;
+  --md-accent-fg-color: #8f3604;
+  --md-accent-fg-color--transparent: #b4490b1a;
+}
+
+[data-md-color-scheme="slate"][data-md-color-primary] {
+  --md-default-bg-color: var(--kata-ground);
+  --md-code-bg-color: #212637;
+  --md-primary-fg-color: #ff9d5c;
+  --md-primary-bg-color: var(--kata-ground);
+  --md-accent-fg-color: #ffb987;
+  --md-accent-fg-color--transparent: #ff9d5c1f;
+}
+
+[data-md-color-scheme][data-md-color-primary] {
+  --md-typeset-a-color: var(--md-primary-fg-color);
+}
+
+.md-typeset img {
+  border-radius: 0.4rem;
+}
+
+.md-typeset td:first-child code {
+  white-space: nowrap;
+}
+
+/* The home page has no sidebars. Keep its lines short enough to read. */
+.md-content:has(#kata) {
+  margin-inline: auto;
+  max-width: 48rem;
+}
+
+.md-typeset .md-button:not(.md-button--primary) {
+  color: var(--md-default-fg-color);
+}
+
+.md-content #kata + p {
+  font-size: 1rem;
+}
