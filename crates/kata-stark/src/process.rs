@@ -1,11 +1,13 @@
 //! Finding, starting and watching the helper program.
 use crate::{COMMIT, codegen};
 use kata_physics::{Config, Error};
+#[cfg(unix)]
 use rustix::process::{Pid, Signal, kill_process_group};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::{
     env, fs,
     io::{Read, Write},
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, mpsc},
@@ -33,6 +35,8 @@ impl Run {
                 helper.display()
             )));
         }
+        // On Windows SymX discovers the Visual Studio toolchain via vswhere.
+        #[cfg(unix)]
         compiler()?;
         let cache = cache_home()?
             .join("kata")
@@ -57,14 +61,21 @@ impl Run {
         config.validate()?;
         let cache_error = |e| Error::Unavailable(format!("Stark code cache {}: {e}", self.codegen.display()));
         let guard = codegen::begin(&self.codegen).map_err(cache_error)?;
-        // Its own process group, so stopping it also stops what it started (such as the compiler SymX runs).
-        let mut child = Command::new(&self.helper)
-            .process_group(0)
+        // SymX starts compilers. Use a Unix process group or the Windows job owned by the helper.
+        let mut command = Command::new(&self.helper);
+        #[cfg(unix)]
+        command.process_group(0);
+        #[cfg(windows)]
+        if matches!(guard, codegen::Guard::Cold(_)) {
+            command.arg("--rebuild");
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| Error::Unavailable(format!("cannot start {}: {e}", self.helper.display())))?;
+        #[cfg(unix)]
         let group = Pid::from_child(&child);
         let mut stdin = child.stdin.take().expect("stdin is piped");
         let request = request.to_vec();
@@ -72,9 +83,10 @@ impl Run {
         thread::spawn(move || stdin.write_all(&request));
         let stdout = Drain::start(child.stdout.take().expect("stdout is piped"));
         let stderr = Drain::start(child.stderr.take().expect("stderr is piped"));
-        let finished = wait(&mut child, group, Duration::from_secs_f64(config.timeout_s));
+        let finished = wait(&mut child, Duration::from_secs_f64(config.timeout_s));
         // Anything the helper left running would hold the pipes open. Linux does not hand out a process group ID
         // while the group still has members, so this reaches only the helper's own group.
+        #[cfg(unix)]
         let _ = kill_process_group(group, Signal::KILL);
         let grace = Duration::from_secs_f64(config.drain_s);
         let stdout = stdout.finish(grace);
@@ -130,14 +142,18 @@ impl Drain {
     }
 }
 
-fn wait(child: &mut Child, group: Pid, limit: Duration) -> Option<std::process::ExitStatus> {
+fn wait(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
     let begin = Instant::now();
     loop {
         if let Ok(Some(status)) = child.try_wait() {
             return Some(status);
         }
         if begin.elapsed() > limit {
-            let _ = kill_process_group(group, Signal::KILL);
+            #[cfg(unix)]
+            let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
+            // The Windows helper owns a kill-on-close job covering its compiler processes.
+            #[cfg(windows)]
+            let _ = child.kill();
             let _ = child.wait();
             return None;
         }
@@ -165,13 +181,16 @@ fn tail(log: &str) -> String {
 }
 
 fn cache_home() -> Result<PathBuf, Error> {
-    env::var_os("XDG_CACHE_HOME")
+    let cache = env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".cache")))
-        .ok_or_else(|| Error::Unavailable("set XDG_CACHE_HOME or HOME for Stark's compiled energy cache".into()))
+        .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".cache")));
+    #[cfg(windows)]
+    let cache = cache.or_else(|| env::var_os("LOCALAPPDATA").map(PathBuf::from));
+    cache.ok_or_else(|| Error::Unavailable("set XDG_CACHE_HOME or HOME for Stark's compiled energy cache".into()))
 }
 
 // SymX, inside Stark, compiles its energy code with this compiler on first use and caches the result.
+#[cfg(unix)]
 fn compiler() -> Result<(), Error> {
     let named = env::var_os("CXX").into_iter().map(PathBuf::from);
     let usual = ["g++", "clang++", "c++"].into_iter().map(PathBuf::from);
@@ -191,19 +210,8 @@ fn compiler() -> Result<(), Error> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_timeout_stops_what_the_helper_started() {
-        let dir = tempfile::tempdir().expect("temporary folder");
-        let helper = dir.path().join("helper");
-        fs::write(&helper, "#!/bin/sh\nsleep 30 &\nsleep 30\n").expect("write helper");
-        Command::new("chmod").arg("+x").arg(&helper).status().expect("chmod");
-        let run = Run {
-            helper,
-            codegen: dir.path().into(),
-            output: dir.path().into(),
-            _scratch: tempfile::tempdir().expect("temporary folder"),
-        };
-        let config = Config {
+    fn config() -> Config {
+        Config {
             threads: 1,
             attempts: 1,
             halvings: 1,
@@ -214,11 +222,49 @@ mod tests {
             step_reach_m: 1.,
             continuation_steps: 1,
             max_bisections: 0,
-        };
+        }
+    }
+
+    fn test_run(helper: PathBuf) -> Run {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        Run {
+            helper,
+            codegen: dir.path().into(),
+            output: dir.path().into(),
+            _scratch: dir,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_stops_what_the_helper_started() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let helper = dir.path().join("helper");
+        fs::write(&helper, "#!/bin/sh\nsleep 30 &\nsleep 30\n").expect("write helper");
+        Command::new("chmod").arg("+x").arg(&helper).status().expect("chmod");
+        let run = test_run(helper);
+        let config = config();
         let begin = Instant::now();
         assert!(matches!(run.execute(b"", &config), Err(Error::Failed(m)) if m.contains("longer than")));
         assert!(begin.elapsed() < Duration::from_secs(2));
+    }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_timeout_stops_the_helper_waiting_for_a_binary_request() -> std::io::Result<()> {
+        let mut child = Command::new(env!("KATA_STARK_HELPER")).stdin(Stdio::piped()).spawn()?;
+        // In text mode Ctrl-Z would signal EOF. The binary reader must keep waiting for the rest.
+        child.stdin.as_mut().expect("piped").write_all(&[0x1a])?;
+        let begin = Instant::now();
+        assert!(wait(&mut child, Duration::from_secs_f64(config().timeout_s)).is_none());
+        assert!(child.try_wait()?.is_some());
+        assert!(begin.elapsed() < Duration::from_secs(2));
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_time_limits_fail_before_launch() {
+        let run = test_run(PathBuf::new());
         for (timeout_s, drain_s) in [
             (0.0, 1.0),
             (-1.0, 1.0),
@@ -231,7 +277,7 @@ mod tests {
             let bad = Config {
                 timeout_s,
                 drain_s,
-                ..config.clone()
+                ..config()
             };
             assert!(matches!(run.execute(b"", &bad), Err(Error::Failed(_))));
         }

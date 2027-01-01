@@ -28,15 +28,8 @@ fn eigen_dir() -> PathBuf {
 }
 
 fn main() {
-    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
-    let vendored = |name: &str| {
-        manifest
-            .join("../../third_party")
-            .join(name)
-            .canonicalize()
-            .unwrap_or_else(|_| panic!("third_party/{name} is missing: run git submodule update --init --recursive"))
-    };
-    let central = vendored("geometry-central");
+    // canonicalize() adds a verbatim Windows prefix that CMake passes to MSVC as a broken path.
+    let central = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../third_party/geometry-central");
     let eigen = eigen_dir();
     assert!(
         central.join("deps/happly/happly.h").exists(),

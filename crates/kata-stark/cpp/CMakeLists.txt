@@ -21,8 +21,17 @@ set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
 add_subdirectory(${SPDLOG_DIR} spdlog EXCLUDE_FROM_ALL)
 set_target_properties(spdlog PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_subdirectory(${TIGHT_INCLUSION_DIR} tight_inclusion EXCLUDE_FROM_ALL)
+if(WIN32)
+    target_compile_definitions(tight_inclusion PUBLIC WIN32)
+endif()
 
 add_executable(kata-stark main.cpp protocol.cpp energies.cpp hinges.cpp slides.cpp sweep.cpp)
+if(MSVC)
+    # SymX's Eigen instantiations can exceed the COFF section limit with the Visual Studio generator.
+    target_compile_options(symx PRIVATE /bigobj)
+    # Rust sends UTF-8 paths and SymX opens them through narrow Win32 APIs.
+    target_sources(kata-stark PRIVATE utf8.manifest)
+endif()
 target_link_libraries(kata-stark PRIVATE stark tight_inclusion::tight_inclusion)
 # The reply names the Stark this program was built from, so Kata can check it is the one it expects.
 target_compile_definitions(kata-stark PRIVATE KATA_STARK_COMMIT="${KATA_STARK_COMMIT}")

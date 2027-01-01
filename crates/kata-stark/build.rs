@@ -27,13 +27,15 @@ fn energies_stamp() -> String {
 }
 
 fn main() {
-    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
+    // canonicalize() adds a verbatim Windows prefix that CMake passes to MSVC as a broken path.
+    let third_party = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../third_party");
     let vendored = |name: &str| {
-        manifest
-            .join("../../third_party")
-            .join(name)
-            .canonicalize()
-            .unwrap_or_else(|_| panic!("third_party/{name} is missing: run git submodule update --init"))
+        let path = third_party.join(name);
+        assert!(
+            path.is_dir(),
+            "third_party/{name} is missing: run git submodule update --init"
+        );
+        path
     };
     let stark = vendored("stark");
     println!("cargo:rerun-if-changed=cpp");
@@ -59,6 +61,9 @@ fn main() {
         .build();
     println!(
         "cargo:rustc-env=KATA_STARK_HELPER={}",
-        out.join("bin").join("kata-stark").display()
+        out.join("bin")
+            .join("kata-stark")
+            .with_extension(env::consts::EXE_EXTENSION)
+            .display()
     );
 }
