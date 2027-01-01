@@ -1,22 +1,27 @@
 """The parts of the kata-body skill that the example does not reach: legs under clothes, and a fit that went wrong."""
 
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
 import kata
 from body_arch import neutral_arch, widths
-from body_demo import WRIST, someone_else
-from body_legs import calf_prior, fair_boundary, leg_pressure, lower_leg, thigh_band
+from body_clothed import place_clothed
+from body_demo import ANKLE, WRIST, someone_else
+from body_legs import calf_prior, fair_boundary, lower_leg, thigh_band
+from body_match import fit_body
 from body_place import center, place
 from body_solve import solve
+from body_surface import clearance, unevenness, without_rims
 from body_trim import detect_trim
 from kata.algorithms import skin, surface
 from part_fit import body_library
 from pose_branches import moved, vertices, xyz
 from pose_inspect import inspect_fit, safe_change
-from take_ref import reference
+from take_ref import geometry, reference
 
 Array = np.ndarray
 
@@ -35,7 +40,6 @@ def test_loose_trousers_do_not_widen_the_calf() -> None:
     ankle = np.arange(16)
     knee = ankle + 30 * 16
     station = lower_leg(wide, knee, ankle)
-    assert leg_pressure(np.array([3.0, -2.0, 4.0]), np.array([0.4, 0.6, 1.2])).tolist() == [0, -2, 4]
     hidden = calf_prior(wide, start, knee, ankle, np.zeros(len(wide), bool))
     joints = np.r_[knee, ankle]
     np.testing.assert_allclose(hidden[joints], wide[joints])
@@ -115,6 +119,16 @@ def test_a_folded_fit_goes_back_to_a_clean_one() -> None:
         safe_change(bad, bad, attempts=0)
 
 
+def test_faces_that_cross_keep_their_ids() -> None:
+    """Welded faces have large IDs. Rounded ones would be found nowhere, and the whole fit would be taken back."""
+    p = np.array(
+        [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0.5, 0.2, -1], [0.5, 0.8, -1], [0.5, 0.8, 1], [0.5, 0.2, 1]]
+    )
+    ids = [7, 2**64 - 3]
+    crossed = kata.Geometry.polygons(p * 0.01, np.arange(8), 4, face_ids=ids)
+    assert sorted(inspect_fit(crossed)["control"]["crossing"][0]) == ids
+
+
 @dataclass
 class Someone:
     """A bare body to follow, and what a fit needs beside it."""
@@ -127,7 +141,10 @@ class Someone:
     def fit(self, parts: dict[str, kata.Geometry]) -> Array:
         """Our torso and limbs on `parts`: the skin, and clothes if there are any. Points of the cage in mm."""
         ref = reference(parts, {"part/skin": None}, limit=dict.fromkeys(set(parts) - {"part/skin"}))
-        placed = place(self.start, ref.mesh, self.marks)
+        if len(parts) > 1:
+            placed = place_clothed(self.start, ref, self.marks, 1.65)
+        else:
+            placed = place(self.start, ref.mesh, self.marks)
         return xyz(solve(placed, ref, self.start, self.marks, self.hand, thickness=1.65)[0])
 
 
@@ -143,6 +160,7 @@ def someone(tmp_path_factory: pytest.TempPathFactory) -> Someone:
         "ankle": model["joints"]["ankle"] * 1000,
         "neck": np.array(known["neck"]) * 1000,
         "arch": np.array([0, known["arch"] * 1000, 0]),
+        **{k: model["joints"][k] * 1000 for k in ("elbow", "knee")},
     }
     return Someone(model["part/skin"], library.get("body.neutral").content, hand, marks)
 
@@ -160,24 +178,125 @@ def test_chest_and_leg_gap_stay_plain_whatever_the_reference_shows(someone: Some
     assert np.linalg.norm(with_bumps - someone.fit({"part/skin": someone.skin}), axis=1).max() < 1
 
 
+def outwards(p: Array, faces: Array) -> Array:
+    """The direction out of the surface at each point."""
+    n = np.cross(p[faces[:, 1]] - p[faces[:, 0]], p[faces[:, 2]] - p[faces[:, 0]])
+    out = np.stack([np.bincount(faces.ravel(), np.repeat(a, 3), minlength=len(p)) for a in n.T], 1)
+    return np.asarray(out / np.linalg.norm(out, axis=1)[:, None])
+
+
+def part(places: Array, chosen: Array) -> kata.Geometry:
+    used, corners = np.unique(chosen, return_inverse=True)
+    return kata.Geometry.polygons(places[used] * 0.001, corners.ravel(), 3)
+
+
 def test_a_body_under_clothes_keeps_its_shape(someone: Someone) -> None:
     p = xyz(someone.skin)
     faces = vertices(someone.skin)
-    n = np.cross(p[faces[:, 1]] - p[faces[:, 0]], p[faces[:, 2]] - p[faces[:, 0]])
-    out = np.stack([np.bincount(faces.ravel(), np.repeat(a, 3), minlength=len(p)) for a in n.T], 1)
-    out /= np.linalg.norm(out, axis=1)[:, None]
     middle = p[faces].mean(1)
     x, y, arch = abs(middle[:, 0]), middle[:, 1], someone.marks["arch"][1]
     shorts = (y > arch - 130) & (y < arch + 110) & (x < 200)
     top = (y > arch + 260) & (y < arch + 470) & (x < 200)
     hidden = shorts | top | ((y > 230) & (y < 480))
-
-    def part(places: Array, chosen: Array) -> kata.Geometry:
-        used, corners = np.unique(chosen, return_inverse=True)
-        return kata.Geometry.polygons(places[used] * 0.001, corners.ravel(), 3)
-
-    fitted = someone.fit({"part/skin": part(p, faces[~hidden]), "part/clothes": part(p + 9 * out, faces[hidden])})
+    shell = p + 9 * outwards(p, faces)
+    fitted = someone.fit({"part/skin": part(p, faces[~hidden]), "part/clothes": part(shell, faces[hidden])})
     off = skin.closest_points(someone.skin, fitted * 0.001)["distance"] * 1000
     assert np.percentile(off, 50) < 0.5
     assert np.percentile(off, 95) < 8
     assert off.max() < 15
+
+
+def test_a_slim_dressed_body_gets_neither_lumps_nor_the_line_of_a_band(someone: Someone) -> None:
+    """Little skin to follow, much slimmer than the start, and a band that cuts into one thigh."""
+    faces = vertices(someone.skin)
+    whole = xyz(someone.skin)
+    neck, arch, wrist = (someone.marks[k] for k in ("neck", "arch", "wrist"))
+    slim = Someone(someone.skin, someone.start, someone.hand, someone.marks)
+    thin = 7 * np.clip((wrist[0] - 40 - abs(whole[:, 0])) / 60, 0, 1) * np.clip((whole[:, 1] - 250) / 100, 0, 1)
+    thin *= np.clip((neck[1] - 30 - whole[:, 1]) / 60, 0, 1)
+    p = whole - thin[:, None] * outwards(whole, faces)
+    slim.skin = moved(someone.skin, p)
+    at = arch[1] - 110
+    squeezed = p - 5 * (np.exp(-(((p[:, 1] - at) / 16) ** 2)) * (p[:, 0] > 0))[:, None] * outwards(p, faces)
+    middle = p[faces].mean(1)
+    x, y = middle[:, 0], middle[:, 1]
+    dress = (abs(x) < 130) & (y > arch[1] - 30) & (y < neck[1] - 90)
+    band = (abs(y - at) < 12) & (x > 0)
+    tights = (y < at - 60) & (y > 230)
+    hidden = dress | band | tights
+    shell = p + np.where(p[:, 1:2] > at + 20, 6, 2) * outwards(p, faces)
+    fitted = slim.fit({"part/skin": part(squeezed, faces[~hidden]), "part/clothes": part(shell, faces[hidden])})
+    off = skin.closest_points(slim.skin, fitted * 0.001)["distance"] * 1000
+    assert np.percentile(off, 95) < 8
+    cage = moved(someone.start, fitted)
+    for joint in ("elbow", "knee"):
+        assert np.linalg.norm(center(cage, f"{joint}.L") - someone.marks[joint]) < 12
+    quads = vertices(cage)
+    assert unevenness(fitted, xyz(someone.start), quads, np.ones(len(fitted), bool))["even"]
+    thigh = (abs(fitted[:, 1] - at) < 45) & (fitted[:, 0] > 0) & (abs(fitted[:, 0]) < 200)
+    assert off[thigh].max() < 1.5
+
+
+def test_skin_that_ends_halfway_under_a_jacket_leaves_no_ridge(someone: Someone) -> None:
+    """The ribs at the back of the sides are wider than those of the start. Above, the model has only the jacket."""
+    faces, whole = vertices(someone.skin), xyz(someone.skin)
+    top, out = someone.marks["neck"][1], outwards(whole, faces)
+    cut = 0.82 * top
+    x, y, z = abs(whole[:, 0]), whole[:, 1], whole[:, 2]
+    sideways = np.clip((out[:, 0] * np.sign(whole[:, 0]) - 0.55) / 0.25, 0, 1) * np.clip((130 - x) / 15, 0, 1)
+    wider = 18 * np.exp(-(((y - cut) / 60) ** 2)) * sideways * (z < 10)
+    p = whole + wider[:, None] * out
+    middle = p[faces].mean(1)
+    trunk = (abs(middle[:, 0]) < 135) & (middle[:, 1] > 0.74 * top)
+    bare = ~trunk | (middle[:, 1] < cut)
+    jacket = p + 6 * outwards(p, faces)
+    fitted = someone.fit({"part/skin": part(p, faces[bare]), "part/clothes": part(jacket, faces[trunk])})
+    chest = (fitted[:, 1] > 0.7 * top) & (abs(fitted[:, 0]) < 140)
+    told = unevenness(fitted, xyz(someone.start), vertices(someone.start), chest)
+    assert told["even"], told
+
+
+def test_a_lump_in_a_clean_surface_is_told(someone: Someone) -> None:
+    p, quads = xyz(someone.start), vertices(someone.start)
+    everywhere = np.ones(len(p), bool)
+    assert unevenness(p * [0.9, 1.05, 0.9], p, quads, everywhere)["even"]
+    back = p[np.argmin(np.where((abs(p[:, 0]) < 40) & (abs(p[:, 1] - 1100) < 20), p[:, 2], 1e9))]
+    lump = p + 25 * np.exp(-(((p - back) ** 2).sum(1)) / 30**2)[:, None] * [0, 0, -1]
+    assert inspect_fit(moved(someone.start, lump))["clean"]
+    told = unevenness(lump, p, quads, everywhere)
+    assert not told["even"]
+    assert np.linalg.norm(np.array(told["bulge_at_mm"]) - back) < 40
+    assert unevenness(lump, p, quads, p[:, 2] > 0)["even"]
+
+
+def test_a_hem_presses_on_nothing() -> None:
+    grid = surface.subd_cage([[[x, y, 0] for x in range(6)] for y in range(5)])
+    assert len(without_rims(grid).face["id"]) == 3 * 2
+    strap = without_rims(surface.subd_cage([[[x, y, 0] for x in range(6)] for y in range(2)]))
+    assert np.isnan(clearance(strap, np.zeros((1, 3)), np.array([[0.0, 0.0, 1.0]]))).all()
+
+
+def test_a_dressed_body_from_start_to_recipe(tmp_path: Path) -> None:
+    """Gloves and shoes hide hands and feet, so those keep their neutral pose and take no time."""
+    library = body_library(tmp_path / "library")
+    model, known = someone_else(library)
+    p, faces = xyz(model["part/skin"]), vertices(model["part/skin"])
+    height = p[faces].mean(1)[:, 1] / known["neck"][1] / 1000
+    dress = (height > 0.5) & (height < 0.9) & (abs(p[faces].mean(1)[:, 0]) < 140)
+    model |= {"part/skin": part(p, faces[~dress]), "part/clothes": part(p + 5 * outwards(p, faces), faces[dress])}
+    settings: dict[str, Any] = known | {
+        "hand": ("hand.neutral", reference(model, limit={"part/skin": None}, wrist=WRIST)),
+        "foot": ("foot.neutral", reference(model, limit={"part/skin": None}, ankle=ANKLE)),
+    }
+    ref = reference(model, {"part/skin": None}, limit={"part/clothes": None})
+    with pytest.raises(ValueError, match="elbow and knee"):
+        fit_body(ref, library, **settings)
+    body, report = fit_body(ref, library, **settings, elbow="elbow", knee="knee")
+    checks = report["surface_checks"]
+    assert report["clean"]
+    assert checks["hidden_shape"]["even"]
+    assert not checks["rollback"]["reverted"]
+    assert max(checks["elbow_off_mm"], checks["knee_off_mm"]) < 10
+    seen = report["regions"]["measured"]
+    off = skin.closest_points(model["part/skin"], xyz(geometry(body, "body/skin"))[seen] * 0.001)["distance"] * 1000
+    assert np.percentile(off, 95) < 2

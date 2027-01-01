@@ -1,16 +1,19 @@
 """What the body fit asks of a surface: normals, neighbours, and how far the skin or the clothes are. Millimetres."""
 
 from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 
 import kata
 from kata.algorithms import mesh, skin
-from pose_branches import Array
-from pose_inspect import MEASURE
+from pose_branches import Array, xyz
+from pose_inspect import MEASURE, MISSING
 from take_ref import Reference
 
 Smooth = Callable[[Array], Array]
+ROUND_PLACE = 30  # rounds of averaging: a few centimetres of a body cage
+BULGE, DENT = 7.0, 16.0  # good fits of dressed characters reach 6 and 14, as armpit and nape are hollow by themselves
 
 
 def normals(p: Array, q: Array) -> Array:
@@ -70,11 +73,62 @@ def clearance(shell: kata.Geometry, p: Array, n: Array, *, reach: float = 42) ->
 
 
 def coverage(ref: Reference, p: Array) -> Array:
-    """The state of the reference face nearest to each place."""
+    """The state of the reference face nearest to each place. Missing beyond an open edge, where the surface ends."""
     state = ref.mesh.face["state"]
     if (state == MEASURE).all():
         return np.full(len(p), MEASURE, dtype=np.uint8)
-    return np.asarray(state[skin.closest_points(ref.mesh, p * 0.001)["face"]])
+    hit = skin.closest_points(ref.mesh, p * 0.001)
+    return np.where(np.isfinite(hit["signed_distance"]), state[hit["face"]], MISSING)
+
+
+def without_rims(shell: kata.Geometry) -> kata.Geometry:
+    """Clothes without the faces at their open edges: a hem presses on nothing. A narrow strap has no others."""
+    corners, sizes = shell.corner["point"], shell.face["size"].astype(int)
+    keep = ~np.logical_or.reduceat(np.isin(corners, _rim(shell)), sizes.cumsum() - sizes)
+    return kata.Geometry.polygons(shell.point["position"], corners[np.repeat(keep, sizes)], sizes[keep])
+
+
+def _rim(g: kata.Geometry) -> Array:
+    """The rows of the points on open edges, copies of a point included."""
+    loops = mesh.boundary_loops(g)
+    places = g.point["position"]
+    _, same = np.unique(places, axis=0, return_inverse=True)
+    rows = np.flatnonzero(np.isin(g.point["id"], np.concatenate(loops))) if loops else np.zeros(0, int)
+    return np.flatnonzero(np.isin(same, same[rows]))
+
+
+def cut_under(seen: kata.Geometry, shell: kata.Geometry) -> Array:
+    """Places where skin ends under clothes, since the model has none further in. Nobody was meant to see that edge."""
+    p, rim = xyz(seen), _rim(seen)
+    q = seen.corner["point"].reshape(-1, 3)
+    n = np.cross(p[q[:, 1]] - p[q[:, 0]], p[q[:, 2]] - p[q[:, 0]])
+    out = np.stack([np.bincount(q.ravel(), np.repeat(a, 3), minlength=len(p)) for a in n.T], 1)[rim]
+    out /= np.maximum(1e-9, np.linalg.norm(out, axis=1)[:, None])
+    return np.asarray(p[rim][np.isfinite(clearance(shell, p[rim], out))])
+
+
+def unevenness(p: Array, start: Array, q: Array, where: Array) -> dict[str, Any]:
+    """How much more the places `where` bulge or dent than the same ones of the start, against the surface round them.
+
+    `even` is false for lumps that no smooth body of another build has. A crossing check does not see those.
+    """
+    average = averaging(q, len(p))
+
+    def height(x: Array) -> Array:
+        trend = x
+        for _ in range(ROUND_PLACE):
+            trend = 0.5 * (trend + average(trend))
+        return np.asarray(((x - trend) * normals(trend, q)).sum(1))
+
+    off = np.where(where, height(p) - height(start), 0)
+    high, low = off.argmax(), off.argmin()
+    return {
+        "even": bool(off[high] < BULGE and off[low] > -DENT),
+        "bulge_mm": float(off[high]),
+        "bulge_at_mm": p[high].round().tolist(),
+        "dent_mm": float(-off[low]),
+        "dent_at_mm": p[low].round().tolist(),
+    }
 
 
 def kept_plain(p: Array, arch: float, neck: Array) -> Array:

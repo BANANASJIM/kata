@@ -8,15 +8,19 @@ import numpy as np
 
 import kata
 from body_arch import neutral_arch
-from body_legs import calf_prior, fair_boundary, leg_pressure, lower_leg, quadratic_fit, thigh_band
+from body_clothed import settle
+from body_legs import calf_prior, fair_boundary, lower_leg, quadratic_fit, thigh_band
 from body_place import Marks, ring
-from body_surface import averaging, clearance, coverage, kept_plain, normals, protect, towards
+from body_surface import averaging, clearance, coverage, cut_under, kept_plain, normals, protect, towards, without_rims
 from kata.algorithms import mesh, skin, surface
 from pose_branches import Array, moved, vertices, xyz
 from pose_fit import prepare_corners
 from pose_inspect import LIMIT, MEASURE
 from take_ref import Reference, ease
 
+SQUEEZE = 25  # beside clothes, which press into the skin: so far it counts less
+CUT = 60  # from where the skin of a model ends under clothes: so far it counts less
+COARSE = 7  # sides of triangles that would leave their flats and corners in our skin
 ROOM = 0.18  # least space under the clothes
 
 
@@ -50,6 +54,13 @@ class Smooth:
         return np.asarray(np.stack([np.bincount(self.index, x) for x in pulled], 1) / self.mass)
 
 
+def _distance(p: Array, others: Array) -> Array:
+    """From each place to the nearest of the others."""
+    square = (others * others).sum(1)
+    near = [((a * a).sum(1)[:, None] + square - 2 * a @ others.T).min(1, initial=1e9) for a in np.array_split(p, 16)]
+    return np.asarray(np.sqrt(np.maximum(0, np.concatenate(near))))
+
+
 class _Body:
     """The placed start, its symmetry, and what the reference says about each of its points."""
 
@@ -64,10 +75,18 @@ class _Body:
         self.right = xyz(base)[:, 0] < -1e-4
         self.neck = ring(g, "neck")
         state = coverage(ref, self.p)
+        plain = kept_plain(self.p, marks["arch"][1], marks["neck"])
+        bare = (state == MEASURE) & ~(plain & (state != MEASURE).any())
+        self.sure = ease(_distance(self.p, self.p[~bare]) / SQUEEZE)
+        self.turn = self.sure[self.other] > self.sure + 0.02  # that side shows the skin better
         self.measured = (state == MEASURE) | (state[self.other] == MEASURE)
         self.under = ((state == LIMIT) | (state[self.other] == LIMIT)) & ~self.measured
-        plain = kept_plain(self.p, marks["arch"][1], marks["neck"])
         self.gain = (self.measured & ~plain) * ease((marks["neck"][1] - self.p[:, 1]) / 10)
+        self.gain *= np.maximum(self.sure, self.sure[self.other])
+        if ref.skin is not None and ref.mesh.face["region/limit"].any():
+            cut = cut_under(ref.skin, mesh.extract_faces(ref.mesh, region="limit")[0])
+            far = ease(_distance(self.p, cut) / CUT)
+            self.gain *= np.minimum(far, far[self.other])
         self.smooth = Smooth.of(g)
 
     def symmetric(self, a: Array) -> Array:
@@ -81,39 +100,20 @@ class _Body:
         return protect(now, self.symmetric(wanted), self.q, least)
 
 
-def _under_clothes(body: _Body, shell: kata.Geometry, thickness: float) -> tuple[Array, Array]:
-    """The start moved to lie `thickness` under the clothes, in broad waves only, and where that was done."""
-    average, p = body.average, body.p
+def _hidden(body: _Body) -> Array:
+    """1 where only clothes are near, fading into the skin round it."""
     weight = body.under.astype(float)[:, None]
     for _ in range(5):
-        weight = 0.45 * weight + 0.55 * average(weight)
-    station = lower_leg(p, ring(body.g, "knee.L"), ring(body.g, "ankle.L"))
-    out = body.symmetric(p.copy())
-    for _ in range(9):
-        n = normals(out, body.q)
-        room = clearance(shell, out, n)
-        room = np.fmin(room, room[body.other])
-        error = leg_pressure(np.clip(np.nan_to_num(room - thickness, nan=0), -13.0, 5.0), station)
-        error[error > 0] *= 0.30
-        field = np.c_[n * error[:, None], np.isfinite(room)]
-        for _ in range(17):
-            field = 0.38 * field + 0.62 * average(field)
-        change = out - p + 0.83 * weight * field[:, :3] / np.maximum(0.32, field[:, 3:])
-        change = 0.76 * change + 0.24 * average(change)
-        change[body.neck, 1] = 0
-        out = body.take(out, p + change, 0.32)
-    return out, weight
+        weight = 0.45 * weight + 0.55 * body.average(weight)
+    return np.asarray(weight)
 
 
 def _onto_skin(body: _Body, anchor: Array, seen: kata.Geometry) -> tuple[Array, Array]:
     """`anchor` laid on the measured skin, the rest going along smoothly, and the surface points that have skin."""
     average, smooth, gain = body.average, body.smooth, body.gain[:, None]
     v = smooth.points(body.p)
-    flip = np.zeros(len(v), bool)
-    if not body.measured.all():
-        flip = coverage(body.ref, v * [-1, 1, 1]) > coverage(body.ref, v)
     side = np.ones_like(v)
-    side[flip, 0] = -1
+    side[smooth.points(body.turn[:, None])[:, 0] > 0.5, 0] = -1
     use = (v[:, 0] >= -1e-5) & (coverage(body.ref, v * side) == MEASURE)
     now = anchor.copy()
     for k in range(23):
@@ -200,12 +200,16 @@ def solve(  # noqa: PLR0913
     if seen is None:
         message = "Select measured skin as well as the outer limits."
         raise ValueError(message)
+    triangles = xyz(seen)[seen.corner["point"].reshape(-1, 3)]
+    if np.median(np.linalg.norm(triangles - np.roll(triangles, 1, axis=1), axis=2)) > COARSE:
+        seen, _ = surface.round_facets(seen)
     body = _Body(g, ref, start, marks)
     dressed = bool(ref.mesh.face["region/limit"].any())
     checks: dict[str, Any] = {}
     if dressed:
-        shell = mesh.extract_faces(ref.mesh, region="limit")[0]
-        anchor, weight = _under_clothes(body, shell, thickness)
+        shell = without_rims(mesh.extract_faces(ref.mesh, region="limit")[0])
+        anchor = body.symmetric(settle(g, ref, (seen, shell), marks, np.where(body.turn, -1.0, 1.0), thickness))
+        weight = _hidden(body)
         now, use = _onto_skin(body, anchor, seen)
         now = _back_inside(body, now, shell, weight, use)
     else:
@@ -266,7 +270,10 @@ def _trend(a: Array, b: Array, normal: Array, sigma: Array, rows: Array) -> Arra
 
 
 def _polish(body: _Body, a: Array, seen: kata.Geometry, *, dressed: bool) -> Array:
-    """Take small waves out of the surface, as far as the measured skin stays within half a millimetre."""
+    """Take small waves out of the surface, as far as the measured skin stays within half a millimetre.
+
+    Under clothes, what the placed start has as well is its form and no wave.
+    """
     h, visible = body.marks["neck"][1], body.gain
     x, y, z = abs(body.p[:, 0]), body.p[:, 1], body.p[:, 2]
     hidden = 1 - visible
@@ -276,35 +283,37 @@ def _polish(body: _Body, a: Array, seen: kata.Geometry, *, dressed: bool) -> Arr
     sigma, gain = _reach(body, hidden, trunk)
     rows = np.flatnonzero((gain > 0) & (body.p[:, 0] >= -1e-6))
     rows = rows[np.argsort(a[rows, 1])]
+    own = _trend(a, body.p, normals(body.p, body.q), sigma, rows) * hidden if dressed else 0
     b = a.copy()
     for _ in range(3):
         normal = normals(b, body.q)
         cap = 0.65 + 2.3 * hidden
-        step = np.clip(_trend(a, b, normal, sigma, rows), -cap, cap) * gain * (0.75 + 0.18 * hidden)
+        step = np.clip(_trend(a, b, normal, sigma, rows) - own, -cap, cap) * gain * (0.75 + 0.18 * hidden)
         b = body.take(b, b + normal * step[:, None], 0.38)
     shoulder = ease((y / h - 0.80) / 0.075) * ease((x / h - 0.029) / 0.047)
     priority = np.maximum(hidden**2, 0.14 * shoulder)
     if dressed:
         priority = np.maximum(priority, trunk * ease((body.marks["neck"][2] - z + 25) / 42))
-    return _as_far_as_skin_allows(body, a, b, priority, _close_enough(body, seen))
+    return _as_far_as_skin_allows(body, a, b, priority, _close_enough(body, seen, a))
 
 
-def _close_enough(body: _Body, seen: kata.Geometry) -> Callable[[Array], bool]:
-    """Whether 95 % of the skin is met, over all and at the shoulders and the trunk: good legs must not hide those."""
+def _close_enough(body: _Body, seen: kata.Geometry, a: Array) -> Callable[[Array], bool]:
+    """Whether 95 % of the skin is met, or about as well as by `a`. Over all and at the shoulders and the trunk: good
+    legs must not hide those.
+    """
     h = body.marks["neck"][1]
     sure = body.smooth.points(body.gain[:, None])[:, 0] > 0.98
     y = body.smooth.points(body.p[:, 1:2])[sure, 0]
-    zones = [z for z in (y > 0.88 * h, (y > 0.61 * h) & (y <= 0.88 * h)) if z.any()]
+    zones = [z for z in (y > 0, y > 0.88 * h, (y > 0.61 * h) & (y <= 0.88 * h)) if z.any()]
 
-    def check(controls: Array) -> bool:
-        if not sure.any():
-            return True
-        distance = skin.closest_points(seen, body.smooth.points(controls)[sure] * 0.001)["distance"]
-        return bool(
-            np.percentile(distance, 95) < 0.000484 and all(np.percentile(distance[z], 95) < 0.00048 for z in zones)
-        )
+    def gaps(controls: Array) -> Array:
+        if not zones:
+            return np.zeros(0)
+        distance = skin.closest_points(seen, body.smooth.points(controls)[sure] * 0.001)["distance"] * 1000
+        return np.array([np.percentile(distance[z], 95) for z in zones])
 
-    return check
+    enough = np.maximum(0.48, 1.05 * gaps(a))
+    return lambda controls: bool((gaps(controls) < enough).all())
 
 
 def _as_far_as_skin_allows(body: _Body, a: Array, b: Array, priority: Array, close: Callable[[Array], bool]) -> Array:
