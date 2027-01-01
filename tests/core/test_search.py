@@ -2,7 +2,9 @@
 
 import inspect
 import json
+from functools import cache
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -26,8 +28,14 @@ UNANSWERED = ASKS.keys() - ANSWERED.keys()
 TOP = 3
 
 
+@cache
+def _ask(question: str) -> dict[str, Any]:
+    result: dict[str, Any] = kata.spec(search=question)
+    return result
+
+
 def _names(question: str) -> list[str]:
-    result = kata.spec(search=question)
+    result = _ask(question)
     return [entry["name"] for entry in result["found"] or result["nearest"]]
 
 
@@ -66,9 +74,9 @@ def test_every_public_tool_is_found_by_an_ask(places: dict[str, int]) -> None:
 def test_most_asks_find_the_right_tool_first(places: dict[str, int]) -> None:
     assert sum(place == 0 for place in places.values()) / len(places) > 0.7
     assert sum(place < TOP for place in places.values()) / len(places) > 0.88
-    assert sum("absent" in kata.spec(search=ask) for ask in UNANSWERED) / len(UNANSWERED) > 0.55
-    assert sum(not kata.spec(search=ask)["found"] for ask in UNANSWERED) / len(UNANSWERED) > 0.7
-    assert sum(not kata.spec(search=ask)["found"] for ask in ANSWERED) / len(ANSWERED) < 0.07
+    assert sum("absent" in _ask(ask) for ask in UNANSWERED) / len(UNANSWERED) > 0.55
+    assert sum(not _ask(ask)["found"] for ask in UNANSWERED) / len(UNANSWERED) > 0.7
+    assert sum(not _ask(ask)["found"] for ask in ANSWERED) / len(ANSWERED) < 0.07
 
 
 def test_public_members_are_listed() -> None:
@@ -174,7 +182,7 @@ def test_what_nothing_answers_is_said() -> None:
 
 
 def test_what_kata_does_is_never_said_to_be_left_out() -> None:
-    assert [ask for ask in ANSWERED if "absent" in kata.spec(search=ask)] == []
+    assert [ask for ask in ANSWERED if "absent" in _ask(ask)] == []
 
 
 def test_common_words_in_a_text_do_not_answer_for_an_unknown_one() -> None:
