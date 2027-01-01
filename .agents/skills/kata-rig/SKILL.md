@@ -1,0 +1,134 @@
+---
+name: kata-rig
+description: Give a body made with Kata a skeleton, weights, twist and helper joints and corrective shapes in one call, pose it, change how a joint bends, and export it to VRM or glTF. Use for rigging, skinning, binding, weight painting, posing, and elbows, shoulders, hips or knees that collapse.
+---
+
+# Rig a body
+
+One shared recipe, `rig.body`, makes a body of Kata move: joints down to the last finger and toe, weights, joints that keep elbows and knees from getting thin, and shapes that keep the shoulders round. It reads the named lines of the body, so it fits each body of this mesh, whatever its proportions.
+
+## Run this first
+
+It needs no files of yours. Let `KATA` be the folder of your clone. Run it in an empty folder:
+
+```sh
+pixi run --manifest-path "$KATA/pixi.toml" python "$KATA/.agents/skills/kata-rig/scripts/rig_demo.py" out
+```
+
+In about 30 seconds you get `out/poses.png` with seven poses, the recipe `out/body.kata`, and `body.vrm` and `body.glb`. Name another body after `out`, such as `body.start_feixiao`. The script has the turns of every pose, ready to copy.
+
+## Rig your own
+
+```python
+from pathlib import Path
+
+import kata
+
+library = kata.Library(Path("path/to/kata") / "library")
+c = kata.Character(library).use(library.get("body.start"), id="body")
+c = c.use(library.get("rig.body"), id="rig")
+
+arms_up = {"clavicle.L": {"z": 28}, "upper_arm.L": {"z": 101}}
+body = kata.posed(c, turns=arms_up, mirror=True)["body/skin"]
+kata.sheet({"arms up": body}, {"front": (0, 0), "behind": (150, 8)}).save("arms_up.png")
+kata.save(c, "body.kata", cache="none")
+```
+
+`rig.body` reads the cage in `body/cage` and writes the slots `skeleton` and `drivers`. The smooth surface in `body/skin` takes over the weights by itself. If your cage is in another slot, say so: `c.use(library.get("rig.body"), id="rig", outer={"body/cage": "my/cage"})`.
+
+Change the shape of the body first, and the joints go to the right places. Later, put the change before the rig: `c.insert(surface.subd_fit, "body/cage", before="rig", id="waist", settings=...)`.
+
+## Pose it
+
+Turns are in degrees about the axes of the model: +X is the left of the character, +Y is up, +Z is the front. They count from the rest, where the arms point 57 degrees down. Each joint carries those below it. `mirror=True` turns the right side alike. Leave it out to pose one side, or write the right joint too.
+
+| Move | Turn |
+| --- | --- |
+| Arm out to the side | `"clavicle.L": {"z": 5}, "upper_arm.L": {"z": 52}` |
+| Arm overhead | `"clavicle.L": {"z": 28}, "upper_arm.L": {"z": 101}` |
+| Arm forward | `"clavicle.L": {"y": -14}, "upper_arm.L": {"axis": [-0.87, -0.42, 0.26], "degrees": 78}` |
+| Elbow bent | `"forearm.L": {"axis": [-0.84, -0.55, 0], "degrees": 120}` |
+| Palm turned to the front | `"hand.L": {"axis": [0.56, -0.83, 0], "degrees": 85}` |
+| Finger bent | `"finger.L.index.01": {"axis": [-0.18, -0.05, -0.98], "degrees": 78}`, then `.02` and `.03` |
+| Thigh forward, knee bent | `"thigh.L": {"x": -90}, "shin.L": {"x": 90}` |
+| On tiptoe | `"foot.L": {"x": 38}, "toes.L": {"x": -38}` |
+| Bent forward, turned, to the side | `"spine"`, `"chest"` and `"upper_chest"`, each `{"x": 12, "y": 13, "z": -9}` |
+
+An arm raised above level needs its collarbone: give `clavicle` about a quarter of the turn. A hand turned about the forearm turns the forearm too, as its twist joints share it. Never turn joints named `twist.*` or `corrective.*`. They follow by themselves. To write a turn for the right side yourself, keep x, and change the sign of y and z: in angles as well as in an axis.
+
+## Put a hand on something
+
+Do not search for the turns of an arm that should touch something. Say where the hand goes, and `kata.reach` gives the turns:
+
+```python
+hips = {
+    "hand.L": {
+        "at": "navel.L",  # a line of the body: kata.spec("find_lines") tells how to find one
+        "toward": [1, 0, -0.2],  # on the left of it, and a little behind
+        "touch": "palm.L",  # what lies there
+        "along": [-0.3, -0.5, 0.8],  # where the fingers point
+        "pole": [1, 0, -1],  # where the elbow points
+        "gap_m": 0.008,  # how far off the skin
+    }
+}
+turns, report = kata.reach(c, hips, turns={"clavicle.L": {"z": 4}}, mirror=True)
+body = kata.posed(c, turns=turns)["body/skin"]
+```
+
+`turns` holds both arms, ready to change. `report["warnings"]` tells when the place is too far. Give `turns` what the rest of the body does, such as a squat or bent fingers: the places move along. A foot takes `sole.L`. Turn the thumb away from the palm, as `THUMB_AWAY` in the script does, or it goes into the skin. Of two crossed arms name the lower one first, because the other may then lie on it. The script has hands on hips, hands on knees and crossed arms.
+
+Then look for what went in:
+
+```python
+from kata.algorithms import skin
+
+for found in skin.limb_crossings(body, c["skeleton"], drivers=c["drivers"]):
+    print(" in ".join(found["joints"]), round(found["deepest_m"] * 1000), "mm", "fold" if found["fold"] else "")
+```
+
+A `fold` is skin pressed on skin inside an elbow, an armpit or behind a knee. Finished characters have that, too. For the rest, move `at`, `toward` or `pole` a little, or give more `gap_m`. What no view shows does not matter.
+
+## Change how a joint bends
+
+`kata.spec(library.get("rig.body"))` lists the steps with what each is for. Change one, and only what hangs on it is worked out again:
+
+```python
+arms = c.parameters("rig/arms")
+c = c.revise("rig/arms", rows=arms["rows"] | {"forearm.L": 4})  # a rounder elbow
+```
+
+| To change | Step | What to give |
+| --- | --- | --- |
+| Where a joint lies | `rig/joints` | the lines in `chains` between which it lies |
+| How softly an elbow, wrist, knee, ankle or toe bends | `rig/arms`, `rig/legs`, `rig/feet` | `rows`: the rows of the mesh that share the bend. More is rounder |
+| How far a raised arm pulls the chest and the back along | `rig/shoulders` | `widths` in `lines`, in widths of the arm |
+| How the waist folds | `rig/trunk` | the two lines of each joint in `lines`. Farther apart is softer |
+| The shape of a shoulder or a hip in a pose | `rig/shoulder_side_shape`, `rig/shoulder_up_shape`, `rig/shoulder_forward_shape`, `rig/hip_forward_shape` | `iterations` and `reach_widths`: how smooth, and how far round the limb |
+
+`kata.spec("bind_lines")` explains `lines`, `rows`, `widths` and `helpers`. `mesh.find_lines(cage, near=[x, y, z])` tells which named lines are near a place.
+
+A change of a weight takes about 15 seconds. Look at it in the poses that strain it, from several sides: arms up and forward for a shoulder, 120 degrees for an elbow or knee, a squat for the hips. Compare with a finished character in the same pose. Then look at a pose that it should not have changed.
+
+## Export
+
+```python
+Path("body.vrm").write_bytes(kata.export_vrm(c, meta={"name": "Mine", "authors": ["Me"]})[0])
+Path("body.glb").write_bytes(kata.export_glb(c)[0])
+```
+
+- **VRM** keeps the weights and the twist and helper joints, which viewers of VRM 1.0 turn by themselves. The shapes of the shoulders and hips are in the file as morphs, but no viewer switches them on by itself. An arm overhead then shows a step at the shoulder.
+- **glTF** has no rule by which a joint follows another. The skin of the twist and helper joints goes to the joints they follow, so elbows and knees get thinner when they bend, and a turned hand does not turn the forearm.
+- **USD** keeps the twist and helper joints for Kata to read back. Other programs do not run them. The shapes are in the file as morphs, but not what switches them on: a file has room for one such rule, and a body has four.
+
+The second result of each export is a report. Its `warnings` tell what changed, its `losses` what is gone.
+
+**A VRM file rests in a T**, whatever you exported, and turns count from the rest. Give the skeleton that your turns were made for:
+
+```python
+back = kata.io.external.read("body.vrm")[0]
+body = kata.posed(back, turns=turns, rest=c["skeleton"])["part/body.skin"]
+```
+
+## Another mesh
+
+`rig.body` needs the named lines of these bodies. For a mesh from elsewhere, make the same steps with your own lines: `mesh.tag_region(cage, "elbow.L", line=...)` names one, `rig.append_chains` puts joints at the middle of lines, and `skin.bind_lines` blends between them. For clothes, or a mesh without clean rings round the limbs, take the weights of a rigged body of the same shape with `skin.transfer_weights`.

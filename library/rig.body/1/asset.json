@@ -1,0 +1,14 @@
+{
+ "id": "rig.body",
+ "version": 1,
+ "kind": "recipe",
+ "form": "recipe",
+ "sha256": "1df372fac1982044b6d71361cbccadd5506561100731f17386c62a8046b2f40f",
+ "source": "Our own. Joints and weights follow the named lines of body.neutral. How wide each joint blends was judged beside finished characters in the same poses.",
+ "author": "The Kata authors",
+ "license": "MIT",
+ "public": false,
+ "uses": [],
+ "extra": {},
+ "archive_sha256": null
+}

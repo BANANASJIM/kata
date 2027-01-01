@@ -1,8 +1,9 @@
 """What the scripts of several skills use."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from difflib import get_close_matches
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -53,9 +54,10 @@ def known(name: str, names: Iterable[str], what: str) -> str:
     raise ValueError(message)
 
 
-def geometry(c: kata.Character, slot: str) -> kata.Geometry:
-    """The mesh in a slot of a character."""
-    value = c.values[known(slot, c.values, "slot")]
+def geometry(c: kata.Character | Mapping[str, Any], slot: str) -> kata.Geometry:
+    """The mesh in a slot of a character, or of what `kata.posed` makes of one."""
+    values = c.values if isinstance(c, kata.Character) else c
+    value = values[known(slot, values, "slot")]
     if not isinstance(value, kata.Geometry):
         message = f"{slot} holds no mesh"
         raise TypeError(message)

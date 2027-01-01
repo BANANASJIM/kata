@@ -48,7 +48,7 @@ Three points became a braid. Move one and run it again.
 
 > Read .agents/skills/kata/SKILL.md, then make me a fishtail braid that swings to the left. Look at your renders and keep going until it looks good.
 
-To make a part after a reference of your own, point your agent at the skill for a [head](.agents/skills/kata-head/SKILL.md), a [body, hand or foot](.agents/skills/kata-body/SKILL.md), [clothes](.agents/skills/kata-garment/SKILL.md) or [hair](.agents/skills/kata-hair/SKILL.md). Each begins with an example that runs as it is.
+To make a part after a reference of your own, point your agent at the skill for a [head](.agents/skills/kata-head/SKILL.md), a [body, hand or foot](.agents/skills/kata-body/SKILL.md), [clothes](.agents/skills/kata-garment/SKILL.md) or [hair](.agents/skills/kata-hair/SKILL.md). To make a body move, see [rigging and posing](.agents/skills/kata-rig/SKILL.md). Each begins with an example that runs as it is.
 
 ## Start from a base model
 
