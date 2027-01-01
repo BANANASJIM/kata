@@ -41,3 +41,10 @@ pub mod topology;
 pub mod trace;
 pub mod uv_raster;
 pub mod vrm;
+
+/// A probe.
+#[must_use]
+pub fn probe(x: f64) -> f64 {
+    let x = x.sin();
+    x.mul_add(2.0, 1.0)
+}
