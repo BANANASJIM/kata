@@ -5,13 +5,13 @@ description: Fit a smooth mannequin body, a hand or a foot to a reference with K
 
 # Make a body, a hand or a foot
 
-Pull a neutral part onto your reference. The result is a recipe of curves that you can change.
+Open a body that comes with Kata and move its lines, or pull a neutral part onto your reference. Either way you get a recipe of curves that you can change.
 
 **Two rules for every body.** It is a neutral mannequin: smooth at the chest and between the legs, without details there. The scripts keep both places plain, whatever the reference shows. And take only clearly adult characters as a reference.
 
 ## Run this first
 
-It needs no files. Let `KATA` be the folder of your clone. Run it in an empty folder:
+It needs no files of yours. Let `KATA` be the folder of your clone. Run it in an empty folder:
 
 ```sh
 pixi run --manifest-path "$KATA/pixi.toml" python "$KATA/.agents/skills/kata-body/scripts/body_demo.py" out hand foot
@@ -21,6 +21,28 @@ pixi run --manifest-path "$KATA/pixi.toml" python "$KATA/.agents/skills/kata-bod
 A hand or a foot takes about 15 seconds, the body about a minute. Each part leaves a picture and a recipe in `out`. In the picture, the red piece of forearm or shin is beyond the end of our part. That is no error.
 
 The reference is the neutral mannequin with longer legs and a narrower waist, made by code. So this shows that the method works, not how well it does on your character. The start has the proportions of a real woman. We also fitted its torso, arms and legs to twenty bodies with the longer legs and narrower shoulders of anime characters: 95 % of the skin came within 0.4 mm on each. Two with very short necks kept a dent at the nape.
+
+## Start from a body that is there
+
+Without a reference, open one of the [base models](../../../library/README.md) and change a line. `body.start_zhuang` has longer legs, `body.start_feixiao` is sturdier.
+
+```python
+from pathlib import Path
+
+import kata
+from kata.algorithms import surface
+
+library = kata.Library(Path("path/to/kata") / "library")
+body = kata.Character(library).use(library.get("body.start"), id="start")
+waist = surface.subd_curves(body["body/cage"], ["waist.L", "waist.R"])["curves"]
+for line in waist.values():
+    for place in line["curve"]["controls"].values():
+        place[0] *= 0.9  # a tenth narrower
+body = body.apply(surface.subd_fit, "body/cage", id="waist", settings={"curves": waist, "reach_m": 0.15})
+kata.sheet({"body": body["body/skin"]}).save("body.png")
+```
+
+Nothing farther than `reach_m` moves. `hand.start` (cage in `start/cage`) and `foot.start` (`foot/cage.L`) work the same way.
 
 ## Fit your own reference
 

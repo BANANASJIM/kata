@@ -1,5 +1,6 @@
 [files]
-extend-exclude = ["third_party/", "*.lock", "package-lock.json"]
+# The assets in library/ are found by their content, so a published one is never edited.
+extend-exclude = ["third_party/", "library/**/content.*", "*.lock", "package-lock.json"]
 
 [default]
 # MaterialX NodeDef IDs (ND_open_pbr_surface_surfaceshader, ND_image_*, etc.).

@@ -2,12 +2,14 @@
 
 from collections.abc import Iterable
 from difflib import get_close_matches
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import ArrayLike
 
 import kata
 
+BASE = Path(__file__).resolve().parents[4] / "library"  # the models that come with Kata
 Array = np.ndarray
 Triple = tuple[float, float, float] | np.ndarray
 

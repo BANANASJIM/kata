@@ -1,8 +1,9 @@
-"""Draw a short bob in four layers on a plain head, save it, and sweep one lock of the fringe aside. Needs no files.
+"""Draw a short bob in four layers on the base head of Kata, save it, and sweep one lock of the fringe aside.
 
     python hair_demo.py out
 
-With a head of your own, give its skin to `draw` and set `CENTER`, `HAIRLINE` and the heights to fit it.
+Needs no files of yours. With a head of your own, give its skin to `draw` and set `CENTER`, `HAIRLINE` and the
+heights to fit it.
 """
 
 import argparse
@@ -12,15 +13,25 @@ from pathlib import Path
 import numpy as np
 
 import kata
-from kata.algorithms import source, surface
+from kata.algorithms import surface
 from lines import Lock, Scalp, apply_layer, emerge, inspect_locks, read_lock, revise_lock, root_warnings, shift, stroke
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "kata" / "scripts"))
-from blank_head import blank_asset
-from common import geometry
+from common import BASE, geometry
 
-CENTER = np.array([0.0, 112.0, -20.0])  # inside the skull, mm
-HAIRLINE = [(0, 32), (35, 27), (60, 10), (80, -8), (105, -22), (140, -36), (180, -45)]  # azimuth, elevation
+CENTER = np.array([0.0, 112.0, -28.0])  # inside the skull, mm
+HAIRLINE = [  # azimuth, elevation
+    (0, 38),
+    (25, 40),
+    (45, 34),
+    (62, 16),
+    (75, 0),
+    (90, -8),
+    (110, -12),
+    (122, -46),
+    (130, -62),
+    (180, -62),
+]
 LAYERS = ("inner", "middle", "outer", "fine")
 LOOK = {"shader": "clay", "normals": "shape", "cull": "none"}
 VIEWS = {"front": (0, 0), "turn": (40, 5), "side": (90, 0), "back": (160, 10), "above": (20, 60)}
@@ -45,11 +56,11 @@ def inner(s: Scalp) -> dict[str, Lock]:
     along = [_parting(s, back, 0, 1) for back in (58, 75, 92, 109, 126)]
     locks = {"parting": stroke(along, 22, 2, along[0] - CENTER)}
     for side in (1, -1):
-        for i, (a, e) in enumerate(s.hairline(13, side)):
+        for i, (a, e) in enumerate(s.hairline(17, side)):
             root = _parting(s, 72 + 2.5 * i, side * (1 + 2 * (i % 3)), 0.5)
-            path = [root, *(s.on(a, e + (74 - e) * t, 3) for t in (0.64, 0.44, 0.22, 0)), s.on(a, e - 7, 2)]
+            path = [root, *(s.on(a, e + (74 - e) * t, 4) for t in np.linspace(0.85, 0, 6)), s.on(a, e - 7, 2)]
             lock = stroke(path, 36, 4, root - CENTER, bias=0.2 * (-1) ** i)
-            locks[_both(f"cap{i:02}", side)] = s.clear(lock, 1.5)
+            locks[_both(f"cap{i:02}", side)] = s.clear(lock, 2.5)
     return locks
 
 
@@ -64,9 +75,9 @@ def middle(s: Scalp) -> dict[str, Lock]:
                 _parting(s, 68 + 5.5 * i, side * (3 + 2 * (i % 2)), 1),
                 s.on(az * 0.97, 56, 8),
                 s.on(az, 30, 10 + i % 2),
-                s.on(az, 4, 12),
-                s.fall(az, 70, 13),
-                s.fall(az + side * 2, 32, 10),
+                s.on(az, 4, 14),
+                s.fall(az, 70, 16),
+                s.fall(az + side * 2, 32, 12),
                 s.fall(az - side * 5, end, 0),
             ]
             lock = stroke(path, 42, 8, path[0] - CENTER, bias=0.3 * (-1) ** i, roll=[0, 4, -5, 6])
@@ -119,11 +130,10 @@ def draw(head: kata.Geometry) -> dict[str, dict[str, Lock]]:
     return {"inner": inner(s), "middle": middle(s), "outer": outer(s), "fine": fine(s)}
 
 
-def make(library: Path) -> tuple[kata.Character, dict[str, dict[str, Lock]]]:
+def make() -> tuple[kata.Character, dict[str, dict[str, Lock]]]:
     """A character with the head in `head/skin` and each layer in `hair/<layer>`, and the lines it was made from."""
-    shelf = kata.Library(library)
-    blank = blank_asset(shelf)
-    c = kata.Character(shelf).apply(source.load, "start/cage", id="start", value=blank)
+    library = kata.Library(BASE)
+    c = kata.Character(library).use(library.get("head.start"), id="start")
     c = c.apply(surface.subd_evaluate, "head/skin", id="skin", cage=kata.Live("start/cage"), level=2)
     groups = draw(geometry(c, "head/skin"))
     for name, locks in groups.items():
@@ -139,7 +149,7 @@ def worn(c: kata.Character, *layers: str) -> dict[str, kata.Geometry]:
 def main(out: Path) -> None:
     """Save the recipe, the checks, and the pictures to judge it by."""
     out.mkdir(parents=True, exist_ok=True)
-    c, groups = make(out / "library")
+    c, groups = make()
     kata.save(c, out / "bob.kata", cache="none")
     layers = worn(c, *LAYERS)
     head = layers.pop("skin")

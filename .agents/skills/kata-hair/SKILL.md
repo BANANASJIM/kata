@@ -9,7 +9,7 @@ Each lock is three lines from root to tip: two edges, and the crest between them
 
 ## Run this first
 
-It needs no files. Let `KATA` be the folder of your clone. Run it in an empty folder:
+It needs no files of yours. Let `KATA` be the folder of your clone. Run it in an empty folder:
 
 ```sh
 pixi run --manifest-path "$KATA/pixi.toml" python "$KATA/.agents/skills/kata-hair/scripts/hair_demo.py" out
@@ -20,7 +20,7 @@ pixi run --manifest-path "$KATA/pixi.toml" python "$KATA/.agents/skills/kata-hai
 - `out/bob.kata` and `out/swept.kata` are the recipes.
 - `out/checks.txt` lists locks that go into the head or touch nothing.
 
-The head is a plain block made by code. The bob is a starting point, not a finished hairstyle.
+The head is [the one that comes with Kata](../../../library/README.md). The bob is a starting point, not a finished hairstyle.
 
 ## Draw your own
 
@@ -33,16 +33,21 @@ Copy [hair_demo.py](scripts/hair_demo.py) into your project and import [lines.py
 ## Change one lock
 
 ```python
+import sys
+from pathlib import Path
+
+KATA = Path("path/to/kata")
+sys.path.append(str(KATA / ".agents/skills/kata-hair/scripts"))
 import kata
 from lines import read_lock, revise_lock, shift
 
-c = kata.open("out/bob.kata", kata.Library("out/library"))
+c = kata.open("out/bob.kata", kata.Library(KATA / "library"))
 lock = read_lock(c, "outer", "fringe2")  # A and B are the edges, T is the crest, in mm
 a, b, t = shift((lock["A"], lock["B"], lock["T"]), [(0.5, 0, 0, 0), (1, 10, 0, 0)])  # the tip 10 mm to the left
 c = revise_lock(c, "outer", "fringe2", A=a, B=b, T=t)
 ```
 
-All other locks stay as they are. Add `$KATA/.agents/skills/kata-hair/scripts` to `sys.path` to import `lines`.
+All other locks stay as they are.
 
 ## A finished example to open
 

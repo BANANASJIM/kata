@@ -25,7 +25,7 @@ out/
 *.exr
 *.npz
 *.npy
-!.agents/skills/*/library/**/content.npz
+!/library/**/content.npz
 dist/
 python/kata/*.so
 python/kata/*.pyd

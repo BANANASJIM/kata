@@ -68,6 +68,7 @@ First look for what exists: `kata.spec(search="...")` for steps and queries, the
 | A threshold, size, color or default | The data file that owns it, under `assets/` or beside its component |
 | A look for one body part, such as an eye or hair | A shader or a material, not a branch in `kata/view/` or `kata-view` |
 | A component or crate | Its folder, plus an entry in `ALLOWED` or `LAYERS` |
+| A base model that everyone starts from | A recipe in [`library/`](../library/README.md), with the assets it is rebuilt from and no drafts. The skills use it, and no code in `python/` or `crates/` does. Other presets go to [kata-presets](https://github.com/BANANASJIM/kata-presets). |
 | Something for one character | Outside this repository |
 | How to make a part after a reference | A skill in `.agents/skills/<name>/`: a `SKILL.md` that begins with an example, and its `scripts/`. The example needs no files and runs in `tests/integration/test_skills.py`. Add the scripts folder to mypy and pytest in `pyproject.toml`. What two skills share goes to `.agents/skills/kata/`. |
 

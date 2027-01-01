@@ -27,14 +27,14 @@ THREE = {"front": (0, 0), "45": (45, 0), "side": (90, 0)}
 VIEWS = {**THREE, "back 45": (135, 0), "below": (30, -35), "above": (30, 35)}
 
 
-def start(name: str, library: kata.Library) -> kata.Character:
-    """A character with the start head `head.start_<name>` of a library: the cage in CAGE, the smooth head in SKIN.
+def start(library: kata.Library, name: str = "head.start") -> kata.Character:
+    """A character with a start head of a library: the cage in CAGE, the smooth head in SKIN.
 
     What the start itself warns of is known and left out here; `Character.earlier_warnings` has it.
     """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", kata.StepWarning)
-        head = kata.Character(library).use(library.get(f"head.start_{name}"), id="start")
+        head = kata.Character(library).use(library.get(name), id="start")
         smooth = kata.algorithm.from_asset(library.get("head.skin"))
         return head.apply(smooth, SKIN, id="skin", cage=kata.Live(CAGE), level=3)
 
@@ -56,13 +56,13 @@ def move_curves(curves: Mapping[str, Any], move: Move) -> Curves:
     return out
 
 
-def reshape(character: kata.Character, name: str, move: Move) -> kata.Character:
+def reshape(character: kata.Character, move: Move, name: str = "head.start") -> kata.Character:
     """The start head `name` with all its lines moved by `move`. Begins from the start each time, never adds up."""
-    shared = character.library.get(f"head.start_{name}")
-    pull = next(entry for entry in shared.content["entries"] if entry["id"] == name)
+    shared = character.library.get(name)
+    pull = next(entry for entry in shared.content["entries"] if entry.get("algorithm") == "subd_fit")
     settings = dict(pull["parameters"]["settings"])
     settings["curves"] = move_curves(settings["curves"], move)
-    return character.replace("start", shared, changes=[{"revise": name, "parameters": {"settings": settings}}])
+    return character.replace("start", shared, changes=[{"revise": pull["id"], "parameters": {"settings": settings}}])
 
 
 def adjust(character: kata.Character, move: Move, step: str = "match") -> kata.Character:

@@ -5,37 +5,23 @@ description: Shape the head and face of an anime character with Kata by pulling 
 
 # Make a head
 
-Start from a head that already looks right, pull it onto your reference, then move single places. Do not build a face from nothing.
+Start from a head that already looks right, pull it onto your reference, then move single places. Kata comes with such a head, [`head.start`](../../../library/README.md): bare, the same on both sides, with eye openings, lips, nose and ears.
 
 ## Run this first
 
-It needs no files. Let `KATA` be the folder of your clone. Run it in an empty folder:
+It needs no files of yours. Let `KATA` be the folder of your clone. Run it in an empty folder:
 
 ```sh
 pixi run --manifest-path "$KATA/pixi.toml" python "$KATA/.agents/skills/kata-head/scripts/head_demo.py" out
 ```
 
-Open `out/match.png`: above the reference, below it your head, then both outlines on each other. They meet everywhere but at the neck, which the script leaves alone on purpose. `out/chin.png` shows one place changed afterwards. `out/head.kata` is the recipe, which holds only curves.
+It takes about a minute. Open `out/match.png`: the base head, the reference, your head, and the outlines of the last two on each other. `out/chin.png` shows one place changed afterwards. `out/head.kata` is the recipe, which holds only curves.
 
-Kata prints two `StepWarning`s on the way: a line under the chin stays about 0.6 mm off. That is where the head meets the neck that was left alone, so it is fine here. In your own work look at the place a warning names.
+The reference is the base head with other proportions, made by code. So this shows that the method works, not how well it does on your character. Kata prints `StepWarning`s on the way, most of them about the closed lips and the lining of the mouth. In your own work look at the place a warning names.
 
-[head_demo.py](scripts/head_demo.py) is short. Read `make`: that is the whole method.
+## Pull it onto your own reference
 
-1. `surface.subd_fit(cage, ref)` lays the cage on the reference, in memory.
-2. `keep_curves` reads the named lines back from the surface of **your** head, and puts those into the recipe.
-3. `adjust` moves the curves near a place.
-
-**What this example is not.** Both heads are made by code and look like the block a hat maker uses: no eye openings, lips or ears. For a real face, use a start head from kata-presets or a head of your own.
-
-## With a start head
-
-Six start heads with eye openings, lips and ears are in [kata-presets](https://github.com/BANANASJIM/kata-presets), as recipes in `library/head.start_<name>`. They need none of its large files:
-
-```sh
-GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/BANANASJIM/kata-presets.git "$KATA/../kata-presets"
-```
-
-Its README shows them and tells what each is good for. [head_match.py](scripts/head_match.py) finds the eye openings, lips, nose, chin and ears by itself and pulls them all at once:
+[head_match.py](scripts/head_match.py) finds the eye openings, lips, nose, chin and ears by itself and pulls them all at once:
 
 ```python
 import sys
@@ -48,13 +34,13 @@ from head_kit import SKIN, THREE, adjust, near, reference
 from head_match import match
 from model_parts import list_pieces, load
 
-library = kata.Library(KATA.parent / "kata-presets/library")
+library = kata.Library(KATA / "library")
 model = load("my-reference.glb")
 list_pieces(model)  # its parts, in mm
 list_pieces(model, "part/face", seams=True, picture="pieces.png")
 ref = reference(model, {"part/face": ["s0", "s2"]})  # the skin of the face, then ears and neck
 
-head = match("nelly", ref, library)  # the start head `head.start_nelly`
+head = match(ref, library)
 kata.save(head, "Mine.kata", cache="none")
 kata.sheet({"ref": ref, "mine": head[SKIN]}, THREE, overlay=("ref", "mine")).save("compare.png")
 ```
@@ -62,14 +48,27 @@ kata.sheet({"ref": ref, "mine": head[SKIN]}, THREE, overlay=("ref", "mine")).sav
 - Pieces are chosen as `{part: pieces}`: numbers of `list_pieces`, "s0" and so on if you asked for `seams`, or `None` for the whole part.
 - **Take** all skin of the face, both sides of the ears, and the neck. **Leave out** lashes, brows, eyeballs, the cup behind the lids, teeth and the lining of the mouth. The eyes and the mouth have to be holes: `match` goes by their rims.
 - Put the face first, because the nose and chin are looked for there. Anything more than 45 mm below the chin is dropped.
-- Choose the start head by the shape of the face and the skull. Small differences go away, another kind of head does not.
+- Small differences go away, another kind of head does not. If the base head is too far off, take a [closer one](#start-closer-to-your-character).
 - A collar in place of a neck: `match(..., free=("neck",))`. Eye openings that are not clean: draw both lids and give them as `lids`. See [one line after the reference](references/shape.md#one-line-after-the-reference).
 
-A start head is a recipe asset `head.start_<name>` that fills the slot `start/cage`, with a `subd_fit` step called `<name>`. Its lines need the names that `head_match.py` uses, and the library an algorithm `head.skin`. If you have one that is built another way, use the next section.
+## Start closer to your character
+
+Six heads after game characters are in [kata-presets](https://github.com/BANANASJIM/kata-presets), as recipes in `library/head.start_<name>`. Its README shows them and tells what each is good for. They need none of its large files:
+
+```sh
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/BANANASJIM/kata-presets.git "$KATA/../kata-presets"
+```
+
+```python
+library = kata.Library(KATA / "library", KATA.parent / "kata-presets/library")
+head = match(ref, library, "head.start_nelly")
+```
+
+A start head is a recipe asset that fills the slot `start/cage`, with one `subd_fit` step at the top. Its lines need the names that `head_match.py` uses. Without a reference, `reshape(start(library), move)` from `head_kit` gives the base head with its lines moved.
 
 ## With a head of your own
 
-Any all-quad head that is the same on both sides will do, for example one you modeled or one with a free license. Put it into a library and into the slot `start/cage` as `make` does with `blank_head()`. Name its main lines with `mesh.tag_region(cage, "jaw.L", line=point_ids)`. Loops round the eyes and the mouth matter most. Then go on as in the example.
+Any all-quad head that is the same on both sides will do, for example one you modeled or one with a free license. Put it into a library and into the slot `start/cage` with `source.load`, and name its main lines with `mesh.tag_region(cage, "jaw.L", line=point_ids)`. Loops round the eyes and the mouth matter most. `surface.subd_fit(cage, ref)` lays it on the reference, in memory. `keep_curves` from `head_kit` reads the lines back from the surface of **your** head and puts those into the recipe.
 
 If the rim of an eye or the mouth has to land exactly, draw that line on a picture of the reference with `Picture.points_at` and `surface.curve_trace`, and give it to `subd_fit` in `settings["curves"]`.
 

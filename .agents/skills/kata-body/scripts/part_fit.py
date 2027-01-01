@@ -13,29 +13,15 @@ from pose_fit import prepare_fit, pull
 from pose_inspect import inspect_fit, safe_change
 from pose_metrics import audit, tip_coverage
 from pose_steer import steer
-from take_ref import Reference, geometry
+from take_ref import BASE, Reference, geometry
 
-NEUTRAL = Path(__file__).resolve().parents[1] / "library"
 SLOTS = {"hand": "start/cage", "foot": "foot/cage.L"}
 WEBS = [[13, 247], [358, 357], [250, 6], [75, 74], [74, 76]]  # edges between the fingers of hand.neutral
 
 
 def body_library(folder: str | Path, *more: str | Path) -> kata.Library:
-    """Your own library in `folder`, with the neutral parts of this skill and any other libraries behind it.
-
-    The code that rebuilds a part from its curves goes into `folder`, so recipes made here open with these folders.
-    """
-    library = kata.Library(folder, *more, NEUTRAL)
-    library.add(
-        "body.curves",
-        Path(pose_curves.__file__).read_text(encoding="utf-8"),
-        kind="algorithm",
-        source="pose_curves.py of the kata-body skill",
-        author="The Kata authors",
-        license="GPL-3.0-or-later",
-        extra={"entry": "replay", "live": ["cage", "guides"]},
-    )
-    return library
+    """Your own library in `folder`, with any others and the base models of Kata behind it."""
+    return kata.Library(folder, *more, BASE)
 
 
 def load_neutral(c: kata.Character, kind: str, slot: str, step: str) -> kata.Character:
@@ -48,7 +34,7 @@ def load_neutral(c: kata.Character, kind: str, slot: str, step: str) -> kata.Cha
 
 def draw(c: kata.Character, slot: str, guides: str, part: kata.Geometry, ids: tuple[str, str]) -> kata.Character:
     """Two steps: the curves of `part`, and the cage in `slot` rebuilt from them."""
-    network = kata.algorithm.from_asset(c.library.get("body.curves"))
+    network = kata.algorithm.from_asset(c.library.get("curve.network"))
     c = c.apply(surface.curve_set, guides, id=ids[0], curves=pose_curves.drawing(part))
     return c.apply(network, slot, id=ids[1], cage=kata.At(slot), guides=kata.Live(guides))
 
