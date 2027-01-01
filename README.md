@@ -2,6 +2,7 @@
 
 **Let an AI agent sculpt anime characters by writing Python.**
 
+[![CI](https://github.com/BANANASJIM/kata/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BANANASJIM/kata/actions/workflows/ci.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](pyproject.toml)
 [![Status: early](https://img.shields.io/badge/status-early-orange)](#where-it-stands)
