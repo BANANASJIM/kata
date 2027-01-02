@@ -1,7 +1,7 @@
 use glam::{DMat3, Vec3};
 use kata_kernel::field::sculpt::{Brush, Selection, brush_offsets};
 use kata_kernel::field::stroke::{StrokeSpec, SurfaceHit, stroke_offsets};
-use kata_kernel::field::{Centres, displace_mesh};
+use kata_kernel::field::{Centres, displace_mesh, referenced};
 use kata_kernel::fold::{MeshFolds, Policy, Reference};
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
@@ -179,11 +179,12 @@ pub(super) fn kernel_displace_mesh<'py>(
                 let projector = (surface && !before.morphs.is_empty() && !before.indices.is_empty())
                     .then(|| Projector::new(before, None))
                     .transpose()?;
+                let used = referenced(before);
                 let carried = projector.map_or_else(
                     || displace_mesh(before, Centres::Stay, &|vertex, _| shifts[vertex]),
                     |projector| {
                         displace_mesh(before, Centres::Stay, &|vertex, p| {
-                            if p == Vec3::from(before.positions[vertex]) {
+                            if p == Vec3::from(before.positions[vertex]) || !used[vertex] {
                                 return shifts[vertex];
                             }
                             let anchor = projector.closest(p.to_array()).anchor;

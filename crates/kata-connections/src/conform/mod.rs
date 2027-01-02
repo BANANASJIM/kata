@@ -7,7 +7,6 @@ mod support;
 #[cfg(test)]
 mod tests;
 
-use crate::clearance::shift_isolated_vertices;
 use crate::{components, harmonic, labels};
 use audit::{MoveSummary, assemble_report, audit_conformed};
 use glam::DVec3;
@@ -199,7 +198,6 @@ pub fn conform(
     let saved_rest = (!opts.update_rest).then(|| working.attributes.remove("rest")).flatten();
     let (mut out, mesh_report) =
         displace_mesh_arrays(&working, &shifts, opts.transport, opts.folds, opts.gap).map_err(|e| e.to_string())?;
-    shift_isolated_vertices(&mut out, &working, &shifts, opts.update_rest);
     if let Some(rest) = saved_rest {
         out.attributes.insert("rest".into(), rest);
     }
