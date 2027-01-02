@@ -76,7 +76,7 @@ from kata.kernels.native.garment import (
     garment_seam_anchors,
     garment_shell,
 )
-from kata.kernels.native.hair import hair_canopy, hair_cards, hair_sheet, strand_thickness
+from kata.kernels.native.hair import hair_cards, hair_sheet, strand_thickness
 from kata.kernels.native.io import (
     clipped_points,
     decode_image,
@@ -299,7 +299,6 @@ __all__ = [
     "garment_seam_anchors",
     "garment_shell",
     "geodesic_weights",
-    "hair_canopy",
     "hair_cards",
     "hair_sheet",
     "heat_distance",

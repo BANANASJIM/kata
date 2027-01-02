@@ -6,7 +6,7 @@ use glam::{DVec3, Vec3};
 use kata_lib::curve::{CurveGraph, to_f32};
 use kata_model::{Attribute, Carry, Level, Mesh, Morph, Values};
 
-use crate::diag::{Event, FaceTag};
+use crate::diag::FaceTag;
 use crate::report::Zone;
 use crate::section::{SectionProfile, TipMode, hair_config};
 
@@ -312,10 +312,10 @@ impl CardBuilder {
         self.active_tag.segment = segment;
     }
 
-    /// Marks subsequently emitted faces as part of `zone` and of the seam or fork that `event` names.
-    pub(crate) const fn set_zone(&mut self, zone: Zone, event: Option<Event>) {
+    /// Marks subsequently emitted faces as part of `zone` and of the fork that `fork` numbers.
+    pub(crate) const fn set_zone(&mut self, zone: Zone, fork: Option<u32>) {
         self.active_tag.zone = zone;
-        self.active_tag.event = event;
+        self.active_tag.fork = fork;
     }
 
     /// Marks subsequently emitted faces as starting at section vertex `column`.

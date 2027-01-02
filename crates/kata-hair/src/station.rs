@@ -5,7 +5,6 @@ use kata_lib::curve::rmf::RmfFrame;
 use kata_lib::curve::{CurveGraph, to_f32};
 
 use crate::section::ProfileVertex;
-use crate::sheet::ring::Carry;
 use crate::sweep::SweepContext;
 
 const MIN_LEN: f64 = 1e-9;
@@ -28,13 +27,6 @@ impl SampledStation {
     /// `N`: position of one vertex of the guide's own section.
     pub fn section_point(&self, vertex: ProfileVertex) -> DVec3 {
         self.pos + self.s * (vertex.x * self.hw) + self.r * (vertex.height(self.u) * self.hth)
-    }
-
-    pub fn carry(&self) -> Carry {
-        Carry {
-            morphs: self.morphs.clone(),
-            root_uv: self.root_uv,
-        }
     }
 }
 
@@ -155,24 +147,6 @@ pub fn root_uv_lerp(root_uvs: Option<&[[f32; 2]]>, va: usize, vb: usize, alpha: 
     let b = uvs[vb];
     let t = to_f32(alpha);
     [(b[0] - a[0]).mul_add(t, a[0]), (b[1] - a[1]).mul_add(t, a[1])]
-}
-
-pub fn avg_morphs(a: &[[f32; 3]], b: &[[f32; 3]]) -> Vec<[f32; 3]> {
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| {
-            [
-                f32::midpoint(x[0], y[0]),
-                f32::midpoint(x[1], y[1]),
-                f32::midpoint(x[2], y[2]),
-            ]
-        })
-        .collect()
-}
-
-/// Mean of two `curve_root_uv` values.
-pub const fn avg_root_uv(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
-    [f32::midpoint(a[0], b[0]), f32::midpoint(a[1], b[1])]
 }
 
 /// Region columns that hold guide edge `edge_idx`.

@@ -647,7 +647,6 @@ def _strand_lines(geometry: Geometry) -> strand_kernel.Lines | None:
         geometry.face["size"],
         strand=geometry.face.get("curve_index", np.zeros(len(geometry.face["size"]), dtype=np.int32)),
         regions={name: geometry.face[selection.REGION_PREFIX + name] for name in names},
-        inner=geometry.face.get(f"{selection.REGION_PREFIX}inner"),
     )
 
 

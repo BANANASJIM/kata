@@ -148,7 +148,6 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         face::kernel_face_measure,
         hair::kernel_hair_cards,
         hair::kernel_strand_thickness,
-        hair::kernel_hair_canopy,
         hair::kernel_hair_sheet,
         layer::kernel_layer_transfer,
         layer::kernel_layer_seat,

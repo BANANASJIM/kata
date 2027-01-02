@@ -199,7 +199,7 @@ fn outer_normal_split_count(mesh: &Mesh) -> usize {
 }
 
 #[test]
-fn y_split_and_canopy_preserve_smooth_outer_normals() {
+fn y_split_preserves_smooth_outer_normals() {
     let curves = y_split_mesh(2);
     let smooth_spec = CardsSpec {
         section: "crescent".into(),

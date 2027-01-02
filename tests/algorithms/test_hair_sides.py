@@ -447,23 +447,6 @@ def test_an_outline_with_more_corners_than_the_section_has_points_names_the_lock
         hair.hair_cards(curves)
 
 
-def test_a_canopy_cuts_the_ends_of_its_locks() -> None:
-    guides: Any = {
-        f"g{k}": {
-            "points": [[0.03 * k, 0.2, 0], [0.03 * k, 0.1, 0.02], [0.03 * k, 0, 0.03]],
-            "width": 0.03,
-            "normal": [0, 0, 1],
-            **({"cut": [[0, 1], [1, 0.7]]} if k == 1 else {}),
-        }
-        for k in range(3)
-    }
-    cards, _ = hair.hair_canopy(hair.hair_guides(guides=guides), tip="blunt_cap")
-    at = vertices(cards, "g1")
-    left, right = (at[np.abs(at[:, 0] - x) < 0.004, 1].min() for x in (0.018, 0.042))
-    assert left == pytest.approx(0, abs=0.01)
-    assert right == pytest.approx(0.06, abs=0.015)
-
-
 def test_a_strand_without_a_cut_stays_whole_beside_one_that_has_it() -> None:
     def cut(strips: Any) -> Geometry:  # noqa: ANN401
         curves: Geometry = surface.surface_grid_curves(arc_shell(), strips=strips)[0]
@@ -656,7 +639,7 @@ def test_cover_tests_both_rims_as_well_as_a_protruding_middle() -> None:
     assert any("lies outside center of the cover" in line for line in report["warnings"])
 
 
-def test_canopy_clearance_uses_swept_geometry_without_changing_it() -> None:
+def test_clearance_uses_swept_geometry_without_changing_it() -> None:
     guides = hair.hair_guides(
         guides={
             name: {"points": [[x, 0.2, 0], [x, 0, 0]], "width": 0.04, "normal": [0, 0, 1]}
@@ -665,8 +648,8 @@ def test_canopy_clearance_uses_swept_geometry_without_changing_it() -> None:
     )
     wall = kata.Geometry.polygons([[-1, -1, 0.01], [1, -1, 0.01], [1, 1, 0.01], [-1, 1, 0.01]], [0, 1, 2, 3], 4)
     cover = wall.replace(point={"position": wall.point["position"] - [0, 0, 0.02]})
-    bare, _ = hair.hair_canopy(guides)
-    checked, report = hair.hair_canopy(guides, body=wall, cover=cover)
+    bare, _ = hair.hair_cards(guides)
+    checked, report = hair.hair_cards(guides, body=wall, cover=cover)
     np.testing.assert_array_equal(checked.point["position"], bare.point["position"])
     assert report["cover"] == {"strands": 2, "under": 0, "outside": 2}
     for name in ("first", "second"):

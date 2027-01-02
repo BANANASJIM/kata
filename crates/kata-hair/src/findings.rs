@@ -42,7 +42,7 @@ pub fn strand_name(graph: &CurveGraph, edge: usize, number: usize) -> String {
         )
 }
 
-pub fn strand_names(ctx: &SweepContext<'_>, strands: &[usize]) -> Vec<String> {
+fn strand_names(ctx: &SweepContext<'_>, strands: &[usize]) -> Vec<String> {
     let base: Vec<String> = strands
         .iter()
         .enumerate()
@@ -124,7 +124,7 @@ fn subdivision_warning(
     })
 }
 
-pub fn coarse<'a>(turns: impl Iterator<Item = (&'a String, &'a Extreme)>, max_turn_deg: Option<f64>) -> Vec<String> {
+fn coarse<'a>(turns: impl Iterator<Item = (&'a String, &'a Extreme)>, max_turn_deg: Option<f64>) -> Vec<String> {
     let limit = max_turn_deg.map_or(f64::INFINITY, |given| COARSE * given);
     turns
         .filter(|(_, turn)| turn.value > limit)
@@ -203,7 +203,7 @@ pub fn warnings(
     Ok((out, cover))
 }
 
-pub fn clearance(
+fn clearance(
     ctx: &SweepContext<'_>,
     builder: &CardBuilder,
     names: &[String],

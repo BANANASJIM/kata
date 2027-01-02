@@ -162,8 +162,6 @@
   "make a mesh from vertex and face arrays": ["Geometry.polygons"],
   "mesh from vertex and index arrays": ["Geometry.polygons"],
   "set a vertex attribute": ["Geometry.replace"],
-  "bangs joined on top, separate tips below": ["hair.hair_canopy"],
-  "hair cap that splits into tips": ["hair.hair_canopy"],
   "hair": ["hair.hair_sheet", "hair.hair_guides", "hair.hair_cards"],
   "turn guide curves into hair cards": ["hair.hair_cards"],
   "turn hair guide lines into actual geometry": ["hair.hair_cards", "hair.hair_sheet"],

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired, TypedDict
 
 import numpy as np
@@ -247,13 +247,10 @@ def test_noise_seed_limits(seed: int) -> None:
         (rig.spring_bones, "gravity_power", ">= 0", (0.5, -0.1)),
         (rig.spring_bones, "hit_radius", ">= 0", {"tail": -0.1}),
         (rig.spring_bones, "drag_force", "[0, 1]", {"tail": [0.5, 1.1]}),
-        (hair.hair_canopy, "grooves", "[0, 4]", 5),
         (hair.hair_cards, "grooves", "[0, 4]", 5),
         (garment.garment_shell, "thickness_m", ">= 0", -0.1),
         (curve.curve_helix, "radius_m", ">= 0", [1.0, -1.0]),
         (garment.draft_from_body, "offset_m", "> 0", {"front": 0.0}),
-        (hair.hair_canopy, "flute_depth", "[0, 1]", {"default": [0, 2]}),
-        (hair.hair_canopy, "flute_depth", "[0, 1]", [[0.2, 1.1]]),
     ],
 )
 def test_built_in_limits_apply_before_geometry(
@@ -283,8 +280,16 @@ def test_whole_and_endpoints_are_both_reported() -> None:
 
 
 def test_nested_error_names_the_offending_element() -> None:
-    with pytest.raises(ValueError, match=r"flute_depth\['default'\]\[1\].*hair_canopy.*\[0, 1\], got -0.2"):
-        hair.hair_canopy(toy.points(0), flute_depth={"default": [0.1, -0.2]})
+    def carve(
+        depth: Annotated[Sequence[Sequence[float]] | Mapping[str, Sequence[float]], Range(ge=0, le=1)],
+    ) -> kata.Data:
+        return kata.Data(depth)
+
+    alg = kata.algorithm.Algorithm("carve", 1, carve, "0" * 64)
+    with pytest.raises(ValueError, match=r"depth\['default'\]\[1\].*carve.*\[0, 1\], got -0.2"):
+        alg({"default": [0.1, -0.2]})
+    with pytest.raises(ValueError, match=r"depth\[0\]\[1\].*carve.*\[0, 1\], got 1.1"):
+        alg([[0.2, 1.1]])
 
 
 class _Stop(TypedDict):

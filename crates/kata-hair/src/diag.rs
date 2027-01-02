@@ -14,18 +14,12 @@ fn angle_deg(a: DVec3, b: DVec3) -> f64 {
     a.cross(b).length().atan2(a.dot(b)).to_degrees()
 }
 
-/// The seam or fork that a transition face opens, by index into the report's records.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Event {
-    Seam(u32),
-    Fork(u32),
-}
-
 /// Where a face comes from in the sweep.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FaceTag {
     pub zone: Zone,
-    pub event: Option<Event>,
+    /// The fork that a transition face opens, by index into the report's records.
+    pub fork: Option<u32>,
     pub segment: u32,
     pub column: u32,
 }
@@ -55,12 +49,11 @@ impl Extreme {
     }
 }
 
-/// Extremes over the faces of one seam or fork.
-pub struct EventExtremes {
+/// Extremes over the faces of one fork.
+pub struct ForkExtremes {
     pub fold_deg: Extreme,
     pub normal_step_m: Extreme,
-    pub lateral_step_m: Extreme,
-    /// Longest edge of the event's [`Zone::ForkStitch`] faces.
+    /// Longest edge of its [`Zone::ForkStitch`] faces.
     pub stitch_span_m: f64,
 }
 
@@ -89,15 +82,7 @@ pub struct Measurement {
     pub collapsed: BTreeMap<i32, StrandIssues>,
     /// The sharpest turn of every strand from one ring to the next, leaving out the corners of its forks.
     pub turns: Vec<Extreme>,
-    pub seams: Vec<EventExtremes>,
-    pub forks: Vec<EventExtremes>,
-}
-
-fn event_slot(measurement: &mut Measurement, event: Event) -> &mut EventExtremes {
-    match event {
-        Event::Seam(i) => &mut measurement.seams[i as usize],
-        Event::Fork(i) => &mut measurement.forks[i as usize],
-    }
+    pub forks: Vec<ForkExtremes>,
 }
 
 /// One side of an edge: the face, and the smooth groups its corners give the edge's lower and higher point.
@@ -218,19 +203,13 @@ fn count_loops(edges: &[[u64; 2]]) -> usize {
 }
 
 /// Measures every face, edge and strip the builder holds.
-pub fn measure(ctx: &SweepContext<'_>, builder: &CardBuilder, n_seams: usize, n_forks: usize) -> Measurement {
+pub fn measure(ctx: &SweepContext<'_>, builder: &CardBuilder, n_forks: usize) -> Measurement {
     let faces = builder.faces();
     let mut survey = Survey {
         builder,
         normals: Vec::with_capacity(faces.len()),
     };
 
-    let no_event = || EventExtremes {
-        fold_deg: Extreme::none(0.0),
-        normal_step_m: Extreme::none(0.0),
-        lateral_step_m: Extreme::none(0.0),
-        stitch_span_m: 0.0,
-    };
     let (largest_turn, turns) = guide_turns(ctx);
     let mut out = Measurement {
         sweep: SweepDiagnostics {
@@ -245,8 +224,13 @@ pub fn measure(ctx: &SweepContext<'_>, builder: &CardBuilder, n_seams: usize, n_
         folded: BTreeMap::new(),
         collapsed: BTreeMap::new(),
         turns,
-        seams: (0..n_seams).map(|_| no_event()).collect(),
-        forks: (0..n_forks).map(|_| no_event()).collect(),
+        forks: (0..n_forks)
+            .map(|_| ForkExtremes {
+                fold_deg: Extreme::none(0.0),
+                normal_step_m: Extreme::none(0.0),
+                stitch_span_m: 0.0,
+            })
+            .collect(),
     };
     let mut zones: BTreeMap<Zone, ZoneFold> = faces
         .iter()
@@ -302,10 +286,8 @@ fn measure_faces(survey: &mut Survey<'_>, columns: usize, out: &mut Measurement,
             };
             out.sweep.max_normal_step_m.raise(normal_step);
             out.sweep.max_lateral_step_m.raise(lateral_step);
-            if let Some(event) = face.tag.event {
-                let slot = event_slot(out, event);
-                slot.normal_step_m.raise(normal_step);
-                slot.lateral_step_m.raise(lateral_step);
+            if let Some(fork) = face.tag.fork {
+                out.forks[fork as usize].normal_step_m.raise(normal_step);
             }
         }
     }
@@ -318,9 +300,9 @@ fn measure_edges(survey: &Survey<'_>, out: &mut Measurement, zones: &mut BTreeMa
         let points = sides[0].points;
         for side in sides {
             if faces[side.face].tag.zone == Zone::ForkStitch
-                && let Some(event) = faces[side.face].tag.event
+                && let Some(fork) = faces[side.face].tag.fork
             {
-                let slot = event_slot(out, event);
+                let slot = &mut out.forks[fork as usize];
                 let length = survey.position(points[0]).distance(survey.position(points[1]));
                 slot.stitch_span_m = slot.stitch_span_m.max(length);
             }
@@ -352,12 +334,9 @@ fn measure_edges(survey: &Survey<'_>, out: &mut Measurement, zones: &mut BTreeMa
                 ..fold
             });
         }
-        let events = [first, second].map(|side| faces[side.face].tag.event);
-        for (i, event) in events.into_iter().enumerate() {
-            if let Some(event) = event
-                && (i == 0 || events[0] != Some(event))
-            {
-                event_slot(out, event).fold_deg.raise(fold);
+        for side in [first, second] {
+            if let Some(fork) = faces[side.face].tag.fork {
+                out.forks[fork as usize].fold_deg.raise(fold);
             }
         }
     }
