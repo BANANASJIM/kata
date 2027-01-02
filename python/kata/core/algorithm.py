@@ -9,18 +9,16 @@ import re
 import sys
 import types
 import typing
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from kata.core import code, value
 from kata.core.arguments import Constraint, Length, Range
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from kata.core.asset import Asset, Library
 
 
@@ -32,7 +30,10 @@ class PointRows(dict[int, int]):
         self.output = output
 
 
-type PointSources = Callable[[Mapping[str, Any], Mapping[str, Any], PointRows], Mapping[str, set[int]]]
+type PointSources = Annotated[
+    Callable[[Mapping[str, Any], Mapping[str, Any], PointRows], Mapping[str, set[int]]],
+    "Maps each output row in `PointRows` to the input point IDs that made it, for `Character.trace`.",
+]
 
 TABLE: dict[tuple[str, int], Algorithm] = {}
 QUERIES: dict[str, Query] = {}
@@ -40,9 +41,16 @@ _LOADED: dict[tuple[str, str, int], Algorithm] = {}
 VALUES = tuple(value.KINDS.values())
 
 
-def _expand_alias(hint: Any) -> Any:
-    """Bind a generic alias before inspecting the annotations inside it."""
-    while isinstance(origin := typing.get_origin(hint), typing.TypeAliasType):
+def _expand_alias(
+    hint: Any, seen: frozenset[typing.TypeAliasType] = frozenset(), *, only_expandable: bool = True
+) -> tuple[Any, frozenset[typing.TypeAliasType]]:
+    """Bind generic aliases before inspecting the annotations inside them."""
+    while (
+        isinstance(origin := typing.get_origin(hint), typing.TypeAliasType)
+        and (not only_expandable or _expandable_alias(origin))
+        and origin not in seen
+    ):
+        seen = seen | {origin}
         body = origin.__value__
         args = dict(zip(origin.__type_params__, typing.get_args(hint), strict=True))
         if isinstance(body, typing.TypeVar):
@@ -51,7 +59,7 @@ def _expand_alias(hint: Any) -> Any:
             hint = body[tuple(args[t] for t in params)]
         else:
             hint = body
-    return hint
+    return hint, seen
 
 
 def _plain(hint: Any) -> Any:
@@ -60,7 +68,7 @@ def _plain(hint: Any) -> Any:
     base, *extra = typing.get_args(hint)
     lengths = [item.count for item in extra if isinstance(item, Length)]
     if not lengths:
-        return _plain(_expand_alias(base))
+        return _plain(_expand_alias(base)[0])
     count = lengths[0]
     if typing.get_origin(base) is not Sequence or not typing.get_args(base):
         message = "Length needs a Sequence with an item type"
@@ -71,13 +79,8 @@ def _plain(hint: Any) -> Any:
     return types.GenericAlias(tuple, typing.get_args(base) * count)
 
 
-def _flatten_hint(hint: Any) -> tuple[Any, ...]:
-    hint = _plain(_expand_alias(hint))
-    if isinstance(hint, typing.TypeAliasType):
-        return _flatten_hint(hint.__value__)
-    if isinstance(hint, types.UnionType) or typing.get_origin(hint) is typing.Union:
-        return tuple(item for arg in typing.get_args(hint) for item in _flatten_hint(arg))
-    return (hint,)
+def _flatten_hint(hint: Any, seen: frozenset[typing.TypeAliasType] = frozenset()) -> tuple[Any, ...]:
+    return tuple(branch for branch, _ in _union_branches(hint, seen, only_expandable=False))
 
 
 _SEQUENCE_ORIGINS = (Sequence, Iterable, list, tuple)
@@ -99,19 +102,50 @@ def _sequence_value_types(hint: Any) -> tuple[type, ...]:
     return tuple(found)
 
 
+@functools.cache
+def _expandable_alias(alias: typing.TypeAliasType) -> bool:
+    """Expand Kata and caller type aliases, keeping external library aliases such as ArrayLike/NDArray intact."""
+    mod_name = getattr(alias, "__module__", "")
+    if mod_name == "kata" or mod_name.startswith("kata."):
+        return True
+    top = mod_name.split(".", 1)[0]
+    if top in sys.stdlib_module_names or top in sys.builtin_module_names:
+        return False
+    mod = sys.modules.get(mod_name)
+    origin = getattr(mod, "__file__", None) if mod is not None else None
+    return origin is None or ("site-packages" not in Path(origin).parts and "dist-packages" not in Path(origin).parts)
+
+
+def _union_branches(
+    hint: Any, seen: frozenset[typing.TypeAliasType], *, only_expandable: bool = True
+) -> Iterable[tuple[Any, frozenset[typing.TypeAliasType]]]:
+    if typing.get_origin(hint) is typing.Annotated:
+        yield from _union_branches(_plain(hint), seen, only_expandable=only_expandable)
+        return
+    if (
+        isinstance(origin := typing.get_origin(hint), typing.TypeAliasType)
+        and (not only_expandable or _expandable_alias(origin))
+        and origin not in seen
+    ):
+        expanded, next_seen = _expand_alias(hint, seen, only_expandable=only_expandable)
+        yield from _union_branches(expanded, next_seen, only_expandable=only_expandable)
+        return
+    if isinstance(hint, typing.TypeAliasType) and (not only_expandable or _expandable_alias(hint)) and hint not in seen:
+        yield from _union_branches(hint.__value__, seen | {hint}, only_expandable=only_expandable)
+        return
+    if isinstance(hint, types.UnionType) or typing.get_origin(hint) is typing.Union:
+        for arg in typing.get_args(hint):
+            yield from _union_branches(arg, seen, only_expandable=only_expandable)
+        return
+    yield hint, seen
+
+
 def _parameter_branches(hint: Any) -> tuple[str, ...]:
-    hint = _plain(hint)
-    branches = (
-        typing.get_args(hint)
-        if isinstance(hint, types.UnionType) or typing.get_origin(hint) is typing.Union
-        else (hint,)
-    )
     found: list[str] = []
-    for item in branches:
-        branch = _plain(item)
+    for branch, seen in _union_branches(hint, frozenset()):
         if branch is types.NoneType or branch in VALUES or _sequence_value_types(branch):
             continue
-        label = format_annotation(branch)
+        label = _format_hint(branch, seen)
         if label and label not in found:
             found.append(label)
     return tuple(found)
@@ -121,10 +155,11 @@ def _direct_value_types(hint: Any) -> tuple[type, ...]:
     return tuple(dict.fromkeys(kind for kind in _flatten_hint(hint) if kind in VALUES))
 
 
-def _limits(hint: Any) -> Iterable[Range | Length]:
-    hint = _expand_alias(hint)
+def _limits(hint: Any, seen: frozenset[typing.TypeAliasType] = frozenset()) -> Iterable[Range | Length]:
+    hint, seen = _expand_alias(hint, seen)
     if isinstance(hint, typing.TypeAliasType):
-        yield from _limits(hint.__value__)
+        if _expandable_alias(hint) and hint not in seen:
+            yield from _limits(hint.__value__, seen | {hint})
         return
     args = typing.get_args(hint)
     if typing.get_origin(hint) is typing.Annotated:
@@ -140,7 +175,7 @@ def _limits(hint: Any) -> Iterable[Range | Length]:
                 yield item
         args = (base,)
     for arg in args:
-        yield from _limits(arg)
+        yield from _limits(arg, seen)
 
 
 def _sequence_size(branch: Any) -> int | None:
@@ -219,19 +254,7 @@ def _constraint(hint: Any, param: inspect.Parameter | None = None) -> Constraint
     return None
 
 
-def _range_type(hint: Any) -> str:
-    labels = []
-    for branch in _flatten_hint(hint):
-        origin = typing.get_origin(branch)
-        if origin in (Sequence, list, tuple, Mapping, dict):
-            args = ", ".join(_range_type(t) for t in typing.get_args(branch))
-            labels.append(f"{origin.__name__}[{args}]")
-        else:
-            labels.append("None" if branch is types.NoneType else format_annotation(branch))
-    return " | ".join(labels)
-
-
-def _type_hint_globals(hint: type, fallback: dict[str, Any] | None) -> dict[str, Any] | None:
+def _type_hint_globals(hint: Any, fallback: dict[str, Any] | None) -> dict[str, Any] | None:
     mod_name = getattr(hint, "__module__", "")
     if (mod := sys.modules.get(mod_name)) is not None:
         return vars(mod)
@@ -270,7 +293,9 @@ def _typeddict_lineage(hint: type) -> list[type]:
 def _typeddict_hints(hint: type, fallback: dict[str, Any] | None) -> dict[str, Any]:
     lineage = _typeddict_lineage(hint)
     if len(lineage) <= 1:
-        return typing.get_type_hints(hint, globalns=_type_hint_globals(hint, fallback), include_extras=True)
+        return typing.get_type_hints(
+            hint, globalns=_type_hint_globals(hint, fallback), localns=fallback, include_extras=True
+        )
     resolved: dict[str, Any] = {}
     raw_seen: dict[str, Any] = {}
     for cls in lineage:
@@ -285,7 +310,9 @@ def _typeddict_hints(hint: type, fallback: dict[str, Any] | None) -> dict[str, A
         if own:
             holder = types.SimpleNamespace(__annotations__=own)
             resolved.update(
-                typing.get_type_hints(holder, globalns=_type_hint_globals(cls, fallback), include_extras=True)
+                typing.get_type_hints(
+                    holder, globalns=_type_hint_globals(cls, fallback), localns=fallback, include_extras=True
+                )
             )
             raw_seen.update(own)
     return resolved
@@ -334,12 +361,17 @@ def _has_limits(hint: Any, globalns: dict[str, Any], seen: set[type]) -> bool:
     return False
 
 
-def _record_branch(branch: Any, globalns: dict[str, Any], parents: _Records) -> Constraint | None:
+def _record_branch(
+    branch: Any,
+    globalns: dict[str, Any],
+    parents: _Records,
+    seen_aliases: frozenset[typing.TypeAliasType],
+) -> Constraint | None:
     if typing.is_typeddict(branch):
         return _record_rule(branch, globalns, parents)
     origin = typing.get_origin(branch)
     for index, arg in enumerate(typing.get_args(branch)):
-        nested = _field_rules(arg, globalns, parents)
+        nested = _field_rules(arg, globalns, parents, seen_aliases)
         if nested is None:
             continue
         if origin in (Sequence, list):
@@ -351,82 +383,114 @@ def _record_branch(branch: Any, globalns: dict[str, Any], parents: _Records) -> 
     return None
 
 
-def _field_rules(hint: Any, globalns: dict[str, Any], parents: _Records | None = None) -> Constraint | None:
+def _alternative_kind(branch: Any) -> type | None:
+    kind = typing.get_origin(branch) or branch
+    if isinstance(kind, typing.TypeAliasType):
+        return None
+    if typing.is_typeddict(kind):
+        return Mapping
+    if kind is Any:
+        return object
+    return kind if isinstance(kind, type) else None
+
+
+def _field_rules(
+    hint: Any,
+    globalns: dict[str, Any],
+    parents: _Records | None = None,
+    seen_aliases: frozenset[typing.TypeAliasType] = frozenset(),
+) -> Constraint | None:
     rule = None
     literals = []
     others = []
-    branches = _flatten_hint(hint)
-    for branch in branches:
+    optional = False
+    for branch, branch_seen in _union_branches(hint, seen_aliases, only_expandable=False):
         if branch is types.NoneType:
-            continue
-        if typing.get_origin(branch) is typing.Literal:
+            optional = True
+        elif typing.get_origin(branch) is typing.Literal:
             literals.append(branch)
-        elif checked := _record_branch(branch, globalns, parents or {}):
+        elif not isinstance(branch, typing.TypeAliasType) and (
+            checked := _record_branch(branch, globalns, parents or {}, branch_seen)
+        ):
             if rule is not None:
                 message = "Range in multiple TypedDict alternatives is ambiguous"
                 raise TypeError(message)
             rule = checked
-        else:
-            kind = typing.get_origin(branch) or branch
-            if typing.is_typeddict(kind):
-                kind = Mapping
-            if isinstance(kind, type):
-                others.append(object if kind is Any else kind)
+        elif kind := _alternative_kind(branch):
+            others.append(kind)
     if rule is None:
         return None
     return replace(
         rule,
         options=Constraint.literal(*literals).options,
-        optional=types.NoneType in branches,
+        optional=optional,
         alternatives=tuple(others),
     )
 
 
-def _describe_rule(entry: dict[str, Any], hint: Any, rule: Constraint) -> None:
+def _describe_rule(entry: dict[str, Any], rule: Constraint) -> None:
     if rule.options:
         entry["options"] = list(rule.options)
     if rule.bounds is not None:
-        entry["type"] = _range_type(hint)
         interval = str(rule.bounds)
         if interval or rule.kind is not int:
             entry["range"] = interval or "finite"
 
 
+def _collect_typeddict_fields(
+    hint: Any,
+    schemas: dict[str, dict[str, Any]],
+    seen: set[object],
+    docs: dict[str, str],
+    globalns: dict[str, Any] | None,
+) -> None:
+    required_keys: frozenset[str] = getattr(hint, "__required_keys__", frozenset())
+    fields: dict[str, Any] = {}
+    for field_name, raw in _typeddict_hints(hint, globalns).items():
+        field_type = _field_type(raw)
+        entry: dict[str, Any] = {
+            "type": format_annotation(field_type),
+            "required": typing.get_origin(raw) is typing.Required
+            or (typing.get_origin(raw) is not typing.NotRequired and field_name in required_keys),
+        }
+        if rule := _constraint(field_type):
+            _describe_rule(entry, rule)
+        fields[field_name] = entry
+        _collect_typeddict_schemas(field_type, schemas, seen, docs, globalns=globalns)
+    schemas[hint.__name__] = fields
+    if hint.__doc__:
+        docs[hint.__name__] = inspect.cleandoc(hint.__doc__)
+
+
 def _collect_typeddict_schemas(
     hint: Any,
     schemas: dict[str, dict[str, Any]],
-    seen: set[type],
+    seen: set[object],
     docs: dict[str, str],
     *,
     globalns: dict[str, Any] | None = None,
 ) -> None:
     if hint is None:
         return
-    hint = _expand_alias(hint)
+    origin = typing.get_origin(hint)
+    if isinstance(origin, typing.TypeAliasType):
+        if _expandable_alias(origin) and origin not in seen:
+            alias_seen = frozenset(item for item in seen if isinstance(item, typing.TypeAliasType))
+            expanded, next_seen = _expand_alias(hint, alias_seen)
+            seen.update(next_seen)
+            _collect_typeddict_schemas(expanded, schemas, seen, docs, globalns=globalns)
+        for arg in typing.get_args(hint):
+            _collect_typeddict_schemas(arg, schemas, seen, docs, globalns=globalns)
+        return
     if isinstance(hint, typing.TypeAliasType):
-        _collect_typeddict_schemas(hint.__value__, schemas, seen, docs, globalns=globalns)
+        if _expandable_alias(hint) and hint not in seen:
+            seen.add(hint)
+            _collect_typeddict_schemas(hint.__value__, schemas, seen, docs, globalns=globalns)
         return
     if typing.is_typeddict(hint):
-        if hint in seen:
-            return
-        seen.add(hint)
-        required_keys: frozenset[str] = getattr(hint, "__required_keys__", frozenset())
-        field_hints = _typeddict_hints(hint, globalns)
-        fields: dict[str, Any] = {}
-        for field_name, raw in field_hints.items():
-            field_type = _field_type(raw)
-            entry: dict[str, Any] = {
-                "type": format_annotation(field_type),
-                "required": typing.get_origin(raw) is typing.Required
-                or (typing.get_origin(raw) is not typing.NotRequired and field_name in required_keys),
-            }
-            if rule := _constraint(field_type):
-                _describe_rule(entry, field_type, rule)
-            fields[field_name] = entry
-            _collect_typeddict_schemas(field_type, schemas, seen, docs, globalns=globalns)
-        schemas[hint.__name__] = fields
-        if hint.__doc__:
-            docs[hint.__name__] = inspect.cleandoc(hint.__doc__)
+        if hint not in seen:
+            seen.add(hint)
+            _collect_typeddict_fields(hint, schemas, seen, docs, globalns)
         return
     for arg in typing.get_args(hint):
         _collect_typeddict_schemas(arg, schemas, seen, docs, globalns=globalns)
@@ -445,31 +509,34 @@ def _parameter_specs(
     params: dict[str, dict[str, Any]] = {}
     schemas: dict[str, dict[str, Any]] = {}
     docs: dict[str, str] = {}
-    seen: set[type] = set()
+    seen: set[object] = set()
     for name, parameter in signature.parameters.items():
         if name in excluded:
             continue
         hint = hints.get(name, parameter.annotation)
-        entry: dict[str, Any] = {"type": format_annotation(parameter.annotation)}
+        entry: dict[str, Any] = {"type": format_annotation(hint)}
         if parameter.default is not parameter.empty:
             entry["default"] = parameter.default
         if rule := constraints.get(name):
-            _describe_rule(entry, hint, rule)
+            _describe_rule(entry, rule)
         _collect_typeddict_schemas(hint, schemas, seen, docs, globalns=globalns)
         params[name] = entry
     types = {"schemas": dict(sorted(schemas.items())), "type_docs": docs}
     return params, {key: found for key, found in types.items() if found}
 
 
-def _collect_value_types(hint: Any) -> tuple[type, ...]:
-    hint = _plain(_expand_alias(hint))
+def _collect_value_types(hint: Any, seen: frozenset[typing.TypeAliasType] = frozenset()) -> tuple[type, ...]:
+    hint, seen = _expand_alias(hint, seen)
+    hint = _plain(hint)
     if isinstance(hint, typing.TypeAliasType):
-        return _collect_value_types(hint.__value__)
+        if not _expandable_alias(hint) or hint in seen:
+            return ()
+        return _collect_value_types(hint.__value__, seen | {hint})
     if hint in VALUES:
         return (hint,)
     args = typing.get_args(hint)
     if args:
-        return tuple(dict.fromkeys(kind for arg in args for kind in _collect_value_types(arg)))
+        return tuple(dict.fromkeys(kind for arg in args for kind in _collect_value_types(arg, seen)))
     return ()
 
 
@@ -488,11 +555,157 @@ def doc_summary(function: object) -> str:
     return ""
 
 
+def _record_alias(
+    alias: typing.TypeAliasType,
+    aliases: dict[str, list[typing.TypeAliasType]],
+    seen: set[object],
+    globalns: dict[str, Any] | None,
+) -> None:
+    if not _expandable_alias(alias):
+        return
+    try:
+        body = alias.__value__
+    except NameError:
+        return
+    found = aliases.setdefault(alias.__name__, [])
+    if alias not in found:
+        found.append(alias)
+    if alias not in seen:
+        seen.add(alias)
+        collect_type_aliases(body, aliases, seen, globalns=globalns)
+
+
+def collect_type_aliases(
+    hint: Any,
+    aliases: dict[str, list[typing.TypeAliasType]],
+    seen: set[object],
+    *,
+    globalns: dict[str, Any] | None = None,
+) -> None:
+    """Collect Kata and caller `TypeAliasType` definitions reachable from `hint`, including inside TypedDict fields."""
+    if hint is None:
+        return
+    origin = typing.get_origin(hint)
+    if isinstance(origin, typing.TypeAliasType):
+        _record_alias(origin, aliases, seen, globalns)
+        for arg in typing.get_args(hint):
+            collect_type_aliases(arg, aliases, seen, globalns=globalns)
+        return
+    if isinstance(hint, typing.TypeAliasType):
+        _record_alias(hint, aliases, seen, globalns)
+        return
+    if typing.is_typeddict(hint):
+        if hint in seen:
+            return
+        seen.add(hint)
+        for raw in _typeddict_hints(hint, globalns).values():
+            collect_type_aliases(_field_type(raw), aliases, seen, globalns=globalns)
+        return
+    for arg in typing.get_args(hint):
+        collect_type_aliases(arg, aliases, seen, globalns=globalns)
+
+
+def _alias_doc(body: Any) -> str | None:
+    if typing.get_origin(body) is typing.Annotated:
+        docs = [item for item in typing.get_args(body)[1:] if isinstance(item, str)]
+        if docs:
+            return inspect.cleandoc(" ".join(docs))
+    return None
+
+
+def describe_typeddict(cls: type, *, globalns: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Describe a `TypedDict` with its `doc` and `fields` for `kata.spec(<TypeName>)`."""
+    schemas: dict[str, dict[str, Any]] = {}
+    docs: dict[str, str] = {}
+    _collect_typeddict_fields(cls, schemas, {cls}, docs, globalns)
+    out: dict[str, Any] = {}
+    if doc := docs.get(cls.__name__):
+        out["doc"] = doc
+    out["fields"] = schemas[cls.__name__]
+    return out
+
+
+def describe_type_alias(alias: typing.TypeAliasType) -> dict[str, Any]:
+    """Expand a `TypeAliasType` and include any doc, constraints, or `TypedDict` schemas it references."""
+    body = alias.__value__
+    schemas: dict[str, dict[str, Any]] = {}
+    docs: dict[str, str] = {}
+    _collect_typeddict_schemas(body, schemas, {alias}, docs, globalns=_type_hint_globals(alias, None))
+    out: dict[str, Any] = {}
+    if doc := _alias_doc(body):
+        out["doc"] = doc
+    out["type"] = format_annotation(alias)
+    if alias.__type_params__:
+        out["type_params"] = [param.__name__ for param in alias.__type_params__]
+    elif rule := _constraint(body):
+        _describe_rule(out, rule)
+    if schemas:
+        out["schemas"] = dict(sorted(schemas.items()))
+    if docs:
+        out["type_docs"] = docs
+    return out
+
+
+def _format_union(hint: Any, seen: frozenset[typing.TypeAliasType]) -> str:
+    labels = list(dict.fromkeys(_format_hint(branch, bseen) for branch, bseen in _union_branches(hint, seen)))
+    if "None" in labels:
+        labels = [label for label in labels if label != "None"] + ["None"]
+    return " | ".join(labels)
+
+
+def _format_origin(hint: Any, origin: Any, seen: frozenset[typing.TypeAliasType]) -> str:
+    if origin is typing.Annotated:
+        base, *extra = typing.get_args(hint)
+        target = _plain(hint) if any(isinstance(item, Length) for item in extra) else base
+        result = _format_hint(target, seen)
+    elif isinstance(origin, typing.TypeAliasType):
+        if _expandable_alias(origin) and origin not in seen:
+            expanded, next_seen = _expand_alias(hint, seen)
+            result = _format_hint(expanded, next_seen)
+        else:
+            joined = ", ".join(_format_hint(arg, seen) for arg in typing.get_args(hint))
+            result = f"{origin.__name__}[{joined}]"
+    elif origin is typing.Union:
+        result = _format_union(hint, seen)
+    elif origin is typing.Literal:
+        result = short_names(inspect.formatannotation(hint))
+    elif args := typing.get_args(hint):
+        name = origin.__qualname__ if isinstance(origin, type) else short_names(inspect.formatannotation(origin))
+        result = f"{name}[{', '.join(_format_hint(arg, seen) for arg in args)}]"
+    else:
+        result = short_names(inspect.formatannotation(hint))
+    return result
+
+
+def _format_hint(hint: Any, seen: frozenset[typing.TypeAliasType] = frozenset()) -> str:
+    if hint is inspect.Signature.empty:
+        result = ""
+    elif isinstance(hint, str):
+        result = short_names(hint)
+    elif hint is types.NoneType or hint is None:
+        result = "None"
+    elif hint is Ellipsis:
+        result = "..."
+    elif isinstance(hint, list):
+        result = f"[{', '.join(_format_hint(item, seen) for item in hint)}]"
+    elif isinstance(hint, typing.TypeAliasType):
+        result = (
+            _format_hint(hint.__value__, seen | {hint})
+            if _expandable_alias(hint) and hint not in seen
+            else hint.__name__
+        )
+    elif isinstance(hint, types.UnionType):
+        result = _format_union(hint, seen)
+    elif (origin := typing.get_origin(hint)) is not None:
+        result = _format_origin(hint, origin, seen)
+    else:
+        result = hint.__qualname__ if isinstance(hint, type) else short_names(inspect.formatannotation(hint))
+    return result
+
+
 def format_annotation(annotation: Any) -> str:
-    """Format a callable parameter or return annotation as a readable string."""
-    if annotation is inspect.Signature.empty:
-        return ""
-    return short_names(annotation if isinstance(annotation, str) else inspect.formatannotation(annotation))
+    """Format a callable parameter or return annotation as a readable string, expanding Kata/caller type aliases."""
+    return _format_hint(annotation)
 
 
 def short_names(text: str) -> str:
@@ -664,7 +877,7 @@ class Query(_Registered):
             "module": self.function.__module__,
             "summary": self.summary,
             "signature": self._shown_signature,
-            "returns": _format_annotation(signature.return_annotation),
+            "returns": _format_annotation(self._type_hints.get("return", signature.return_annotation)),
             "doc": inspect.getdoc(self.function),
             "parameters": params,
         }
@@ -867,7 +1080,7 @@ class Algorithm(_Registered):
             "module": self.function.__module__,
             "summary": self.summary,
             "signature": self._shown_signature,
-            "returns": _format_annotation(signature.return_annotation),
+            "returns": _format_annotation(self._type_hints.get("return", signature.return_annotation)),
             "doc": inspect.getdoc(self.function),
             "inputs": {
                 name: {"type": [kind.__name__ for kind in kinds], "read": "live" if name in self.live else "at"}

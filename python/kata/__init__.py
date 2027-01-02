@@ -7,11 +7,15 @@ algorithms; each is also a plain function.
 
 from __future__ import annotations
 
+import ast as _ast
 import functools as _functools
+import importlib as _importlib
+import importlib.util as _importlib_util
 import inspect as _inspect
 import json as _json
 import re as _re
 import sys as _sys
+import typing as _typing
 import warnings as _warnings
 import zipfile as _zipfile
 from collections import abc as _abc
@@ -484,6 +488,7 @@ def _spec_search(question: str, *, module: str | None = None, input_type: str | 
         {"name": name, "summary": algorithm.doc_summary(targets[name])} | ({"match": match} if match else {})
         for name, match in found.best.items()
     ]
+    unknown_words = ", ".join(repr(word) for word in found.unknown)
     result: dict[str, Any]
     if found.absent:
         result = {
@@ -494,17 +499,22 @@ def _spec_search(question: str, *, module: str | None = None, input_type: str | 
         }
     elif found.answered:
         name = told[0]["name"]
+        note_unknown = f". No tool knows {unknown_words}" if unknown_words else ""
         result = {
             "found": told,
-            "next": f"kata.spec({name!r}) explains it, kata.spec({name!r}, search='...') finds a part of its text",
+            "next": (
+                f"kata.spec({name!r}) explains it, kata.spec({name!r}, search='...') finds a part of its text"
+                f"{note_unknown}"
+            ),
         }
     else:
+        lead = f"No tool knows {unknown_words}" if unknown_words else "No tool has most of these words"
         result = {
             "found": [],
             "nearest": told,
             "next": (
-                "No tool has most of these words, which does not mean that there is none. Look at `nearest`, search "
-                "again in other words, or see kata.spec() for all modules"
+                f"{lead}, which does not mean that there is none. Look at `nearest`, search again in other words, "
+                "or see kata.spec() for all modules"
             ),
         }
     if found.unknown:
@@ -642,16 +652,208 @@ def _spec_id(id: str, version: int | None, library: Library | None) -> dict[str,
     named = _spec_api_item(id, version) or _spec_qualified(id, version) or _spec_library_id(id, version, library)
     if named:
         return named
-    if fields := _spec_type(id):
+    if fields := _spec_type(id, version):
         return fields
     return _spec_by_words(id, version, library)
 
 
-def _spec_type(name: str) -> dict[str, Any] | None:
-    """The fields of a mapping that built-in tools take, such as `SubdStageSpec`."""
+class _SourceAlias:
+    """A PEP 695 type alias read from module AST when declared under `if TYPE_CHECKING:` or referencing it."""
+
+    def __init__(self, module: str, name: str, expr: str) -> None:
+        self.module = module
+        self.name = name
+        self.expr = expr
+
+
+def _is_type_checking_guard(test: _ast.expr) -> bool:
+    return (isinstance(test, _ast.Name) and test.id == "TYPE_CHECKING") or (
+        isinstance(test, _ast.Attribute) and test.attr == "TYPE_CHECKING"
+    )
+
+
+@_functools.cache
+def _module_ast(mod_name: str) -> _ast.Module | None:
+    mod = _sys.modules.get(mod_name)
+    origin = getattr(mod, "__file__", None) if mod is not None else None
+    if not origin or not (mod_name == "kata" or mod_name.startswith("kata.")):
+        return None
+    return _ast.parse(Path(origin).read_text(encoding="utf-8"))
+
+
+@_functools.cache
+def _source_type_alias(mod_name: str, alias_name: str) -> str | None:
+    tree = _module_ast(mod_name)
+    if tree is None:
+        return None
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.TypeAlias) and node.name.id == alias_name:
+            return algorithm.short_names(_ast.unparse(node.value))
+    return None
+
+
+def _import_type_checking_stmt(stmt: _ast.stmt, mod_name: str, package: str, found: dict[str, Any]) -> None:
+    if isinstance(stmt, _ast.Import):
+        for alias in stmt.names:
+            found[alias.asname or alias.name.split(".", 1)[0]] = _importlib.import_module(alias.name)
+    elif isinstance(stmt, _ast.ImportFrom):
+        target_name = _importlib_util.resolve_name("." * stmt.level + (stmt.module or ""), package)
+        target_mod = _importlib.import_module(target_name)
+        for alias in stmt.names:
+            key = alias.asname or alias.name
+            if hasattr(target_mod, alias.name):
+                found[key] = getattr(target_mod, alias.name)
+            elif (nested := _module_type_checking(target_mod.__name__).get(alias.name)) is not None:
+                found[key] = nested
+    elif isinstance(stmt, _ast.TypeAlias):
+        found[stmt.name.id] = _SourceAlias(mod_name, stmt.name.id, algorithm.short_names(_ast.unparse(stmt.value)))
+
+
+@_functools.cache
+def _module_type_checking(mod_name: str) -> dict[str, Any]:
+    """Imports and type aliases declared inside `if TYPE_CHECKING:` blocks of a loaded Kata module."""
+    tree = _module_ast(mod_name)
+    mod = _sys.modules.get(mod_name)
+    if tree is None or mod is None:
+        return {}
+    package = getattr(mod, "__package__", "") or mod_name
+    found: dict[str, Any] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, _ast.If) and _is_type_checking_guard(stmt.test):
+            for item in stmt.body:
+                _import_type_checking_stmt(item, mod_name, package, found)
+    return found
+
+
+def _resolve_ast_ref(node: _ast.AST, ns: Mapping[str, Any]) -> tuple[str, Any, str] | None:
+    if isinstance(node, _ast.Name):
+        if node.id in ns:
+            val = ns[node.id]
+            return node.id, val, getattr(val, "__module__", "")
+        return None
+    if isinstance(node, _ast.Attribute):
+        parent = _resolve_ast_ref(node.value, ns)
+        if parent is None:
+            return None
+        owner = parent[1]
+        if hasattr(owner, node.attr):
+            owner_mod = getattr(owner, "__name__", "") or getattr(owner, "__module__", "")
+            return node.attr, getattr(owner, node.attr), owner_mod
+    return None
+
+
+def _describe_api_type(val: Any, owner_mod: str) -> tuple[object, dict[str, Any]] | None:
+    described: tuple[object, dict[str, Any]] | None = None
+    if isinstance(val, _SourceAlias):
+        described = ((val.module, val.name), {"type": val.expr})
+    elif _typing.is_typeddict(val):
+        described = (val, algorithm.describe_typeddict(val, globalns=_module_type_checking(val.__module__)))
+    elif isinstance(val, _typing.TypeAliasType) and algorithm._expandable_alias(val):  # noqa: SLF001
+        try:
+            described = (val, algorithm.describe_type_alias(val))
+        except NameError:
+            if expr := _source_type_alias(val.__module__, val.__name__):
+                described = (val, {"type": expr})
+    elif owner_mod.startswith("kata.") and _typing.get_origin(val) is Literal:
+        described = (
+            (owner_mod, val),
+            {"type": algorithm.format_annotation(val), "options": list(_typing.get_args(val))},
+        )
+    return described
+
+
+def _signature_type_refs(target: Any) -> list[tuple[str, Any, str]]:
+    mod_name = getattr(target, "__module__", "")
+    mod = _sys.modules.get(mod_name)
+    runtime_ns = getattr(target, "__globals__", None) or (vars(mod) if mod is not None else {})
+    ns = {**_module_type_checking(mod_name), **runtime_ns}
+    try:
+        sig = _inspect.signature(target)
+    except (ValueError, TypeError):
+        return []
+    annotations = [param.annotation for param in sig.parameters.values() if param.annotation is not param.empty]
+    if sig.return_annotation is not sig.empty:
+        annotations.append(sig.return_annotation)
+    refs: list[tuple[str, Any, str]] = []
+    for ann in annotations:
+        if isinstance(ann, str):
+            refs.extend(
+                resolved
+                for node in _ast.walk(_ast.parse(ann, mode="eval"))
+                if isinstance(node, _ast.Name | _ast.Attribute) and (resolved := _resolve_ast_ref(node, ns))
+            )
+        else:
+            found: dict[str, list[_typing.TypeAliasType]] = {}
+            algorithm.collect_type_aliases(ann, found, set(), globalns=ns)
+            for alias_name, aliases in found.items():
+                refs.extend((alias_name, alias, alias.__module__ or "") for alias in aliases)
+            if _typing.is_typeddict(ann):
+                refs.append((ann.__name__, ann, ann.__module__))
+    return refs
+
+
+@_functools.cache
+def _api_types() -> dict[str, dict[object, tuple[dict[str, Any], list[str]]]]:
+    """Cached TypedDicts and type aliases referenced directly in top-level API signatures."""
+    by_name: dict[str, dict[object, tuple[dict[str, Any], list[str]]]] = {}
+    for api_name, obj, _ in _all_api_targets():
+        seen_keys: set[tuple[str, object]] = set()
+        for ref_name, val, owner_mod in _signature_type_refs(_api_doc_target(obj)):
+            described = _describe_api_type(val, owner_mod)
+            if described is None:
+                continue
+            key, info = described
+            if (ref_name, key) in seen_keys:
+                continue
+            seen_keys.add((ref_name, key))
+            bucket = by_name.setdefault(ref_name, {})
+            if key not in bucket:
+                bucket[key] = (info, [api_name])
+            else:
+                bucket[key][1].append(api_name)
+    return by_name
+
+
+def _spec_type_alias(name: str) -> dict[str, Any] | None:
+    """The expanded type of a type alias or API type used by built-in tools or top-level API, such as `Chain`."""
+    entries: dict[object, tuple[dict[str, Any], list[str]]] = {}
+    for tool, entry in sorted(_catalog().items()):
+        found: dict[str, list[_typing.TypeAliasType]] = {}
+        seen: set[object] = set()
+        globalns = getattr(entry.function, "__globals__", None)
+        for hint in entry._type_hints.values():  # noqa: SLF001
+            algorithm.collect_type_aliases(hint, found, seen, globalns=globalns)
+        for alias in found.get(name, ()):
+            if alias not in entries:
+                entries[alias] = (algorithm.describe_type_alias(alias), [tool])
+            else:
+                entries[alias][1].append(tool)
+    for key, (info, api_names) in _api_types().get(name, {}).items():
+        if key not in entries:
+            entries[key] = (info, list(api_names))
+        else:
+            entries[key][1].extend(api_names)
+    if not entries:
+        return None
+    if len(entries) == 1:
+        info, used_by = next(iter(entries.values()))
+        return {"name": name, "kind": "type", **info, "used_by": used_by}
+    definitions = [{**info, "used_by": used_by} for info, used_by in entries.values()]
+    return {"name": name, "kind": "type", "definitions": definitions}
+
+
+def _spec_type(name: str, version: int | None = None) -> dict[str, Any] | None:
+    """The fields of a mapping or definition of a type alias that built-in tools take, such as `SubdStageSpec`."""
     using = {tool: entry.spec["schemas"] for tool, entry in _catalog().items() if name in entry.spec.get("schemas", {})}
     if not using:
-        return None
+        alias_spec = _spec_type_alias(name)
+        if alias_spec and version is not None:
+            message = f"type {name!r} is not versioned; omit version"
+            raise Refused(message)
+        return alias_spec
+    if version is not None:
+        message = f"type {name!r} is not versioned; omit version"
+        raise Refused(message)
     about = next(iter(_catalog()[tool].spec.get("type_docs", {}).get(name) for tool in using))
     said = {"doc": about} if about else {}
     return {"name": name, "kind": "type", **said, "fields": next(iter(using.values()))[name], "used_by": list(using)}
@@ -691,6 +893,28 @@ def _spec_one(id: str | Algorithm | Asset, version: int | None, library: Library
 
 # A longer docstring is cut at the end of a sentence or list item.
 _DOC_LETTERS = 3000
+_ABBREV_END = _re.compile(r"\b(?:e\.g|i\.e)\.$")
+_CODE_LINE = _re.compile(r"^(?:>>>|\.\.\.| {4})")
+
+
+def _cut_doc(doc: str, limit: int) -> str:
+    """Cut a long docstring at a clean boundary, without leaving a dangling colon, abbreviation or half-example."""
+    cuts = {
+        match.start() + (1 if match[0].startswith(".") else 0)
+        for match in _re.finditer(r"\n\n|\n- |\.\n|\. ", doc[:limit])
+    }
+    for pos in sorted(cuts, reverse=True):
+        kept = doc[:pos].rstrip()
+        if not kept or kept.endswith(":") or _ABBREV_END.search(kept):
+            continue
+        rest_line = doc[pos:].lstrip("\n").partition("\n")[0]
+        last_line = kept.rpartition("\n")[2]
+        if last_line.startswith((">>>", "...")) or (
+            _CODE_LINE.match(last_line) and ((pos < len(doc) and doc[pos] != "\n") or _CODE_LINE.match(rest_line))
+        ):
+            continue
+        return kept
+    return doc[:limit].rstrip()
 
 
 def _brief(full: dict[str, Any]) -> dict[str, Any]:
@@ -699,17 +923,23 @@ def _brief(full: dict[str, Any]) -> dict[str, Any]:
     name = full.get("id") or full.get("name")
     doc = full.get("doc") or ""
     if len(doc) > _DOC_LETTERS:
-        kept = doc[: max(doc.rfind(end, 0, _DOC_LETTERS) for end in ("\n\n", "\n- ", ".\n", ". ")) + 1].rstrip()
+        kept = _cut_doc(doc, _DOC_LETTERS)
         out["doc"] = kept
         rest = doc[len(kept) :]
-        unsaid = [name for name in (*full.get("inputs", ()), *full.get("parameters", ())) if f"`{name}" not in kept]
-        later = [name for name in unsaid if f"`{name}" in rest] + _re.findall(r"(?m)^\s*- `(\w+)", rest)
+        params = (*full.get("inputs", ()), *full.get("parameters", ()))
+        unsaid = [param for param in params if f"`{param}" not in kept]
+        defined_later = [
+            param for param in params if _re.search(rf"(?m)^`{param}`\s+|`{param}`(?:(?!\n\n)[^.])*:\s*\n\s*-", rest)
+        ]
+        later = (
+            [param for param in unsaid if f"`{param}" in rest] + defined_later + _re.findall(r"(?m)^\s*- `(\w+)", rest)
+        )
         about = f" about {', '.join(dict.fromkeys(later))} and more" if later else ""
         out["more"] = (
             f"{len(rest)} more letters{about}: kata.spec({name!r}, search='...') finds the part about something, "
             "help() on the function prints all"
         )
-    if "schemas" in full and full["module"].startswith("kata.algorithms."):
+    if "schemas" in full and full.get("module", "").startswith("kata.algorithms."):
         schemas = full["schemas"]
         fields = " ".join(field["type"] for schema in schemas.values() for field in schema.values())
         inner = [name for name in schemas if _re.search(rf"\b{name}\b", fields)]
@@ -750,7 +980,8 @@ def spec(  # noqa: PLR0913
     A step or query lists declared numeric ranges and Literal choices under `parameters`, in `range` and `options`.
     A range applies to every number, including sequence items and mapping values. Square brackets include an
     endpoint and parentheses exclude it. Checked floats must be finite. `schemas` has the fields of a mapping
-    that a parameter takes, and `types` names those inside of it: `kata.spec("SubdStageSpec")` lists the fields of one.
+    that a parameter takes, `types` names those inside of it, and naming a type or alias (`kata.spec("SubdStageSpec")`,
+    `kata.spec("Chain")`, `kata.spec("Rotation")`) explains it.
     A long docstring ends early, and `more` says so. `registered(id).spec` in `kata.core.algorithm` has everything.
 
     `kata.spec("standard")` lists the standard names: the part slots (`head/face`, `eye/iris`), joints, expressions and

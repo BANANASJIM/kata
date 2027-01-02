@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import inspect
 import pydoc
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated, TypedDict
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 import kata
 from kata.algorithms import curve, hair, mesh, rig, sculpt, shape, skin, surface, volume
 from kata.core.algorithm import TABLE, registered
+from kata.core.arguments import Range
 from kata.core.value import Geometry
 from tests.core import toy
 
@@ -539,3 +541,159 @@ def test_curve_sample_spec_and_unknown_keyword_errors() -> None:
     with pytest.raises(TypeError) as exc_info:
         kata.algorithm._check_keywords(inspect.signature(_pos_only), "pos_only", {"x": 1})  # noqa: SLF001
     assert str(exc_info.value) == "pos_only() got an unexpected keyword argument 'x'"
+
+
+type _RecursiveTree = int | list[_RecursiveTree]
+type _RecursiveGeneric[T] = T | list[_RecursiveGeneric[T]]
+type _RecursiveInList = list[_RecursiveInList | str]
+type _WrapArray[T: np.generic] = NDArray[T]
+
+
+class _RangeNode(TypedDict, total=False):
+    weight: Annotated[float, Range(ge=0, le=1)]
+
+
+type _RecursiveTD = _RangeNode | list[_RecursiveTD]
+
+
+def test_spec_expands_type_aliases_and_resolves_alias_names() -> None:
+    assert kata.spec("topology.bevel")["parameters"]["vertices"]["type"] == "str | Sequence[int | str]"
+    assert kata.spec("topology.crease")["parameters"]["edges"]["type"] == "str | Sequence[tuple[int, int] | str]"
+    assert kata.spec("topology.inset")["parameters"]["faces"]["type"] == "str | Sequence[int | str]"
+    assert kata.spec("topology.reroute")["parameters"]["to"]["type"] == "int | str"
+    assert kata.spec("topology.roll_in")["parameters"]["rings"]["type"] == "Sequence[tuple[str, Mapping[str, Any]]]"
+    assert (
+        kata.spec("skin.bind_chains")["parameters"]["weld_seams"]["type"]
+        == "bool | str | ArrayLike | Mapping[str, Any] | None"
+    )
+    limits_type = kata.spec("rig.spring_bones")["parameters"]["limits"]["type"]
+    assert "LimitProfiles" not in limits_type
+    assert "LimitProfile" not in limits_type
+    assert "LimitSpec" not in limits_type
+    assert limits_type.endswith(" | None")
+    assert (
+        kata.spec("simulate.soft_solve")["parameters"]["bodies"]["type"]
+        == "Mapping[str, SoftBodySpec | Mapping[str, Any] | Data]"
+    )
+
+    pose_schemas = registered("pose_skeleton").spec["schemas"]
+    assert pose_schemas["Move"]["rotation"]["type"] == "Turn | Sequence[float]"
+    assert pose_schemas["Reach"]["orient"]["type"] == "Turn | Sequence[float]"
+    assert pose_schemas["Turn"]["axis"]["type"] == "Sequence[float] | Literal['x', 'y', 'z']"
+
+
+def test_spec_resolves_type_aliases_and_api_types() -> None:
+    chain_spec = kata.spec("Chain")
+    assert chain_spec["kind"] == "type"
+    assert chain_spec["type"] == "str | Sequence[int | str]"
+    assert "stable point IDs" in chain_spec["doc"]
+    assert "topology.bevel" in chain_spec["used_by"]
+
+    edges_spec = kata.spec("Edges")
+    assert edges_spec["kind"] == "type"
+    assert edges_spec["type"] == "str | Sequence[tuple[int, int] | str]"
+    assert "stable point-ID pairs" in edges_spec["doc"]
+    assert "topology.crease" in edges_spec["used_by"]
+
+    for alias_name in ("Edge", "Faces", "Point", "Ring", "PointSources"):
+        info = kata.spec(alias_name)
+        assert info["kind"] == "type", alias_name
+        assert info.get("doc"), alias_name
+        assert info["used_by"], info
+
+    for alias_name in ("SeamSelection", "LimitProfiles", "CompareMode", "Given", "StepSpec"):
+        info = kata.spec(alias_name)
+        assert info["kind"] == "type", alias_name
+        assert alias_name not in info["type"], info
+        assert info["used_by"], info
+
+    row_settings = kata.spec("RowSettings")
+    assert row_settings["kind"] == "type"
+    assert row_settings["doc"]
+    assert {"origin", "scale", "clip"} <= set(row_settings["fields"])
+    assert "kata.sheet" in row_settings["used_by"]
+
+    fp_type = kata.spec("FirstPersonType")
+    assert fp_type["kind"] == "type"
+    assert set(fp_type["options"]) == {"auto", "both", "thirdPersonOnly", "firstPersonOnly"}
+    assert {"kata.export", "kata.export_vrm"} <= set(fp_type["used_by"])
+
+    mixes_spec = kata.spec("Mixes")
+    assert mixes_spec["kind"] == "type"
+    assert mixes_spec["range"] == "finite"
+
+    axis_spec = kata.spec("AxisName")
+    assert axis_spec["options"] == ["x", "y", "z"]
+
+    value_spec = kata.spec("Value")
+    assert {"kata.compare", "kata.export", "Character.freeze"} <= set(value_spec["used_by"])
+
+    rotation_spec = kata.spec("Rotation")
+    assert rotation_spec["kind"] == "type"
+    assert rotation_spec["type"] == "Turn | Sequence[float]"
+    assert "Turn" in rotation_spec["schemas"]
+    assert "rig.pose_skeleton" in rotation_spec["used_by"]
+
+    with pytest.raises(kata.Refused, match="not versioned"):
+        kata.spec("Rotation", version=1)
+
+    profile_spec = kata.spec("Profile")
+    assert profile_spec["kind"] == "type"
+    assert len(profile_spec["definitions"]) >= 2
+
+
+def test_spec_handles_recursive_generic_and_external_type_aliases() -> None:
+    def _rec(
+        tree: _RecursiveTree,
+        gen: _RecursiveGeneric[int],
+        nested: _RecursiveInList | None = None,
+        node: _RecursiveTD | None = None,
+        arr: _WrapArray[np.float64] | None = None,
+    ) -> kata.Data:
+        return kata.Data((tree, gen, nested, node, arr))
+
+    rec_alg = kata.algorithm.Algorithm("_rec_test", 1, _rec, "0" * 64)
+    params = rec_alg.spec["parameters"]
+    assert params["tree"]["type"] == "int | list[_RecursiveTree]"
+    assert params["gen"]["type"] == "int | list[_RecursiveGeneric[int]]"
+    assert params["nested"]["type"] == "list[_RecursiveInList | str] | None"
+    assert params["node"]["type"] == "_RangeNode | list[_RecursiveTD] | None"
+    assert params["arr"]["type"] == "NDArray[float64] | None"
+    assert "_AnyShape" not in params["arr"]["type"]
+    gen_desc = kata.algorithm.describe_type_alias(_RecursiveGeneric)
+    assert gen_desc["type_params"] == ["T"]
+
+    quad = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2, 3]], 4)
+    with pytest.raises(TypeError, match=r"curves\['a'\]"):
+        surface.surface_loft({"a": 3}, ["a", "b"], columns=[0.0, 0.5], rows=[0.0, 1.0])
+    with pytest.raises(TypeError, match=r"curves\['rail'\]"):
+        surface.surface_sweep({"rail": 3}, "rail", "a", across=[1, 0, 0], columns=[0.0, 1.0], rows=[0.0, 1.0])
+    for bad in (3.5, object()):
+        with pytest.raises(TypeError, match=r"parameter 'at' of 'subd_measure'"):
+            surface.subd_measure(quad, at=bad)  # type: ignore[arg-type]
+
+
+def test_brief_truncation_avoids_dangling_colon_and_keeps_slides_searchable() -> None:
+    brief = kata.spec("deform.surface_relax")
+    assert not brief["doc"].rstrip().endswith(":")
+    assert "slides" in brief["more"]
+
+    indented = "Intro.\n\n    # First sentence. Second sentence.\n    x = 1\n\nAfter."
+    assert kata._cut_doc(indented, 35) == "Intro."  # noqa: SLF001
+
+    for name in kata.spec(summary=True)["steps"] + kata.spec(summary=True)["queries"]:
+        tool_id = name["name"]
+        if tool_id.partition(".")[0] not in kata.algorithms.__all__:
+            continue
+        entry = kata.spec(tool_id)
+        if "more" not in entry:
+            continue
+        doc = entry["doc"] or ""
+        assert not doc.rstrip().endswith(":"), (tool_id, doc[-80:])
+        assert not doc.rstrip().endswith("(e.g."), (tool_id, doc[-80:])
+
+    slides = kata.spec("surface_relax", search="slides")["found"]
+    joined = "\n".join(slides)
+    assert "plane slide" in joined
+    assert "curve slide" in joined
+    assert "target-region curve slide" in joined
