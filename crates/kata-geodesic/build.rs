@@ -1,8 +1,9 @@
-use std::path::Path;
+use std::{env, path::PathBuf};
 
 fn main() {
     // Not canonicalize(): on Windows it gives a path that the compiler cannot open.
-    let central = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/geometry-central");
+    let root = env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    let central = PathBuf::from(root).join("../../third_party/geometry-central");
     assert!(
         central.join("deps/happly/happly.h").exists(),
         "third_party/geometry-central/deps/happly is missing: run git submodule update --init --recursive"

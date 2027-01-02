@@ -11,7 +11,7 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# Found here so that geometry-central does not download its own. Eigen3_ROOT names another copy than the one of pixi.
+# Found here so that geometry-central does not download its own.
 find_package(Eigen3 REQUIRED NO_MODULE)
 add_subdirectory("${GEOMETRY_CENTRAL_DIR}" geometry-central EXCLUDE_FROM_ALL)
 

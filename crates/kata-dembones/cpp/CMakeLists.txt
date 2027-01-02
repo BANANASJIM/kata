@@ -11,7 +11,6 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# Eigen3_ROOT names another copy than the one of pixi.
 find_package(Eigen3 REQUIRED NO_MODULE)
 add_library(kata_dembones STATIC dembones_shim.cpp)
 target_include_directories(kata_dembones SYSTEM PRIVATE "${DEM_BONES_DIR}/include")

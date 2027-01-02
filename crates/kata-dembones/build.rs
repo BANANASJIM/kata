@@ -1,8 +1,9 @@
-use std::path::Path;
+use std::{env, path::PathBuf};
 
 fn main() {
     // Not canonicalize(): on Windows it gives a path that the compiler cannot open.
-    let dem_bones = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/dem-bones");
+    let root = env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    let dem_bones = PathBuf::from(root).join("../../third_party/dem-bones");
     assert!(
         dem_bones.join("include/DemBones/DemBones.h").exists(),
         "third_party/dem-bones/include/DemBones/DemBones.h is missing: run git submodule update --init --recursive"
