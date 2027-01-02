@@ -40,27 +40,25 @@ def residual_sharpness(sharpness: NDArray[np.float64], level: int) -> NDArray[np
     return np.where(sharpness > _MAX_SHARPNESS, sharpness, np.maximum(sharpness - level, 0.0))
 
 
-def loop_corner_sharpness(
-    point: Mapping[str, Any], loop: Sequence[int], topo: SeamTopology | None = None
-) -> NDArray[np.float64]:
+def loop_corner_sharpness(point: Mapping[str, Any], loop: Sequence[int], topo: SeamTopology) -> NDArray[np.float64]:
     """`point["corner_sharpness"]` along `loop`, zero when the column is absent."""
     if CORNER_SHARPNESS not in point:
         return np.zeros(len(loop), dtype=np.float64)
     checked = _checked_sharpness(CORNER_SHARPNESS, point[CORNER_SHARPNESS])
-    if topo is None or not topo.has_seams:
+    if not topo.has_seams:
         return checked[list(loop)]
     return np.array([float(checked[list(topo.group(r))].max()) for r in loop], dtype=np.float64)
 
 
 def boundary_sharpness(
-    point: Mapping[str, Any], edge: Mapping[str, Any], loop: Sequence[int], topo: SeamTopology | None = None
+    point: Mapping[str, Any], edge: Mapping[str, Any], loop: Sequence[int], topo: SeamTopology
 ) -> NDArray[np.float64]:
     """Corner sharpness that shapes the boundary curve at each `loop` vertex.
 
     An interior crease that ends on the boundary pins its vertex exactly like `corner_sharpness`. A crease along the
     boundary changes nothing, because boundary edges already follow the crease rule.
     """
-    sharp = loop_corner_sharpness(point, loop, topo=topo)
+    sharp = loop_corner_sharpness(point, loop, topo)
     if "point" not in edge or _CREASE not in edge:
         return sharp
     count = len(loop)
@@ -68,7 +66,7 @@ def boundary_sharpness(
     rim = {frozenset((loop[k], loop[(k + 1) % count])) for k in range(count)}
     creases = _checked_sharpness(_CREASE, edge[_CREASE])
     for (u, v), crease in zip(np.asarray(edge["point"]).tolist(), creases.tolist(), strict=True):
-        cu, cv = (int(topo.first[u]), int(topo.first[v])) if topo is not None else (u, v)
+        cu, cv = int(topo.first[u]), int(topo.first[v])
         if frozenset((cu, cv)) in rim:
             continue
         for row in (cu, cv):

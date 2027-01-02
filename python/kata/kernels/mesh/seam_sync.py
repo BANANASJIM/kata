@@ -300,24 +300,22 @@ def _diffuse_rotvecs(
     return rotvecs
 
 
-def sync_corner_normal_channel(  # noqa: PLR0913
+def sync_corner_normal_channel(
     base_corner_normals: NDArray[np.float64] | NDArray[np.float32],
     corner_points: NDArray[Any],
-    n_pts: int,
     ref_normals: NDArray[np.float64],
     band: RingBand,
     *,
-    first: NDArray[np.uint32] | None = None,
+    first: NDArray[np.uint32],
 ) -> NDArray[np.float32]:
     """Rotate normals inside the transition band and preserve all other corner values."""
     out = base_corner_normals.astype(np.float64)
-    inv = np.arange(n_pts, dtype=np.uint32) if first is None else first
-    base_vnorm = seam_authored_normals(out, corner_points, inv)
+    base_vnorm = seam_authored_normals(out, corner_points, first)
     ref_by_row = dict(zip(band.seam_rows, ref_normals, strict=True))
     rotvecs = _diffuse_rotvecs(base_vnorm, ref_normals, band)
     ring_lookup = {v: r for r, members in enumerate(band.rings) for v in members}
     for c_idx, pt_raw in enumerate(corner_points.tolist()):
-        pt = int(inv[int(pt_raw)])
+        pt = int(first[int(pt_raw)])
         ring = ring_lookup.get(pt)
         if ring is None:
             continue
@@ -335,21 +333,19 @@ def sync_point_normal_channel(
     ref_normals: NDArray[np.float64],
     band: RingBand,
     *,
-    topo: SeamTopology | None = None,
+    topo: SeamTopology,
 ) -> NDArray[np.float32]:
     """Rotate normals inside the transition band and preserve all other point values."""
     out = base_point_normals.astype(np.float64)
     rotvecs = _diffuse_rotvecs(out, ref_normals, band)
     for k, row in enumerate(band.seam_rows):
         if float(np.linalg.norm(ref_normals[k])) > EPS:
-            members = topo.group(row) if topo is not None else (row,)
-            for m in members:
+            for m in topo.group(row):
                 out[m] = ref_normals[k]
     for r in range(1, len(band.rings)):
         weight = ring_falloff(r, band.transition_rings)
         for v in band.rings[r]:
-            members = topo.group(v) if topo is not None else (v,)
-            for m in members:
+            for m in topo.group(v):
                 out[m] = _rotate_by_rotvec(out[m], weight * rotvecs[v])
     return out.astype(np.float32)
 
@@ -442,7 +438,7 @@ def blend_skin_transition_rings(  # noqa: PLR0913
     band: RingBand,
     width: int,
     *,
-    topo: SeamTopology | None = None,
+    topo: SeamTopology,
 ) -> None:
     for r in range(1, len(band.rings)):
         weight = ring_falloff(r, band.transition_rings)
@@ -465,7 +461,7 @@ def blend_skin_transition_rings(  # noqa: PLR0913
             if sum(w_packed) > 0.0:
                 j_arr = np.asarray(j_packed, dtype=np.uint16)
                 w_arr = np.asarray(w_packed, dtype=np.float32)
-                for m in topo.group(v) if topo is not None else (v,):
+                for m in topo.group(v):
                     tgt_j2[m] = j_arr
                     tgt_w2[m] = w_arr
 
@@ -475,7 +471,7 @@ def sync_skin_tables(
     target: SeamMesh,
     correspondence: Sequence[tuple[int, Stencil]],
     band: RingBand,
-    topo_t: SeamTopology | None = None,
+    topo_t: SeamTopology,
 ) -> tuple[dict[str, Any], dict[str, Any], int]:
     if not (
         "skin_joint" in source.point
@@ -523,7 +519,7 @@ def sync_skin_tables(
         deltas[row_t] = {j: packed_map.get(j, 0.0) - old_map.get(j, 0.0) for j in packed_map.keys() | old_map.keys()}
         j_arr = np.asarray(j_packed, dtype=np.uint16)
         w_arr = np.asarray(w_packed, dtype=np.float32)
-        for m in topo_t.group(row_t) if topo_t is not None else (row_t,):
+        for m in topo_t.group(row_t):
             tgt_j2[m] = j_arr
             tgt_w2[m] = w_arr
         synced_count += 1
@@ -537,7 +533,7 @@ def sync_skin_tables(
 def _pin_seam_morphs(
     point_table: Mapping[str, Any],
     band: RingBand,
-    topo: SeamTopology | None = None,
+    topo: SeamTopology,
 ) -> tuple[dict[str, NDArray[np.float32]], int]:
     """Zero morph deltas on the seam ring and smoothly ramp them back across transition rings."""
     updates: dict[str, NDArray[np.float32]] = {}
@@ -546,12 +542,12 @@ def _pin_seam_morphs(
             continue
         arr = np.asarray(raw, dtype=np.float32).copy()
         for v in band.seam_rows:
-            for m in topo.group(v) if topo is not None else (v,):
+            for m in topo.group(v):
                 arr[m] = 0.0
         for r in range(1, len(band.rings)):
             keep = 1.0 - ring_falloff(r, band.transition_rings)
             for v in band.rings[r]:
-                for m in topo.group(v) if topo is not None else (v,):
+                for m in topo.group(v):
                     arr[m] *= keep
         updates[name] = arr
     return updates, len(updates)
@@ -561,7 +557,7 @@ def sync_corner_sharpness(
     sharp_s: NDArray[np.float64],
     target: SeamMesh,
     seam_rows: Sequence[int],
-    topo: SeamTopology | None = None,
+    topo: SeamTopology,
 ) -> tuple[dict[str, NDArray[np.float32]], int]:
     """Give the target seam what remains of `sharp_s` at its subdivision level, clearing any other value.
 
@@ -577,9 +573,9 @@ def sync_corner_sharpness(
     if CORNER_SHARPNESS in target.point:
         column[:] = target.point[CORNER_SHARPNESS]
     changed = 0
-    prev = loop_corner_sharpness(target.point, seam_rows, topo=topo)
+    prev = loop_corner_sharpness(target.point, seam_rows, topo)
     for idx, (row, val) in enumerate(zip(seam_rows, synced.tolist(), strict=True)):
-        members = topo.group(row) if topo is not None else (row,)
+        members = topo.group(row)
         if any(column[m] != val for m in members) or prev[idx] != val:
             changed += 1
         for m in members:
@@ -674,9 +670,7 @@ def _sync_normals(  # noqa: PLR0913
             if "normal" in target.corner
             else tgt_geom_after[target.corner["point"]]
         )
-        synced_cn = sync_corner_normal_channel(
-            base_cn, target.corner["point"], len(pos_t), ref_normals, band, first=topo_t.first
-        )
+        synced_cn = sync_corner_normal_channel(base_cn, target.corner["point"], ref_normals, band, first=topo_t.first)
         corner_updates["normal"] = synced_cn
         tgt_vnorm_after = seam_authored_normals(synced_cn.astype(np.float64), target.corner["point"], topo_t.first)
         if "shading_normal" in target.corner or "shading_normal" in source.corner:
@@ -697,7 +691,6 @@ def _sync_normals(  # noqa: PLR0913
             corner_updates["shading_normal"] = sync_corner_normal_channel(
                 base_shade,
                 target.corner["point"],
-                len(pos_t),
                 eval_unit_stencils(src_shade, stencils),
                 band,
                 first=topo_t.first,

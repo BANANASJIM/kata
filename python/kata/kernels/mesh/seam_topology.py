@@ -10,6 +10,7 @@ import numpy as np
 from kata.kernels import native
 from kata.kernels import normals as normals_kernel
 from kata.kernels.mesh.topology import TRIANGLE, polygon_faces
+from kata.kernels.uv.islands import _UnionFind
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -111,28 +112,15 @@ def seam_remap(positions: NDArray[Any], raw_faces: Sequence[Sequence[int]]) -> N
         return ident
 
     half_edges = _boundary_half_edges(raw_faces, pos_rep)
-    parent = list(range(n_pts))
-
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a: int, b: int) -> None:
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            lo, hi = (ra, rb) if ra < rb else (rb, ra)
-            parent[hi] = lo
-
+    uf = _UnionFind(n_pts)
     for (pu, pv), fwd in half_edges.items():
         if pu < pv and len(fwd) == 1 and (rev := half_edges.get((pv, pu))) is not None and len(rev) == 1:
             u_a, v_a = fwd[0]
             v_b, u_b = rev[0]
-            union(u_a, u_b)
-            union(v_a, v_b)
+            uf.union(u_a, u_b)
+            uf.union(v_a, v_b)
 
-    return np.array([find(i) for i in range(n_pts)], dtype=np.uint32)
+    return np.array([uf.find(i) for i in range(n_pts)], dtype=np.uint32)
 
 
 def _canonical_boundary_edge_corners(

@@ -11,7 +11,6 @@ from kata.kernels.mesh import seam_curve as mesh_seam_curve
 from kata.kernels.mesh import seam_sync as mesh_seam_sync
 from kata.kernels.mesh.seam_topology import (
     SeamTopology,
-    build_seam_topology,
     seam_authored_normals,
     seam_smooth_normals,
 )
@@ -101,7 +100,7 @@ def _sync_optional_normal_channels(  # noqa: PLR0913
                 sh_h
                 if normal_mode == "host"
                 else mesh_seam_sync.sync_corner_normal_channel(
-                    sh_h, host.corner["point"], len(geom_h), ref_sh, band_h, first=topo_h.first
+                    sh_h, host.corner["point"], ref_sh, band_h, first=topo_h.first
                 )
             )
         if normal_mode != "part" or "shading_normal" not in part.corner:
@@ -109,7 +108,7 @@ def _sync_optional_normal_channels(  # noqa: PLR0913
                 sh_p
                 if normal_mode == "part"
                 else mesh_seam_sync.sync_corner_normal_channel(
-                    sh_p, part.corner["point"], len(geom_p), ref_sh, band_p, first=topo_p.first
+                    sh_p, part.corner["point"], ref_sh, band_p, first=topo_p.first
                 )
             )
 
@@ -152,12 +151,12 @@ def sync_normals_1to1(  # noqa: PLR0913
     bands: tuple[RingBand, RingBand],
     normal_mode: str,
     *,
-    topos: tuple[SeamTopology, SeamTopology] | None = None,
+    topos: tuple[SeamTopology, SeamTopology],
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], float, float]:
     """Unify `normal`, optional `shading_normal`, and optional `outline_normal` strictly within `bands`."""
     pos_h, pos_p = pos_pair
     band_h, band_p = bands
-    topo_h, topo_p = topos if topos is not None else (build_seam_topology(host), build_seam_topology(part))
+    topo_h, topo_p = topos
     geom_h, geom_p = _geom_vnorm(host, pos_h, topo_h), _geom_vnorm(part, pos_p, topo_p)
     base_cn_h = (
         np.asarray(host.corner["normal"], dtype=np.float32)
@@ -181,7 +180,7 @@ def sync_normals_1to1(  # noqa: PLR0913
         base_cn_h
         if normal_mode == "host"
         else mesh_seam_sync.sync_corner_normal_channel(
-            base_cn_h, host.corner["point"], len(pos_h), ref_n, band_h, first=topo_h.first
+            base_cn_h, host.corner["point"], ref_n, band_h, first=topo_h.first
         )
     )
     if normal_mode != "host" or "normal" not in host.corner:
@@ -191,7 +190,7 @@ def sync_normals_1to1(  # noqa: PLR0913
         base_cn_p
         if normal_mode == "part"
         else mesh_seam_sync.sync_corner_normal_channel(
-            base_cn_p, part.corner["point"], len(pos_p), ref_n, band_p, first=topo_p.first
+            base_cn_p, part.corner["point"], ref_n, band_p, first=topo_p.first
         )
     )
     if normal_mode != "part" or "normal" not in part.corner:
@@ -221,11 +220,11 @@ def sync_normals_stenciled(  # noqa: PLR0913
     stencils: Sequence[Stencil],
     band_t: RingBand,
     *,
-    topos: tuple[SeamTopology, SeamTopology] | None = None,
+    topos: tuple[SeamTopology, SeamTopology],
 ) -> tuple[dict[str, dict[str, Any]], float, float]:
     """Adopt stencil-evaluated source normals onto `target` strictly inside `band_t`."""
     pos_s, pos_t = pos_pair
-    topo_s, topo_t = topos if topos is not None else (build_seam_topology(source), build_seam_topology(target))
+    topo_s, topo_t = topos
     geom_s, geom_t = _geom_vnorm(source, pos_s, topo_s), _geom_vnorm(target, pos_t, topo_t)
     base_cn_s = (
         np.asarray(source.corner["normal"], dtype=np.float32)
@@ -243,7 +242,7 @@ def sync_normals_stenciled(  # noqa: PLR0913
     angle_before = mesh_seam_sync.max_normal_angle_deg(ref_n, vn_t, band_t.seam_rows)
 
     cn_t = mesh_seam_sync.sync_corner_normal_channel(
-        base_cn_t, target.corner["point"], len(pos_t), ref_n, band_t, first=topo_t.first
+        base_cn_t, target.corner["point"], ref_n, band_t, first=topo_t.first
     )
     vn_t_after = _corner_vnorm(target, cn_t, geom_t, topo_t)
     angle_after = mesh_seam_sync.max_normal_angle_deg(ref_n, vn_t_after, band_t.seam_rows)
@@ -263,7 +262,6 @@ def sync_normals_stenciled(  # noqa: PLR0913
         changes["corner"]["shading_normal"] = mesh_seam_sync.sync_corner_normal_channel(
             base_sh_t,
             target.corner["point"],
-            len(pos_t),
             mesh_seam_curve.eval_unit_stencils(sh_s, stencils),
             band_t,
             first=topo_t.first,
@@ -402,7 +400,7 @@ def sync_skin_1to1(
     part: SeamMesh,
     bands: tuple[RingBand, RingBand],
     skin_mode: str,
-    topos: tuple[SeamTopology, SeamTopology] | None = None,
+    topos: tuple[SeamTopology, SeamTopology],
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], bool, list[str]]:
     """Synchronize normalized `(skin_joint, skin_weight)` rows across 1:1 seam boundaries with unified joint palette."""
     has_h = "skin_joint" in host.point and "skin_weight" in host.point
@@ -415,7 +413,7 @@ def sync_skin_1to1(
         return {}, {}, False, [warn]
 
     band_h, band_p = bands
-    topo_h, topo_p = topos if topos is not None else (build_seam_topology(host), build_seam_topology(part))
+    topo_h, topo_p = topos
     host_j, host_w, h_1d = _as_2d_skin(host)
     part_j, part_w, p_1d = _as_2d_skin(part)
     unified_joints, part_j = _unify_palettes(host, part, part_j, part_w)

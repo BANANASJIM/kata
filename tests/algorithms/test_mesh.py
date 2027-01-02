@@ -3949,10 +3949,14 @@ def test_uv_seamed_stitch_and_combine() -> None:
         out_map, st_rep = mesh.stitch_seam(host_m, part_m, **kwargs)
         assert st_rep["warnings"] == []
         assert st_rep["max_gap_after_m"] == pytest.approx(0.0, abs=1e-6)
+        assert st_rep["welded_points"] == 5
+        assert len(out_map["geometry"].point["id"]) == len(host_m.point["id"]) + len(part_m.point["id"]) - 5
         assert len(mesh.boundary_loops(out_map["geometry"])) == 2
 
     combined, comb_rep = mesh.combine(a=base_a, b=base_b, stitch="a")
     assert comb_rep["warnings"] == []
+    assert comb_rep["welded_points"] == 5
+    assert comb_rep["vertices"] == [20, 15]
     assert comb_rep["unmatched_boundary"] == {"a": 4, "b": 4}
     assert comb_rep["seams"][0]["issues"] == []
     assert len(mesh.boundary_loops(combined)) == 2
@@ -3962,6 +3966,8 @@ def test_uv_seamed_stitch_and_combine() -> None:
 
     welded, w_rep = mesh.combine(a=base_a, b=_uv_seamed_tube(1.0, 2.0), weld_tolerance_m=1e-4)
     assert w_rep["warnings"] == []
+    assert w_rep["welded_points"] == 5
+    assert w_rep["vertices"] == [20, 15]
     assert w_rep["seams"][0]["issues"] == []
     assert w_rep["unmatched_boundary"] == {"a": 4, "b": 4}
     assert len(mesh.boundary_loops(welded)) == 2

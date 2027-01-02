@@ -22,7 +22,6 @@ from kata.kernels.mesh.topology import (
     combined_edge_dirs,
     directed_boundary_edges,
     edge_uv_endpoints,
-    polygon_boundary_edge_corners,
     polygon_boundary_loops,
     trace_boundary_loops,
 )
@@ -150,9 +149,9 @@ def match_loop_order(
 def _boundary_vertex_normals(
     mesh: SeamMesh,
     rows: Sequence[int],
-    topo: SeamTopology | None = None,
+    topo: SeamTopology,
 ) -> NDArray[np.float64]:
-    first = topo.first if topo is not None else build_seam_topology(mesh).first
+    first = topo.first
     if "normal" in mesh.corner:
         vnorm = seam_authored_normals(
             np.asarray(mesh.corner["normal"], dtype=np.float64),
@@ -175,13 +174,13 @@ def seam_normal_angle(
     rows_a: Sequence[int],
     b: SeamMesh,
     rows_b: Sequence[int],
-    topos: tuple[SeamTopology, SeamTopology] | None = None,
+    topos: tuple[SeamTopology, SeamTopology],
 ) -> tuple[float, str | None]:
     """Maximum angle in degrees between matched seam vertex normals."""
-    topo_a, topo_b = topos or (None, None)
+    topo_a, topo_b = topos
     return _normal_angle_check(
-        _boundary_vertex_normals(a, rows_a, topo=topo_a),
-        _boundary_vertex_normals(b, rows_b, topo=topo_b),
+        _boundary_vertex_normals(a, rows_a, topo_a),
+        _boundary_vertex_normals(b, rows_b, topo_b),
     )
 
 
@@ -213,14 +212,12 @@ class UVSide:
     endpoints: NDArray[np.float64]
     marked: NDArray[np.bool_]
     face_mask: NDArray[np.bool_]
-    first: NDArray[np.uint32] | None = None
+    first: NDArray[np.uint32]
 
     def whole_islands(self) -> UVSide:
         """Include exactly the UV-connected faces that a stitch would transform."""
         sizes = np.asarray(self.mesh.face["size"], dtype=np.int64)
-        points = np.asarray(self.mesh.corner["point"], dtype=np.intp)
-        if self.first is not None:
-            points = np.asarray(self.first[points], dtype=np.intp)
+        points = np.asarray(self.first[self.mesh.corner["point"]], dtype=np.intp)
         uv = np.asarray(self.mesh.corner["uv"], dtype=np.float64)
         links, _ = uv_edge_links(sizes, face_starts(sizes), points, uv)
         labels = uv_face_labels(len(sizes), links)
@@ -236,27 +233,20 @@ def _uv_side(
     mesh: SeamMesh,
     edges: Sequence[tuple[int, int]],
     count: int,
-    topo: SeamTopology | None = None,
+    topo: SeamTopology,
 ) -> UVSide:
     uv = np.asarray(mesh.corner["uv"], dtype=np.float64)
-    if topo is None:
-        ec = polygon_boundary_edge_corners(mesh.corner, mesh.face)
-        first = None
-        canon_edges = list(edges)
-        corner_points = mesh.corner["point"]
-    else:
-        ec = topo.edge_corners
-        first = topo.first
-        canon_edges = [(int(first[u]), int(first[v])) for u, v in edges]
-        corner_points = first[mesh.corner["point"]]
+    ec = topo.edge_corners
+    first = topo.first
+    canon_edges = [(int(first[u]), int(first[v])) for u, v in edges]
+    corner_points = first[mesh.corner["point"]]
     endpoints = np.asarray([edge_uv_endpoints(corner_points, uv, ec, u, v) for u, v in canon_edges])
     keys = [(min(u, v), max(u, v)) for u, v in canon_edges]
-    seams = set()
-    if "seam" in mesh.edge:
-        if topo is None:
-            seams = {(min(u, v), max(u, v)) for u, v in mesh.edge["point"][mesh.edge["seam"]]}
-        else:
-            seams = {topo.edge_key(int(u), int(v)) for u, v in mesh.edge["point"][mesh.edge["seam"]]}
+    seams = (
+        {topo.edge_key(int(u), int(v)) for u, v in mesh.edge["point"][mesh.edge["seam"]]}
+        if "seam" in mesh.edge
+        else set()
+    )
     corner_ends = np.cumsum(mesh.face["size"])
     faces = []
     for key in keys:
@@ -305,16 +295,16 @@ def seam_edge_uv_check(
     a: SeamMesh,
     b: SeamMesh,
     edge_pairs: Sequence[tuple[tuple[int, int], tuple[int, int]]],
-    topos: tuple[SeamTopology, SeamTopology] | None = None,
+    topos: tuple[SeamTopology, SeamTopology],
 ) -> SeamUV:
     """Check direction on shared UV edges and winding on each side of a cut."""
     if "uv" not in a.corner or "uv" not in b.corner or not edge_pairs:
         return SeamUV()
-    topo_a, topo_b = topos or (None, None)
+    topo_a, topo_b = topos
     count = len(edge_pairs)
     return compare_uv_edges(
-        _uv_side(a, [pair[0] for pair in edge_pairs], count, topo=topo_a),
-        _uv_side(b, [pair[1] for pair in edge_pairs], count, topo=topo_b),
+        _uv_side(a, [pair[0] for pair in edge_pairs], count, topo_a),
+        _uv_side(b, [pair[1] for pair in edge_pairs], count, topo_b),
     )
 
 
@@ -322,10 +312,10 @@ def loop_uv_edges(
     mesh: SeamMesh,
     rows: Sequence[int],
     count: int,
-    topo: SeamTopology | None = None,
+    topo: SeamTopology,
 ) -> UVSide:
     """Split each boundary half-edge independently so a UV cut keeps both endpoints."""
-    return _uv_side(mesh, [(u, rows[(i + 1) % len(rows)]) for i, u in enumerate(rows)], count, topo=topo)
+    return _uv_side(mesh, [(u, rows[(i + 1) % len(rows)]) for i, u in enumerate(rows)], count, topo)
 
 
 def seam_uv_check(
@@ -333,16 +323,16 @@ def seam_uv_check(
     rows_a: Sequence[int],
     b: SeamMesh,
     rows_b: Sequence[int],
-    topos: tuple[SeamTopology, SeamTopology] | None = None,
+    topos: tuple[SeamTopology, SeamTopology],
 ) -> SeamUV:
     """Check UV agreement around closed matched seam loops."""
     if "uv" not in a.corner or "uv" not in b.corner:
         return SeamUV()
-    topo_a, topo_b = topos or (None, None)
+    topo_a, topo_b = topos
     count = max(len(rows_a), len(rows_b))
     return compare_uv_edges(
-        loop_uv_edges(a, rows_a, count, topo=topo_a),
-        loop_uv_edges(b, rows_b, count, topo=topo_b),
+        loop_uv_edges(a, rows_a, count, topo_a),
+        loop_uv_edges(b, rows_b, count, topo_b),
     )
 
 

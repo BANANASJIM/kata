@@ -18,6 +18,7 @@ from kata.kernels.mesh.seam import (
 )
 from kata.kernels.mesh.seam_topology import SeamTopology, seam_remap
 from kata.kernels.mesh.topology import MANIFOLD_EDGE_FACES, TRIANGLE, combined_edge_dirs
+from kata.kernels.uv.islands import _UnionFind as _DisjointSet
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -44,7 +45,7 @@ class PartSlice:
     boundary_edges: set[tuple[int, int]]
     boundary_verts: set[int]
     pt_offset: int
-    topo: SeamTopology | None = None
+    topo: SeamTopology
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,7 +144,7 @@ class _UnionFind:
         self.parent = list(range(n_total))
         self.comp_verts: list[dict[int, int]] = []
         for p_idx, part in enumerate(slices):
-            first = part.topo.first if part.topo is not None else np.arange(len(part.positions_f64), dtype=np.uint32)
+            first = part.topo.first
             self.comp_verts.extend({p_idx: int(first[row])} for row in range(len(part.positions_f64)))
 
     def find(self, x: int) -> int:
@@ -171,7 +172,7 @@ def _raw_pair_edges(
     matches: Sequence[tuple[int, int, float]],
 ) -> list[tuple[int, int]]:
     topo_a, topo_b = slice_a.topo, slice_b.topo
-    if topo_a is None or topo_b is None or not (topo_a.has_seams or topo_b.has_seams):
+    if not (topo_a.has_seams or topo_b.has_seams):
         return []
     match_ab = {ua: ub for ua, ub, _ in matches}
     pts_a = slice_a.mesh.corner["point"]
@@ -206,7 +207,7 @@ def _apply_pair_matches(
         covered_a: set[int] = set()
         for ra, rb in raw_pairs:
             uf.union(slices[pa].pt_offset + ra, slices[pb].pt_offset + rb)
-            covered_a.add(int(slices[pa].topo.first[ra]))  # type: ignore[union-attr]
+            covered_a.add(int(slices[pa].topo.first[ra]))
         for ua, ub, dist in matches:
             if ua not in covered_a and not uf.union(slices[pa].pt_offset + ua, slices[pb].pt_offset + ub):
                 skipped += 1
@@ -286,37 +287,25 @@ def _remap(
 def weld_loops(
     counts: Sequence[int],
     loops: Sequence[tuple[Sequence[int], Sequence[int]]],
-    raw_pairs: Sequence[Sequence[tuple[int, int]]] | None = None,
+    raw_pairs: Sequence[Sequence[tuple[int, int]]],
 ) -> WeldResult:
     """Only weld the point pairs selected by the fit, even if other rims touch."""
     n_total = sum(counts)
-    parent = list(range(n_total))
-
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a: int, b: int) -> None:
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            lo, hi = (ra, rb) if ra < rb else (rb, ra)
-            parent[hi] = lo
-
+    uf = _DisjointSet(n_total)
     matched: list[set[int]] = [set() for _ in counts]
     pairs = {}
-    for i, ((host, part), start) in enumerate(zip(loops, np.cumsum(counts[:-1]), strict=True), 1):
+    for i, ((host, part), edge_links, start) in enumerate(
+        zip(loops, raw_pairs, np.cumsum(counts[:-1]), strict=True), 1
+    ):
         if matched[0].intersection(host):
             message = "two parts selected the same host opening. Place each part near a different rim"
             raise ValueError(message)
         matched[0].update(host)
         matched[i].update(part)
-        edge_links = raw_pairs[i - 1] if raw_pairs is not None else list(zip(host, part, strict=True))
         for rh, rp in edge_links:
-            union(int(rh), int(start) + int(rp))
+            uf.union(int(rh), int(start) + int(rp))
         pairs[0, i] = [(a, b, 0.0) for a, b in zip(host, part, strict=True)]
-    first = np.array([find(i) for i in range(n_total)], dtype=np.uint32)
+    first = np.array([uf.find(i) for i in range(n_total)], dtype=np.uint32)
     return _remap(first, 0.0, pairs, matched)
 
 
@@ -385,7 +374,7 @@ def validate_combine_pair(
         and va in match_ab
         and (min(match_ab[ua], match_ab[va]), max(match_ab[ua], match_ab[va])) in part_b.boundary_edges
     ]
-    topos = (part_a.topo, part_b.topo) if part_a.topo is not None and part_b.topo is not None else None
+    topos = (part_a.topo, part_b.topo)
     normal_angle, normal_issue = seam_normal_angle(part_a.mesh, rows_a, part_b.mesh, rows_b, topos=topos)
     uv = seam_edge_uv_check(part_a.mesh, part_b.mesh, edge_pairs, topos=topos)
     skin, skin_issue = seam_skin_check(part_a.mesh, rows_a, part_b.mesh, rows_b)
@@ -427,14 +416,14 @@ def audit_combined_topology(
     combined_faces: Sequence[Sequence[int]],
     *,
     validate: bool,
-    positions: NDArray[Any] | None = None,
+    positions: NDArray[Any],
 ) -> tuple[int, list[str]]:
     """Count degenerate faces and optionally report non-manifold or reversed-winding edges."""
     degenerate = sum(1 for face in combined_faces if len(set(face)) < TRIANGLE)
     if not validate:
         return degenerate, []
     valid_faces = [face for face in combined_faces if len(set(face)) >= TRIANGLE]
-    if positions is not None and valid_faces:
+    if valid_faces:
         first = seam_remap(positions, valid_faces)
         valid_faces = [[int(first[v]) for v in face] for face in valid_faces]
     edge_dirs = combined_edge_dirs(valid_faces)
