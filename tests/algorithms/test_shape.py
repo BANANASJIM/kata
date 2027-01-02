@@ -1512,7 +1512,7 @@ def test_a_sheet_folded_onto_itself_is_told_in_full(columns: int) -> None:
 def test_capture_offset_auto_rejects_mismatched_topology_with_overlapping_ids() -> None:
     g5 = quad_grid(side=5, spacing=0.05)
     g4 = quad_grid(side=4, spacing=0.05)
-    with pytest.raises(ValueError, match="identical topology"):
+    with pytest.raises(ValueError, match=r"identical topology.*only if after preserved before's point IDs"):
         shape.capture_offset(g5, g4)
 
     pts4 = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
@@ -1540,6 +1540,61 @@ def test_capture_offset_auto_rejects_mismatched_topology_with_overlapping_ids() 
 
     # Explicit match="id" still allows partial overlapping IDs across different topologies.
     assert shape.capture_offset(quad_custom, tri_default, match="id")["ids"].tolist() == [2]
+
+    # Curves compare edge topology (by ID when checking ID-based matching): stripped sequential IDs fall back to rows.
+    curve_pts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 1.0, 0.0]], dtype=np.float32)
+    edges = np.array([[0, 1], [1, 2], [2, 3]], dtype=np.uint32)
+    before_curve = kata.Geometry(
+        point={"id": np.array([3, 2, 1, 0], dtype=np.uint64), "position": curve_pts},
+        edge={"point": edges},
+    )
+    lifted = curve_pts.copy()
+    lifted[0, 2] = 0.5
+    after_stripped = kata.Geometry(
+        point={"id": np.array([0, 1, 2, 3], dtype=np.uint64), "position": lifted},
+        edge={"point": edges},
+    )
+    cap_curve = shape.capture_offset(before_curve, after_stripped)
+    assert cap_curve["ids"].tolist() == [3]
+    np.testing.assert_allclose(cap_curve["world"], [[0.0, 0.0, 0.5]], atol=1e-6)
+
+    # Curve with genuinely permuted rows and preserved stable IDs matches by ID.
+    perm_curve_pts = curve_pts[::-1].copy()
+    perm_curve_pts[3, 2] = 0.5  # ID 3
+    after_perm_curve = kata.Geometry(
+        point={"id": np.array([0, 1, 2, 3], dtype=np.uint64), "position": perm_curve_pts},
+        edge={"point": np.array([[3, 2], [2, 1], [1, 0]], dtype=np.uint32)},
+    )
+    cap_perm_curve = shape.capture_offset(before_curve, after_perm_curve)
+    assert cap_perm_curve["ids"].tolist() == [3]
+    np.testing.assert_allclose(cap_perm_curve["world"], [[0.0, 0.0, 0.5]], atol=1e-6)
+
+    # Curves with different edges raise in auto mode.
+    diff_edges = kata.Geometry(
+        point={"id": np.array([3, 2, 1, 0], dtype=np.uint64), "position": lifted},
+        edge={"point": np.array([[3, 1], [1, 0]], dtype=np.uint32)},
+    )
+    with pytest.raises(ValueError, match="edge count differs"):
+        shape.capture_offset(before_curve, diff_edges)
+
+    # Pure point clouds with the same ID set in a different order are ambiguous in auto mode.
+    pc_before = kata.Geometry(
+        point={"id": np.array([2, 0, 1], dtype=np.uint64), "position": np.eye(3, dtype=np.float32)}
+    )
+    pc_reordered = kata.Geometry(
+        point={
+            "id": np.array([0, 1, 2], dtype=np.uint64),
+            "position": np.eye(3, dtype=np.float32) + np.array([[0, 0, 0.5], [0, 0, 0], [0, 0, 0]], dtype=np.float32),
+        }
+    )
+    with pytest.raises(ValueError, match=r"point clouds.*match='id'.*match='topology'"):
+        shape.capture_offset(pc_before, pc_reordered)
+    pc_same_order = pc_before.replace(
+        point={
+            "position": pc_before.point["position"] + np.array([[0, 0, 0.5], [0, 0, 0], [0, 0, 0]], dtype=np.float32)
+        }
+    )
+    assert shape.capture_offset(pc_before, pc_same_order)["ids"].tolist() == [2]
 
 
 def test_symmetrize_warns_when_points_are_unmatched() -> None:

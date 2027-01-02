@@ -323,24 +323,46 @@ def morph(geometry: Geometry, **shapes: Geometry) -> tuple[Geometry, dict[str, A
     return geometry.replace(point=columns), {"moved": moved} | ({"warnings": warnings} if warnings else {})
 
 
+def _has_edges(geometry: Geometry) -> bool:
+    return "point" in geometry.edge and len(geometry.edge["point"]) > 0
+
+
+def _face_mismatch(before: Geometry, after: Geometry, *, by_id: bool) -> str | None:
+    if len(before.face["size"]) != len(after.face["size"]):
+        return f"face count differs ({len(before.face['size'])} vs {len(after.face['size'])})"
+    if not np.array_equal(before.face["size"], after.face["size"]):
+        return "polygon face sizes differ"
+    left, right = before.corner["point"], after.corner["point"]
+    if by_id:
+        left, right = before.point["id"][left], after.point["id"][right]
+    if not np.array_equal(left, right):
+        return "corner vertex indices or polygon winding differ"
+    return None
+
+
+def _edge_mismatch(before: Geometry, after: Geometry, *, by_id: bool) -> str | None:
+    left, right = before.edge["point"], after.edge["point"]
+    if len(left) != len(right):
+        return f"edge count differs ({len(left)} vs {len(right)})"
+    if by_id:
+        left, right = before.point["id"][left], after.point["id"][right]
+    if not np.array_equal(left, right):
+        return "edge vertex indices differ"
+    return None
+
+
 def _topology_mismatch(before: Geometry, after: Geometry, *, by_id: bool = False) -> str | None:
     if len(before.point["position"]) != len(after.point["position"]):
         return f"point count differs ({len(before.point['position'])} vs {len(after.point['position'])})"
-    has_before = packing.has_faces(before)
-    has_after = packing.has_faces(after)
+    has_before, has_after = packing.has_faces(before), packing.has_faces(after)
     if has_before != has_after:
         return "one geometry has faces and the other does not"
     if has_before:
-        if len(before.face["size"]) != len(after.face["size"]):
-            return f"face count differs ({len(before.face['size'])} vs {len(after.face['size'])})"
-        if not np.array_equal(before.face["size"], after.face["size"]):
-            return "polygon face sizes differ"
-        left, right = before.corner["point"], after.corner["point"]
-        if by_id:
-            left, right = before.point["id"][left], after.point["id"][right]
-        if not np.array_equal(left, right):
-            return "corner vertex indices or polygon winding differ"
-    return None
+        return _face_mismatch(before, after, by_id=by_id)
+    before_edges, after_edges = _has_edges(before), _has_edges(after)
+    if before_edges != after_edges:
+        return "one geometry has edges and the other does not"
+    return _edge_mismatch(before, after, by_id=by_id) if before_edges else None
 
 
 def _capture_pairs(before: Geometry, after: Geometry, match: str) -> list[tuple[int, int, int]]:
@@ -374,13 +396,21 @@ def _capture_pairs(before: Geometry, after: Geometry, match: str) -> list[tuple[
 
     # match == "auto": match by stable ID when all IDs and topology agree (allowing reordered rows),
     # otherwise fall back to row-for-row matching on identical topology (e.g. stripped external IDs).
+    has_topo = packing.has_faces(before) or _has_edges(before)
     if (
         has_after_ids
         and before_rows.keys() == after_rows.keys()
         and _topology_mismatch(before, after, by_id=True) is None
     ):
+        if not has_topo and not np.array_equal(before_ids, after.point["id"]):
+            message = (
+                "capture_offset (match='auto') cannot tell whether point clouds without faces or edges "
+                "reordered rows with stable IDs or stripped IDs; pass match='id' only if after preserved "
+                "before's point IDs, or match='topology' to match row-for-row"
+            )
+            raise ValueError(message)
         return [(pid, before_rows[pid][0], after_rows[pid][0]) for pid in common]
-    hint = "; pass match='id' to match shared point IDs across different topologies" if common else ""
+    hint = "; pass match='id' only if after preserved before's point IDs" if common else ""
     return _topology_pairs(hint)
 
 
@@ -392,10 +422,11 @@ def capture_offset(
 
     Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors.
 
-    In `match="auto"` (default), requires identical topology: pairs by stable `point["id"]` when all IDs and
-    topology match (including rows in a different order), or falls back to row-for-row matching when an external tool
-    stripped custom point IDs. Use `match="topology"` to force row-for-row matching, or `match="id"` to pair
-    shared `point["id"]` values across differing topologies. Returns a dict with keys `ids`, `delta`, `world`,
+    In `match="auto"` (default), requires identical face or edge topology: pairs by stable `point["id"]` when all IDs
+    and topology match (including rows in a different order), or falls back to row-for-row matching when an external
+    tool stripped custom point IDs (point clouds without faces or edges require explicit `match` if their ID order
+    changes). Use `match="topology"` to force row-for-row matching, or `match="id"` when `after` preserved `before`'s
+    point IDs across differing topologies. Returns a dict with keys `ids`, `delta`, `world`,
     `anchors`, and `frame` that replays directly via `shape.offset(geometry, **captured)`.
 
     >>> from kata.core.value import Geometry
