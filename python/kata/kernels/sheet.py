@@ -161,3 +161,23 @@ def exposed(
     if cover is not None:
         blocked.update(native.ray_hits(*cover, crest, direction)["ray"])
     return [name for i, name in enumerate(names) if i not in blocked]
+
+
+def taper(point: dict[str, Array], lengths: list[int], shared: dict[str, tuple[int, int, Array]], start: float) -> None:
+    """Close untapered guide ends gradually, without narrowing a drawn point twice."""
+    data = point["position"]
+    release = np.zeros(len(lengths), dtype=int)
+    for i, j, path in shared.values():
+        release[[i, j]] = np.maximum(release[[i, j]], len(path) - 1)
+    offset = 0
+    for i, size in enumerate(lengths):
+        left, right, crest = data[offset : offset + 3 * size].reshape(3, size, 3)
+        offset += 3 * size
+        if np.array_equal(left[-1], right[-1]) or release[i] == size - 1:
+            continue
+        u = np.linspace(0, 1, size)
+        begin = max(start, u[release[i]])
+        f = np.clip((u - begin) / (1 - begin), 0, 1)[:, None]
+        centre = (left + right) / 2
+        for line in (left, right, crest):
+            line[:] += (centre - line) * f**2 * (3 - 2 * f)

@@ -30,8 +30,8 @@ def test_named_rims_and_normals_share_just_the_run_to_the_fork() -> None:
         selected = outer & np.isclose(p[corners], np.array(xyz)).all(axis=1)
         assert set(np.repeat(mesh.face["curve_index"], mesh.face["size"])[selected]) == {0, 1}
         assert len(np.unique(mesh.corner["normal"][selected], axis=0)) == 1
-    assert np.isclose(p, [-0.0025, 0.2, 0]).all(axis=1).any()
-    assert np.isclose(p, [0.0025, 0.2, 0]).all(axis=1).any()
+    assert np.isclose(p, [-0.011875, 0.2, 0]).all(axis=1).any()
+    assert np.isclose(p, [0.011875, 0.2, 0]).all(axis=1).any()
 
 
 def test_cover_only_changes_root_report() -> None:

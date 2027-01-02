@@ -33,7 +33,8 @@ from kata.kernels.mesh import mirror as mesh_mirror
 _ROOT = Path(__file__).resolve().parents[2]
 _CONFIG = Path("assets/hair.json")
 _HAIR_FILE = (_ROOT if (_ROOT / _CONFIG).is_file() else _ROOT.parent) / _CONFIG
-_MAX_GROOVES = json.loads(_HAIR_FILE.read_text(encoding="utf-8"))["grooves"]["max_grooves"]
+_HAIR_CONFIG = json.loads(_HAIR_FILE.read_text(encoding="utf-8"))
+_MAX_GROOVES = _HAIR_CONFIG["grooves"]["max_grooves"]
 _Grooves = Annotated[int, Range(ge=0, le=_MAX_GROOVES)]
 _Profile = float | Sequence[float]
 _FluteDepth = float | Sequence[_Profile] | Mapping[str | int, _Profile]
@@ -857,13 +858,15 @@ def _named_sheet(
     pos, shared = sheet.seams(names, paths, links, rails.point["position"], grooves)
     points, edges = sheet.expand({**rails.point, "position": pos}, rails.edge, paths)
     groups = [[f"{name}/{side}" for side in "ABT"] for name in names]
+    counts = [len(paths[group[0]]) + 1 for group in groups]
+    if spec["tip"] == "welded_point":
+        sheet.taper(points, counts, shared, _HAIR_CONFIG["taper"]["full_share"])
     try:
         mesh, report = native.hair_sheet(packing.lines(Geometry(point=points, edge=edges)), dict(spec, pairs=groups))
     except ValueError as error:
         message = re.sub(r"pair (\d+)", lambda m: names[int(m[1])], str(error))
         raise ValueError(message) from None
     result = packing.to_geometry(mesh, _surface_whole(rails))
-    counts = [len(paths[group[0]]) + 1 for group in groups]
     if shared:
         result = result.replace(
             corner=sheet.shade(
@@ -921,7 +924,8 @@ def hair_sheet(  # noqa: PLR0913
     stays continuous until release. `groove_m={"back/edge/3": [0, 0.001, 0]}` lowers that shared rim by
     a profile in metres from root to fork. `seams` reports the paths and split fractions, `names` gives
     the order of `curve_index`, and `exposed_roots` lists roots whose outward crest ray misses all other
-    strips and optional `cover`. Check oblique views too.
+    strips and optional `cover`. Check oblique views too. Free ends narrow in width and height together
+    after the shared part. Already pointed ends keep their curves. Use `tip="blunt_cap"` for a cut edge.
 
     Give `pairs` by guide name or zero-based chain index. A name must mark exactly one whole edge chain.
     Without `pairs`, consecutive chains form pairs. Specify groups explicitly if the number of chains
