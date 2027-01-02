@@ -13,6 +13,7 @@ categories = ["graphics", "game-development"]
 
 [workspace.dependencies]
 half = "2.7.1"
+kata-system = { path = "crates/kata-system" }
 kata-model = { path = "crates/kata-model" }
 kata-physics = { path = "crates/kata-physics" }
 kata-image = { path = "crates/kata-image" }

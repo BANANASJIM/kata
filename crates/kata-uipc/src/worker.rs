@@ -1,22 +1,23 @@
 //! Persistent Python/CUDA worker process management and binary IPC.
 use crate::frame::{self, Request};
 use kata_physics::{BackendMeta, Config, Error, Problem, Reply};
+use kata_system::{process, programs};
 use std::{
     collections::VecDeque,
     env,
     io::Read,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::Child,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const WORKER_SCRIPT: &str = include_str!("../worker/uipc_worker.py");
 const PROBE_SCRIPT: &str = "\
 import ctypes, sys, uipc
 assert uipc.build_info()['cuda_backend'] and uipc.build_info()['version'] == sys.argv[1]
-lib = ctypes.CDLL('nvcuda.dll' if sys.platform == 'win32' else 'libcuda.so.1')
+lib = ctypes.CDLL(sys.argv[2])
 assert lib.cuInit(0) == 0
 count = ctypes.c_int(0)
 assert lib.cuDeviceGetCount(ctypes.byref(count)) == 0 and count.value > 0
@@ -33,44 +34,15 @@ pub fn worker_python() -> Option<PathBuf> {
 
 /// Resolves the Python interpreter that hosts `pyuipc` (checked in order:
 /// `KATA_UIPC_PYTHON`, active `CONDA_PREFIX`, then `python3`/`python` on `PATH`).
-#[must_use]
 fn resolve_python() -> Option<PathBuf> {
-    if let Some(explicit) = env::var_os("KATA_UIPC_PYTHON")
-        && !explicit.is_empty()
-    {
-        let path = PathBuf::from(explicit);
-        if path.components().count() > 1 {
-            return std::path::absolute(path).ok();
+    let named = |name| env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    if let Some(explicit) = named("KATA_UIPC_PYTHON") {
+        if explicit.components().count() > 1 {
+            return std::path::absolute(explicit).ok();
         }
-        return env::split_paths(&env::var_os("PATH")?)
-            .map(|dir| dir.join(&path))
-            .find(|candidate| candidate.is_file());
+        return programs::find(explicit);
     }
-    if let Some(prefix) = env::var_os("CONDA_PREFIX") {
-        let bin = if cfg!(windows) {
-            PathBuf::from(prefix).join("python.exe")
-        } else {
-            PathBuf::from(prefix).join("bin").join("python")
-        };
-        if bin.is_file() {
-            return Some(bin);
-        }
-    }
-    let path_var = env::var_os("PATH")?;
-    let candidates: &[&str] = if cfg!(windows) {
-        &["python.exe", "python3.exe"]
-    } else {
-        &["python3", "python"]
-    };
-    for dir in env::split_paths(&path_var) {
-        for name in candidates {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    programs::python(named("CONDA_PREFIX").as_deref())
 }
 
 /// Fast cached probe checking whether `pyuipc` and at least one CUDA device are reachable.
@@ -91,27 +63,9 @@ pub fn probe_available() -> bool {
 }
 
 pub fn run_probe(python: &Path) -> bool {
-    let Ok(mut child) = Command::new(python)
-        .args(["-c", PROBE_SCRIPT, crate::VERSION])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if start.elapsed() < PROBE_TIMEOUT => thread::sleep(Duration::from_millis(20)),
-            Ok(None) | Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-    }
+    let args = ["-c", PROBE_SCRIPT, crate::VERSION, programs::CUDA];
+    process::run(python, &args, &[], PROBE_TIMEOUT, Duration::ZERO)
+        .is_ok_and(|output| output.status.is_some_and(|status| status.success()))
 }
 
 struct Worker {
@@ -124,12 +78,7 @@ struct Worker {
 
 impl Worker {
     fn spawn(python: PathBuf, script: &str) -> Result<Self, Error> {
-        let mut child = Command::new(&python)
-            .args(["-u", "-c", script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+        let mut child = process::start(&python, &["-u", "-c", script])
             .map_err(|e| Error::Unavailable(format!("cannot start uipc worker with {}: {e}", python.display())))?;
         let mut stdin = child
             .stdin

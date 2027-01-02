@@ -12,10 +12,13 @@ categories.workspace = true
 [dependencies]
 kata-model.workspace = true
 kata-lib.workspace = true
+kata-system.workspace = true
 fs4.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
 tempfile.workspace = true
 
 [lints]

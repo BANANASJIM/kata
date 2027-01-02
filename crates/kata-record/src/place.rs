@@ -31,7 +31,7 @@ fn set(name: &str) -> Option<String> {
 
 /// None until a viewer has created the record directory on this machine.
 pub fn find() -> Option<Place> {
-    let home = env::home_dir();
+    let home = kata_system::files::home_dir();
     let root = set(ROOT_ENV).map_or_else(
         || Some(home.as_ref()?.join(".local/share/kata-record")),
         |given| match given.strip_prefix("~/") {

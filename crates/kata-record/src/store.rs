@@ -1,14 +1,13 @@
 //! Files of one session.
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader};
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::Deserialize;
 use serde_json::Value;
-use tempfile::NamedTempFile;
 
 use crate::shot::Shot;
 
@@ -34,9 +33,7 @@ fn put(path: &Path, bytes: &[u8]) -> io::Result<u64> {
     }
     let directory = path.parent().unwrap_or(path);
     fs::create_dir_all(directory)?;
-    let mut file = NamedTempFile::new_in(directory)?;
-    file.write_all(bytes)?;
-    file.persist(path)?;
+    kata_system::files::write_whole(path, bytes)?;
     Ok(size)
 }
 

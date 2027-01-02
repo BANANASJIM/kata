@@ -11,6 +11,7 @@ categories.workspace = true
 
 [dependencies]
 bytemuck.workspace = true
+kata-system.workspace = true
 naga.workspace = true
 pollster.workspace = true
 thiserror.workspace = true
