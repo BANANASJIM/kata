@@ -7,6 +7,7 @@
 """
 
 import argparse
+import itertools
 import sys
 import warnings
 from pathlib import Path
@@ -39,9 +40,9 @@ def whole(character: kata.Character) -> kata.Character:
     """Rig a character that holds a body, a head and what was made on that head, each as it came from its recipe.
 
     The head goes onto the neck, and every part that has no weights yet goes along and turns with it. Another stage of
-    the same head, such as the smooth skin that the hair was drawn on, is hidden. The layers of hair become one part,
-    `hair/all`, and its long locks swing. Call it again after you add a part to the head or put in another head, and the
-    new parts go along too. Make eyes that turn afterwards, on `body/skin` and the skeleton that this makes.
+    the same head, such as the smooth skin that the hair was drawn on, is hidden. Several layers of hair become one
+    part, `hair/all`, and their long locks swing. Call it again after you add a part to the head or put in another head,
+    and the new parts go along too. Make eyes that turn afterwards, on `body/skin` and the skeleton that this makes.
     """
     library = character.library
     if all(entry.id != "rig" for entry in character.recipe.entries):
@@ -55,13 +56,21 @@ def whole(character: kata.Character) -> kata.Character:
     return swing(character, hair) if hair else character
 
 
-def swing(character: kata.Character, layers: list[str], slot: str = "hair/all") -> kata.Character:
-    """Put layers of hair into one part and hang what is long and free on springs. The layers are hidden."""
-    parts = {layer.replace("/", "_"): kata.At(layer) for layer in layers}
-    character = character.apply(mesh.combine, slot, id=slot, tag_parts=False, **parts)
-    hide = [(mesh.set_deliver, layer, {"id": f"{layer}/hidden", "deliver": False}) for layer in layers]
+def swing(character: kata.Character, layers: list[str]) -> kata.Character:
+    """Hang what is long and free in these layers of hair on springs, as one part: `hair/all`, then `hair/all.2`.
+
+    A lock that goes through several layers swings as one. The layers are hidden. One alone stays in its own slot.
+    """
+    steps: list[Any] = []
+    slot = layers[0]
+    if len(layers) > 1:
+        free = itertools.chain(["hair/all"], (f"hair/all.{k}" for k in itertools.count(2)))
+        slot = next(name for name in free if name not in character.values)
+        parts = {layer.replace("/", "_"): kata.At(layer) for layer in layers}
+        steps.append((mesh.combine, slot, {"id": slot, "tag_parts": False, **parts}))
+        steps += [(mesh.set_deliver, layer, {"id": f"{layer}/hidden", "deliver": False}) for layer in layers]
     strands = {"id": f"{slot}/swing", "prefix": slot, "outer": {"part": slot}}
-    return character.apply_steps([*hide, (character.library.get("rig.strands"), strands)])
+    return character.apply_steps([*steps, (character.library.get("rig.strands"), strands)])
 
 
 def _check(character: kata.Character) -> None:

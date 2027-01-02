@@ -53,7 +53,7 @@ from kata.io import export as io_export
 from kata.io import native
 from kata.io.image import read_image, write_image
 from kata.kernels import native as native_kernels
-from kata.kernels import pose_driver
+from kata.kernels import pose_driver, spring
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.record import note
 from kata.sheets import Sheet, sheet
@@ -1522,11 +1522,9 @@ def _hanging(
     ]
     if not table["springs"]:
         return posed
+    moment = spring.INTO_REST if isinstance(springs, str) else springs
     hung: Skeleton
-    if isinstance(springs, str):
-        hung, _ = algorithms.simulate.spring_settle(posed, spring_bones=table)
-    else:
-        hung, _ = algorithms.simulate.spring_swing(_own_rig(values), posed, spring_bones=table, **springs)
+    hung, _ = algorithms.simulate.spring_swing(_own_rig(values), posed, spring_bones=table, **moment)
     return hung
 
 
@@ -1592,7 +1590,7 @@ def posed(  # noqa: PLR0913
     the skeleton in the slot `skeleton`, with the twist and helper joints of the slot `drivers`, and every pose driver
     from `rig.fit_pose_driver` adds its corrective shapes. `kata.reach` gives the turns that put a hand on a place.
 
-    Hair and cloth with springs in the slot `spring_bones` hang as they come to rest in the pose. Give
+    Hair and cloth with springs in the slot `spring_bones` hang as they come to rest after moving into the pose. Give
     `springs={"over_s": 0.25}` to see them as the body stops after moving there from its rest in a quarter of a second,
     with `"at_s": 0.4` a little later, and `"off"` for no springs. A chain that `turns` name stays as it was turned.
 

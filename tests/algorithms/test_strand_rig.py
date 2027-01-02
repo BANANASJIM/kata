@@ -6,7 +6,7 @@ import json
 import math
 import struct
 import warnings
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pytest
@@ -823,3 +823,41 @@ def test_it_finds_the_hair_that_hangs_free_and_leaves_the_rest() -> None:
     cap, report = skin.bind_chains(locks, place, chains=short["chains"], root_joint="head")
     assert weight_of(cap, ["head"]).min() == 1
     assert rig.fit_colliders(skin.bind_rigid(skull, place, joint="head"), place, clear=short["chains"])[1]["note"]
+
+
+def test_left_and_right_never_swing_as_one_and_names_stay_apart() -> None:
+    skull = surface.subd_cage(
+        [
+            [[0.1 * np.sin(b) * np.cos(a), 0.1 * np.cos(b), 0.1 * np.sin(b) * np.sin(a)] for a in np.arange(24) / 3.82]
+            for b in np.linspace(0.05, 3.09, 14)
+        ],
+        closed=True,
+    )
+    place = rig.append_chains(chains=[[("hips", [0, -0.5, 0]), ("head", [0, 0, 0])]])
+
+    def down(x: float) -> dict[str, Any]:
+        return {"points": [[x, 0.03, -0.09], *([x, -0.05 * k, -0.13] for k in range(8))], "width": 0.02}
+
+    def chosen(names: dict[str, float], axis: Literal["x"] | None = "x") -> dict[str, list[str]]:
+        locks = hair.hair_guides(guides={name: down(x) for name, x in names.items()})
+        report = rig.cluster_chains(locks, place, parent="head", on=skull, symmetry_axis=axis)[1]
+        return {name: row["strands"] for name, row in report["chains"].items()}
+
+    twins = {"tail.L": 0.02, "tail.R": -0.02, "tail.L/thin": 0.03}
+    assert sorted(chosen(twins).values()) == [["tail.L", "tail.L/thin"], ["tail.R"]]
+    assert len(chosen({"a": 0.02, "b": -0.02})) == 2, "one is the mirror image of the other"
+    assert len(chosen({"a": 0.02, "b": -0.02}, axis=None)) == 1
+    assert set(chosen({"side/a": 0.13, "side/b": -0.13})) == {"side.a", "side.b"}
+
+    tail = hair.hair_guides(guides={"tail": down(0)})
+    first, _ = rig.cluster_chains(tail, place, parent="hips", chains={"tail": {"strands": "tail"}})
+    bones = first["skeleton"]
+    assert isinstance(bones, Skeleton)
+    assert "spring.cloth.tail.01" in bones.names
+    for how in ({"on": skull}, {"chains": {"tail": {"strands": "tail"}}}):
+        second, report = rig.cluster_chains(tail, bones, parent="head", **how)
+        assert list(report["chains"]) == ["tail.2"]
+        assert isinstance(second["skeleton"], Skeleton)
+        assert "spring.hair.tail.2.01" in second["skeleton"].names
+    _, report = rig.spring_bones(bones, chains=first["chains"], center="hips")
+    assert "never makes them swing" in report["warnings"][0]

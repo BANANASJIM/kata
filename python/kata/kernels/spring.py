@@ -26,6 +26,9 @@ _REACHED_M = 1e-4
 _WIDEST_HIT_M = 0.06
 # Without gravity a style hangs at rest as it was modelled, which is how hair is commonly set up.
 _STIFFNESS, _DRAG, _GRAVITY, _HIT_RADIUS_M = 1.0, 0.4, 0.0, 0.02
+# A pose is taken from the rest in this time and then held until the springs hang still. Set down in the pose at once,
+# a braid on the chest would start inside the body and come out behind.
+INTO_REST = {"over_s": 1.0, "at_s": 3.0}
 _LIMIT_KINDS = frozenset({"cone", "hinge"})
 _LIMIT_KEYS = frozenset({"kind", "angle", "rotation"})
 
