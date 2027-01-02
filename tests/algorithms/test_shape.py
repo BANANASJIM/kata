@@ -1561,3 +1561,17 @@ def test_symmetrize_warns_when_points_are_unmatched() -> None:
     assert off_rep["unmatched"] == 9
     assert off_rep["moved"] == 0
     assert any("unmatched" in w and "center" in w for w in off_rep["warnings"])
+
+
+def test_transform_rejects_singular_matrices_with_or_without_normals() -> None:
+    tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    tri_pt_n = tri.replace(point={"normal": np.tile([0, 0, 1], (3, 1)).astype(np.float32)})
+    tri_c_n = tri.replace(corner={"normal": np.tile([0, 0, 1], (3, 1)).astype(np.float32)})
+    for bad in (np.zeros((4, 4)), np.diag([1.0, 1.0, 0.0, 1.0])):
+        for geom in (tri, tri_pt_n, tri_c_n):
+            with pytest.raises(ValueError, match="singular"):
+                shape.transform(geom, matrix=bad)
+
+    # Small uniform scale remains invertible and valid.
+    tiny = shape.transform(tri_pt_n, matrix=np.diag([1e-6, 1e-6, 1e-6, 1.0]))
+    np.testing.assert_allclose(tiny.point["position"][1], [1e-6, 0.0, 0.0], atol=1e-12)

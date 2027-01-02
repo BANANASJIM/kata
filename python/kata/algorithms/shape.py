@@ -145,6 +145,10 @@ def _parse_transform_matrix(matrix: Any) -> NDArray[np.float64]:
     if not bool(np.isfinite(mat).all()):
         message = "matrix must be finite"
         raise ValueError(message)
+    singular = np.linalg.svd(mat[:_XYZ, :_XYZ], compute_uv=False)
+    if singular[0] == 0.0 or singular[-1] <= singular[0] * np.finfo(np.float64).eps * _XYZ:
+        message = "matrix has a singular 3x3 linear part (zero scale or collapsed axis); pass an invertible transform"
+        raise ValueError(message)
     return mat
 
 
