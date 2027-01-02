@@ -249,7 +249,7 @@ def uv_bleed_seams(  # noqa: PLR0913
         stitched_pixels = int(np.count_nonzero(np.isfinite(state.best_dist)))
 
     return (output[..., 0] if was_2d else output), {
-        "pixels": radius,
+        "bleed_px": radius,
         "stitch_seams": stitch_seams,
         "seam_edges": unique_seams,
         "dilated_pixels": int(np.count_nonzero(dist)),

@@ -163,7 +163,7 @@ def test_uv_unwrap_curved_quad_dome_slim_vs_bff_and_lscm() -> None:
         (out_lscm, rep_lscm, "lscm"),
     ):
         assert rep["method"] == expected_method
-        assert rep["uv_set"] == "uv"
+        assert rep["uv"] == "uv"
         assert rep["islands"] == 1
         assert rep["flipped_triangles"] == 0
         assert rep["utilization"] > 0.4
@@ -282,8 +282,8 @@ def test_uv_unwrap_custom_uv_set_and_recipe_replay_determinism(tmp_path: Path) -
     orig_uv = np.zeros((len(dome.corner["point"]), 2), dtype=np.float32)
     dome_with_uv = dome.replace(corner={"uv": orig_uv})
 
-    out_uv1, rep_uv1 = texture.uv_unwrap(dome_with_uv, uv_set="uv1")
-    assert rep_uv1["uv_set"] == "uv1"
+    out_uv1, rep_uv1 = texture.uv_unwrap(dome_with_uv, uv="uv1")
+    assert rep_uv1["uv"] == "uv1"
     np.testing.assert_array_equal(out_uv1.corner["uv"], orig_uv)
     assert "uv1" in out_uv1.corner
     assert not np.allclose(out_uv1.corner["uv1"], 0.0)
@@ -364,8 +364,8 @@ def test_uv_unwrap_validation_errors() -> None:
         texture.uv_unwrap(quad, iterations=2.5)
     with pytest.raises(TypeError, match=r"iterations.*integer"):
         texture.uv_unwrap(quad, iterations=True)
-    with pytest.raises(ValueError, match="uv_set"):
-        texture.uv_unwrap(quad, uv_set="point")
+    with pytest.raises(ValueError, match="uv"):
+        texture.uv_unwrap(quad, uv="point")
     with pytest.raises(ValueError, match="unknown point ID"):
         texture.uv_unwrap(quad, seams=[[1, 999]])
     with pytest.raises(TypeError, match=r"seams.*integer"):
@@ -534,11 +534,16 @@ def test_uv_rectify_curved_ribbon_with_tri_tips_and_mixed_region() -> None:
     assert stats_strip["flipped_triangles"] == 0
 
 
-def test_uv_project_default_exports_consecutive_texcoords() -> None:
+def test_uv_project_default_uv_and_secondary_texcoord_export() -> None:
     g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
     g = g.replace(corner={"uv": [[0, 0], [1, 0], [0, 1]]})
-    projected, report = texture.uv_project(g)
-    assert report["uv_set"] == "uv1"
+    primary, primary_report = texture.uv_project(g)
+    assert primary_report["mode"] == "ortho"
+    assert primary_report["uv"] == "uv"
+    assert "uv1" not in primary.corner
+
+    projected, report = texture.uv_project(g, uv="uv1")
+    assert report["uv"] == "uv1"
     np.testing.assert_array_equal(projected.corner["uv"], g.corner["uv"])
     assert "uv1" in projected.corner
     glb, _ = kata.export_glb({"part/sheet": projected})
@@ -546,12 +551,12 @@ def test_uv_project_default_exports_consecutive_texcoords() -> None:
     assert {key for key in attributes if key.startswith("TEXCOORD_")} == {"TEXCOORD_0", "TEXCOORD_1"}
 
 
-def test_uv_project_frontal_ortho_cylindrical_and_surface_root() -> None:
+def test_uv_project_ortho_cylindrical_axis_camera_and_sample_roots() -> None:
     lower = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
     upper = Geometry.polygons([[0, 1, 0], [1, 1, 0], [1, 2, 0], [0, 2, 0]], [0, 1, 2, 3], 4)
 
-    lower_p, _ = texture.uv_project(lower, mode="frontal_ortho", uv_set="uv2", bounds_from=[lower, upper])
-    upper_p, _ = texture.uv_project(upper, mode="frontal_ortho", uv_set="uv2", bounds_from=[lower, upper])
+    lower_p, _ = texture.uv_project(lower, mode="ortho", uv="uv2", bounds_from=[lower, upper])
+    upper_p, _ = texture.uv_project(upper, mode="ortho", uv="uv2", bounds_from=[lower, upper])
     # Shared bounding box guarantees identical UV on the shared y=1 seam and corr(X,U)=+1, corr(Y,V)=-1.
     np.testing.assert_allclose(lower_p.corner["uv2"][3], upper_p.corner["uv2"][0], atol=1e-6)
     np.testing.assert_allclose(lower_p.corner["uv2"][2], upper_p.corner["uv2"][1], atol=1e-6)
@@ -560,18 +565,55 @@ def test_uv_project_frontal_ortho_cylindrical_and_surface_root() -> None:
     assert float(np.corrcoef(all_pts[:, 0], all_uv[:, 0])[0, 1]) == pytest.approx(1.0, abs=1e-5)
     assert float(np.corrcoef(all_pts[:, 1], all_uv[:, 1])[0, 1]) == pytest.approx(-1.0, abs=1e-5)
 
+    # Orthographic projection from back ([180, 0]) and side ([90, 0]) cameras produces unflipped UVs.
+    back_quad = Geometry.polygons([[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]], [0, 1, 2, 3], 4)
+    back_proj, _ = texture.uv_project(back_quad, mode="ortho", camera=[180, 0])
+    assert texture.uv_inspect(back_proj)["flipped_triangles"] == 0
+    assert texture.uv_inspect(back_proj)["upright_fraction"] == pytest.approx(1.0, abs=1e-4)
+
+    side_quad = Geometry.polygons([[0, 0, 1], [0, 0, 0], [0, 1, 0], [0, 1, 1]], [0, 1, 2, 3], 4)
+    side_proj, _ = texture.uv_project(side_quad, mode="ortho", camera=[90, 0])
+    assert texture.uv_inspect(side_proj)["flipped_triangles"] == 0
+    assert texture.uv_inspect(side_proj)["upright_fraction"] == pytest.approx(1.0, abs=1e-4)
+
     cyl = _open_quad_cylinder(segs=12, rows=3)
-    cyl_proj, cyl_rep = texture.uv_project(cyl, mode="cylindrical", uv_set="uv2")
+    cyl_proj, cyl_rep = texture.uv_project(cyl, mode="cylindrical", uv="uv2")
     assert cyl_rep["mode"] == "cylindrical"
     assert cyl_proj.corner["uv2"].shape == (len(cyl.corner["point"]), 2)
     assert bool(np.all(np.isfinite(cyl_proj.corner["uv2"])))
 
-    # Surface-root sampling on edge-curve geometry writes point["curve_root_uv"] from source_surface.corner["uv"].
+    # Horizontal sleeve cylinder along +X: axis="+x" and axis="principal" avoid polar collapse and flips.
+    segs, rows = 16, 4
+    sleeve_pts = [
+        [r / rows, 0.3 * math.cos(2.0 * math.pi * s / segs), 0.3 * math.sin(2.0 * math.pi * s / segs)]
+        for r in range(rows + 1)
+        for s in range(segs)
+    ]
+    sleeve_corners = [
+        v
+        for r in range(rows)
+        for s in range(segs)
+        for v in (r * segs + s, r * segs + (s + 1) % segs, (r + 1) * segs + (s + 1) % segs, (r + 1) * segs + s)
+    ]
+    sleeve = Geometry.polygons(np.asarray(sleeve_pts, dtype=np.float32), sleeve_corners, 4)
+    for ax in ("+x", "principal", [1.0, 0.0, 0.0]):
+        sl_proj, sl_rep = texture.uv_project(sleeve, mode="cylindrical", axis=ax)
+        assert sl_rep["mode"] == "cylindrical"
+        sl_stats = texture.uv_inspect(sl_proj)
+        assert sl_stats["flipped_triangles"] == 0
+        assert sl_stats["stretch_l2"] < 1.2
+
+    # uv_sample_roots samples source_surface.corner[uv] onto point["curve_root_uv"].
     surface = Geometry.polygons(
         [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
         [0, 1, 2, 3],
         4,
-    ).replace(corner={"uv": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]})
+    ).replace(
+        corner={
+            "uv": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            "uv1": [[0.5, 0.5], [1.0, 0.5], [1.0, 1.0], [0.5, 1.0]],
+        }
+    )
     curves = Geometry(
         point={
             "id": np.arange(6, dtype=np.uint64),
@@ -589,11 +631,29 @@ def test_uv_project_frontal_ortho_cylindrical_and_surface_root() -> None:
         },
         edge={"point": np.array([[0, 1], [1, 2], [3, 4], [4, 5]], dtype=np.uint32)},
     )
-    with_root, root_rep = texture.uv_project(curves, mode="surface_root", source_surface=surface)
+    with_root, root_rep = texture.uv_sample_roots(curves, surface)
+    assert root_rep["uv"] == "uv"
     assert root_rep["curves"] == 2
     assert root_rep["max_root_distance_m"] < 1e-5
     np.testing.assert_allclose(with_root.point["curve_root_uv"][:3], np.tile([0.25, 0.5], (3, 1)), atol=1e-5)
     np.testing.assert_allclose(with_root.point["curve_root_uv"][3:], np.tile([0.75, 0.25], (3, 1)), atol=1e-5)
+
+    with_root_uv1, root_rep1 = texture.uv_sample_roots(curves, surface, uv="uv1")
+    assert root_rep1["uv"] == "uv1"
+    np.testing.assert_allclose(with_root_uv1.point["curve_root_uv"][:3], np.tile([0.625, 0.75], (3, 1)), atol=1e-5)
+
+
+def test_uv_project_rejects_mismatched_and_invalid_axis_args() -> None:
+    quad = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
+    cyl = _open_quad_cylinder(segs=12, rows=3)
+    with pytest.raises(ValueError, match="axis is only used"):
+        texture.uv_project(quad, mode="ortho", axis="+x")
+    with pytest.raises(ValueError, match="camera is only used"):
+        texture.uv_project(cyl, mode="cylindrical", camera=[90, 0])
+    with pytest.raises(ValueError, match="axis vector must be non-zero"):
+        texture.uv_project(cyl, mode="cylindrical", axis=[0, 0, 0])
+    with pytest.raises(ValueError, match="unknown axis"):
+        texture.uv_project(cyl, mode="cylindrical", axis="diagonal")
 
 
 def test_uv_pack_udim_without_target_density_on_unit_and_rectified_islands() -> None:
@@ -706,7 +766,7 @@ def test_uv_inspect_udim_tile_1002_and_metric_accuracy() -> None:
     outward_cyl = Geometry.polygons(np.asarray(cyl_pts, dtype=np.float32), cyl_corners, 4)
     p0, p1, p2 = outward_cyl.point["position"][outward_cyl.corner["point"][:3]]
     assert float(np.dot(np.cross(p1 - p0, p2 - p0), p0[[0, 1, 2]] * np.array([1.0, 0.0, 1.0]))) > 0.0
-    cyl_proj, _ = texture.uv_project(outward_cyl, mode="cylindrical", uv_set="uv")
+    cyl_proj, _ = texture.uv_project(outward_cyl, mode="cylindrical", uv="uv")
     cyl_stats = texture.uv_inspect(cyl_proj)
     assert cyl_stats["flipped_triangles"] == 0
     assert cyl_stats["upright_fraction"] > 0.99
@@ -796,19 +856,19 @@ def test_uv_replacement_invalidates_stale_tangent_on_primary_uv_only() -> None:
     )
 
     # Replacing primary "uv" drops stale corner["tangent"] across every UV authoring step.
-    assert "tangent" not in texture.uv_unwrap(quad, uv_set="uv")[0].corner
-    assert "tangent" not in texture.uv_pack(quad, uv_set="uv")[0].corner
-    assert "tangent" not in texture.uv_rectify(quad, uv_set="uv")[0].corner
-    assert "tangent" not in texture.uv_project(quad, mode="frontal_ortho", uv_set="uv")[0].corner
-    assert "tangent" not in texture.uv_project(quad, mode="cylindrical", uv_set="uv")[0].corner
+    assert "tangent" not in texture.uv_unwrap(quad, uv="uv")[0].corner
+    assert "tangent" not in texture.uv_pack(quad, uv="uv")[0].corner
+    assert "tangent" not in texture.uv_rectify(quad, uv="uv")[0].corner
+    assert "tangent" not in texture.uv_project(quad, mode="ortho", uv="uv")[0].corner
+    assert "tangent" not in texture.uv_project(quad, mode="cylindrical", uv="uv")[0].corner
     assert "tangent" not in texture.apply_uv(quad, quad)[0].corner
 
     # Writing secondary UV channels ("uv1" / "uv2") preserves existing primary-UV corner["tangent"].
-    quad_with_uv1 = texture.uv_unwrap(quad, uv_set="uv1")[0]
+    quad_with_uv1 = texture.uv_unwrap(quad, uv="uv1")[0]
     assert "tangent" in quad_with_uv1.corner
-    assert "tangent" in texture.uv_pack(quad_with_uv1, uv_set="uv1")[0].corner
-    assert "tangent" in texture.uv_rectify(quad, uv_set="uv1")[0].corner
-    assert "tangent" in texture.uv_project(quad, mode="frontal_ortho", uv_set="uv2")[0].corner
+    assert "tangent" in texture.uv_pack(quad_with_uv1, uv="uv1")[0].corner
+    assert "tangent" in texture.uv_rectify(quad, uv="uv1")[0].corner
+    assert "tangent" in texture.uv_project(quad, mode="ortho", uv="uv2")[0].corner
     uv1_only = Geometry.polygons(
         [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
         [0, 1, 2, 3],
@@ -835,11 +895,11 @@ def test_canonical_top_left_v_down_upright_render_bake_and_inspect(tmp_path: Pat
     ).replace(point={"height_val": np.array([0.0, 0.0, 1.0, 1.0], dtype=np.float32)})
 
     unwrapped_panel, _ = texture.uv_unwrap(panel, rotation="none", align="upright_y", margin=0.0)
-    frontal_panel, _ = texture.uv_project(panel, mode="frontal_ortho", uv_set="uv")
+    frontal_panel, _ = texture.uv_project(panel, mode="ortho", uv="uv")
     cyl_panel, _ = texture.uv_project(
         panel.replace(point={"position": panel.point["position"] + np.array([0.0, 0.0, 0.5], dtype=np.float32)}),
         mode="cylindrical",
-        uv_set="uv",
+        uv="uv",
     )
 
     guides = hair.hair_guides(
@@ -861,13 +921,13 @@ def test_canonical_top_left_v_down_upright_render_bake_and_inspect(tmp_path: Pat
 
     for label, geom in (
         ("uv_unwrap_upright", unwrapped_panel),
-        ("uv_project_frontal_ortho", frontal_panel),
+        ("uv_project_ortho", frontal_panel),
         ("uv_project_cylindrical", cyl_panel),
         ("hair_cards", cards),
         ("hair_sheet", sheet),
         ("hair_canopy", canopy),
     ):
-        stats = texture.uv_inspect(geom, uv_set="uv", resolution=1024)
+        stats = texture.uv_inspect(geom, uv="uv", resolution=1024)
         assert stats["flipped_triangles"] == 0, f"{label}: {stats}"
         assert stats["upright_fraction"] == pytest.approx(1.0, abs=1e-2), f"{label}: {stats}"
 
@@ -879,7 +939,7 @@ def test_canonical_top_left_v_down_upright_render_bake_and_inspect(tmp_path: Pat
             "y_norm",
             width=32,
             height=32,
-            bleed_radius=0,
+            bleed_px=0,
             background=-1.0,
             dtype="float32",
         )

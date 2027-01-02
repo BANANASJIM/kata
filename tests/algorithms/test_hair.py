@@ -795,7 +795,7 @@ def test_hair_cards_uv1_padded_atlas_rows_and_hair_sheet_layout_parity() -> None
     assert rep["min_uv1_width_px_at_1k"] > 24.0
 
     # Inspect UV1 directly: zero overlap, outer/inner strictly separated by padding, and non-zero border margin.
-    stats_uv1 = texture.uv_inspect(cards, uv_set="uv1", resolution=1024)
+    stats_uv1 = texture.uv_inspect(cards, uv="uv1", resolution=1024)
     assert stats_uv1["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
     assert stats_uv1["mean_stack_depth"] == pytest.approx(1.0, abs=1e-2)
     assert stats_uv1["min_border_px"] > 1.0
@@ -826,7 +826,7 @@ def test_hair_cards_uv1_padded_atlas_rows_and_hair_sheet_layout_parity() -> None
     assert rep_a["min_uv1_width_px_at_1k"] > 40.0
     assert rep_sh["min_uv1_width_px_at_1k"] == pytest.approx(rep_a["min_uv1_width_px_at_1k"], rel=1e-6)
     for sh in (sheet_single, sheet_atlas, sheet_shared):
-        sh_uv1 = texture.uv_inspect(sh, uv_set="uv1", resolution=1024)
+        sh_uv1 = texture.uv_inspect(sh, uv="uv1", resolution=1024)
         assert sh_uv1["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
         assert sh_uv1["min_border_px"] > 1.0
 
@@ -873,7 +873,7 @@ def test_hair_cards_and_sheet_uv_winding_and_root_cap_non_degenerate() -> None:
                 uv_layout="atlas_rows",
             )
             for uv_set in ("uv", "uv1"):
-                stats = texture.uv_inspect(cards, uv_set=uv_set, resolution=1024)
+                stats = texture.uv_inspect(cards, uv=uv_set, resolution=1024)
                 assert stats["flipped_triangles"] == 0, f"{sec}/{tip}/{uv_set}: {stats}"
                 assert math.isfinite(stats["stretch_l2"]), f"{sec}/{tip}/{uv_set}: stretch_l2={stats['stretch_l2']}"
                 assert stats["stretch_l2"] < 100.0, f"{sec}/{tip}/{uv_set}: stretch_l2={stats['stretch_l2']}"
@@ -898,7 +898,7 @@ def test_hair_cards_and_sheet_uv_winding_and_root_cap_non_degenerate() -> None:
         for tip in ("welded_point", "quad_chisel", "blunt_cap"):
             sheet, _ = hair.hair_sheet(rails, **SECTIONS[sec], tip=tip, uv_layout="atlas_rows")
             for uv_set in ("uv", "uv1"):
-                stats = texture.uv_inspect(sheet, uv_set=uv_set, resolution=1024)
+                stats = texture.uv_inspect(sheet, uv=uv_set, resolution=1024)
                 assert stats["flipped_triangles"] == 0, f"sheet {sec}/{tip}/{uv_set}: {stats}"
                 assert math.isfinite(stats["stretch_l2"]), (
                     f"sheet {sec}/{tip}/{uv_set}: stretch_l2={stats['stretch_l2']}"
@@ -973,7 +973,7 @@ def test_area_proportional_atlas_rows_uv_density_balancing() -> None:
     assert skew_area_uv1 < 2.5, f"area mode failed to balance uv1 texel density: {skew_area_uv1:.2f}x"
 
     for uv_set in ("uv", "uv1"):
-        stats = texture.uv_inspect(area_cards, uv_set=uv_set, resolution=1024)
+        stats = texture.uv_inspect(area_cards, uv=uv_set, resolution=1024)
         assert stats["flipped_triangles"] == 0, f"{uv_set}: {stats}"
         assert math.isfinite(stats["stretch_l2"])
         if uv_set == "uv1":
@@ -999,8 +999,8 @@ def test_area_proportional_atlas_rows_uv_density_balancing() -> None:
     fly_cards, fly_rep = hair.hair_cards(hair.hair_guides(guides=fly_specs), uv_layout="atlas_rows", uv_density="area")
     assert fly_rep["min_uv_width_px_at_1k"] > 4.0
     assert fly_rep["min_uv1_width_px_at_1k"] > 2.0
-    assert texture.uv_inspect(fly_cards, uv_set="uv", resolution=1024)["flipped_triangles"] == 0
-    fly_uv1 = texture.uv_inspect(fly_cards, uv_set="uv1", resolution=1024)
+    assert texture.uv_inspect(fly_cards, uv="uv", resolution=1024)["flipped_triangles"] == 0
+    fly_uv1 = texture.uv_inspect(fly_cards, uv="uv1", resolution=1024)
     assert fly_uv1["flipped_triangles"] == 0
     assert fly_uv1["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
 
@@ -1023,7 +1023,7 @@ def test_area_proportional_atlas_rows_uv_density_balancing() -> None:
     assert sheet_rep["uv_density"] == "area"
     assert _per_face_texel_density_skew(sheet_eq, "uv") > 6.0
     assert _per_face_texel_density_skew(sheet_area, "uv") < 2.5
-    sh_uv1 = texture.uv_inspect(sheet_area, uv_set="uv1", resolution=1024)
+    sh_uv1 = texture.uv_inspect(sheet_area, uv="uv1", resolution=1024)
     assert sh_uv1["flipped_triangles"] == 0
     assert sh_uv1["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
 
@@ -1061,7 +1061,7 @@ def test_y_split_asymmetric_steps_zero_uv_flips_and_bounded_stretch(branches: in
         assert _signed_volume(cards) > 0.0
 
     for uv_set in ("uv", "uv1"):
-        stats = texture.uv_inspect(cards, uv_set=uv_set, resolution=1024)
+        stats = texture.uv_inspect(cards, uv=uv_set, resolution=1024)
         assert stats["flipped_triangles"] == 0, f"K={branches} {section} {uv_set}: {stats}"
         assert math.isfinite(stats["stretch_l2"]), f"K={branches} {section} {uv_set}: non-finite stretch"
         assert stats["stretch_l2"] < 5.0, f"K={branches} {section} {uv_set}: stretch_l2={stats['stretch_l2']:.2f}"
@@ -1100,7 +1100,7 @@ def _open_fan_guides() -> Geometry:
 
 def _assert_clean_uvs(mesh: Geometry, label: str, *, max_stretch_l2: float = 20.0) -> None:
     for uv_set in ("uv", "uv1"):
-        stats = texture.uv_inspect(mesh, uv_set=uv_set, resolution=1024)
+        stats = texture.uv_inspect(mesh, uv=uv_set, resolution=1024)
         assert stats["flipped_triangles"] == 0, f"{label} {uv_set}: {stats}"
         assert math.isfinite(stats["stretch_l2"]), f"{label} {uv_set}: non-finite stretch"
         assert stats["stretch_l2"] < max_stretch_l2, f"{label} {uv_set}: stretch_l2={stats['stretch_l2']}"
@@ -1312,7 +1312,7 @@ def test_unequal_width_fork_uv1_no_inversion_and_ccw_custom_section() -> None:
         assert rep["splits"] == 1
         assert _manifold_audit(cards) == (0, 0, 0)
         for uv_set in ("uv", "uv1"):
-            stats = texture.uv_inspect(cards, uv_set=uv_set, resolution=1024)
+            stats = texture.uv_inspect(cards, uv=uv_set, resolution=1024)
             assert stats["flipped_triangles"] == 0, f"widths={child_widths} {uv_set}: {stats}"
             assert math.isfinite(stats["stretch_l2"])
             if uv_set == "uv1":
@@ -1339,7 +1339,7 @@ def test_unequal_width_fork_uv1_no_inversion_and_ccw_custom_section() -> None:
         assert _manifold_audit(cards) == (0, 0, 0), f"{label} not watertight"
         assert _signed_volume(cards) > 0.0, f"{label} inverted inside-out"
         for uv_set in ("uv", "uv1"):
-            stats = texture.uv_inspect(cards, uv_set=uv_set, resolution=1024)
+            stats = texture.uv_inspect(cards, uv=uv_set, resolution=1024)
             assert stats["flipped_triangles"] == 0, f"{label} {uv_set}: {stats}"
             assert math.isfinite(stats["stretch_l2"])
             if uv_set == "uv1":
@@ -2048,9 +2048,9 @@ def test_hair_shared_slots_mirror_pairing_and_uv_slot_attr() -> None:
     assert abs(bang_l[0] - ahoge[0]) > 0.1
     assert abs(side_l[0] - ahoge[0]) > 0.1
     # UV1 stays strictly non-overlapping on closed cards; flat shared cards have zero unintended UV0 overlap.
-    assert texture.uv_inspect(cards, uv_set="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+    assert texture.uv_inspect(cards, uv="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
     flat_cards, _ = hair.hair_cards(mirrored, section="flat", uv_layout="shared_slots", uv_slots=8, uv_pad=0.01)
-    flat_uv0 = texture.uv_inspect(flat_cards, uv_set="uv", resolution=1024)
+    flat_uv0 = texture.uv_inspect(flat_cards, uv="uv", resolution=1024)
     assert flat_uv0["stacked_overlap_fraction"] > 0.2
     assert flat_uv0["unintended_overlap_fraction"] == 0.0
 
@@ -2066,7 +2066,7 @@ def test_hair_shared_slots_mirror_pairing_and_uv_slot_attr() -> None:
     assert _region_u0_span(canopy_mesh, "bang.L") == pytest.approx(_region_u0_span(canopy_mesh, "bang.R"), abs=1e-5)
     assert _region_u0_span(canopy_mesh, "side.L") == pytest.approx(_region_u0_span(canopy_mesh, "side.R"), abs=1e-5)
     assert abs(_region_u0_span(canopy_mesh, "bang.L")[0] - _region_u0_span(canopy_mesh, "side.L")[0]) > 0.2
-    assert texture.uv_inspect(canopy_mesh, uv_set="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(
+    assert texture.uv_inspect(canopy_mesh, uv="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(
         0.0, abs=1e-3
     )
 
@@ -2083,9 +2083,7 @@ def test_hair_shared_slots_mirror_pairing_and_uv_slot_attr() -> None:
     assert _region_u0_span(cards_attr, "ahoge") == pytest.approx(_region_u0_span(cards_attr, "side.R"), abs=1e-5)
     assert _region_u0_span(cards_attr, "bang.R") == pytest.approx(_region_u0_span(cards_attr, "side.L"), abs=1e-5)
     assert abs(_region_u0_span(cards_attr, "ahoge")[0] - _region_u0_span(cards_attr, "bang.R")[0]) > 0.2
-    assert texture.uv_inspect(cards_attr, uv_set="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(
-        0.0, abs=1e-3
-    )
+    assert texture.uv_inspect(cards_attr, uv="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
 
     # hair_sheet supports both .L/.R pairing and uv_slot_attr.
     rails = hair.hair_guides(
@@ -2115,7 +2113,7 @@ def test_hair_shared_slots_mirror_pairing_and_uv_slot_attr() -> None:
     )
     assert _region_u0_span(sh, "lock_a_l") == pytest.approx(_region_u0_span(sh, "lock_b_l"), abs=1e-5)
     assert abs(_region_u0_span(sh, "lock_a_l")[0] - _region_u0_span(sh, "lock_c_l")[0]) > 0.2
-    assert texture.uv_inspect(sh, uv_set="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+    assert texture.uv_inspect(sh, uv="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
 
 
 def test_hair_shared_slots_uv_slot_attr_error_parity() -> None:

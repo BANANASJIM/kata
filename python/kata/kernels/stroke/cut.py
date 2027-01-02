@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from kata.kernels.native.mesh import ray_hits, vertex_normals
+from kata.kernels.native.mesh import intersecting_faces, ray_hits, vertex_normals
 from kata.kernels.stroke.band import Band, OnSkin
 from kata.kernels.stroke.inward import Inward
 from kata.kernels.stroke.line import (
@@ -58,6 +58,8 @@ _F32_COLLAPSE_PASSES = 4
 _MAX_MANIFOLD_EDGE = 2
 _SAME = 1e6
 _BEVEL_GUARD_PASSES = 12
+_LIFT_GUARD_PASSES = 8
+_LIFT_SMOOTH_PASSES = 2
 # Crown stations in [-1, 1] placed where cos(pi*x) curves most; x = +/-0.5 is linear between +/-0.75 and +/-0.25.
 _CROWN_STATIONS = np.array([-1.0, -0.75, -0.25, 0.0, 0.25, 0.75, 1.0], dtype=float)
 
@@ -104,6 +106,103 @@ def _safe_crowned_depth(
     return out
 
 
+def _pair_set(pairs: NDArray[np.uint32]) -> set[tuple[int, int]]:
+    return {(int(a), int(b)) if a < b else (int(b), int(a)) for a, b in pairs}
+
+
+def _smooth_alpha(alpha: Array, triangles: NDArray[np.intp], passes: int) -> Array:
+    """Spread lift-blending weights across mesh edges without reducing seeded vertices."""
+    if not len(triangles) or not passes:
+        return alpha
+    a = np.concatenate(
+        [triangles[:, 0], triangles[:, 1], triangles[:, 2], triangles[:, 1], triangles[:, 2], triangles[:, 0]]
+    )
+    b = np.concatenate(
+        [triangles[:, 1], triangles[:, 2], triangles[:, 0], triangles[:, 0], triangles[:, 1], triangles[:, 2]]
+    )
+    deg = np.bincount(a, minlength=len(alpha)).astype(float)
+    out = alpha.copy()
+    for _ in range(passes):
+        nbr_sum = np.bincount(a, weights=out[b], minlength=len(alpha))
+        avg = np.divide(nbr_sum, deg, out=out.copy(), where=deg > 0)
+        out = np.maximum(out, avg)
+    return out
+
+
+@dataclass(frozen=True)
+class _LiftCheck:
+    triangles: NDArray[np.intp]
+    tris_u32: NDArray[np.uint32]
+    base_n: Array
+    valid: NDArray[np.bool_]
+    base_pairs: set[tuple[int, int]]
+
+    def issues(self, pos: Array) -> tuple[NDArray[np.bool_], set[tuple[int, int]], list[tuple[int, int]]]:
+        tris = self.triangles
+        cur_n = np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]])
+        inv = self.valid & ((self.base_n * cur_n).sum(axis=1) <= 0.0)
+        hits = intersecting_faces(pos.astype(np.float32), self.tris_u32, touch=0.0)["crossing"]
+        hit_set = _pair_set(hits) if len(hits) else set()
+        new_hits = [p for p in hit_set if p not in self.base_pairs]
+        return inv, hit_set, new_hits
+
+
+def _safe_lift(
+    points: Array,
+    normals: Array,
+    out_dir: Array,
+    triangles: NDArray[np.intp],
+    *,
+    relief_spec: tuple[float, Array, float],
+) -> Array:
+    """Raise a cut strip along surface normals, blending toward `out_dir` where concave creases would self-cross."""
+    lift, depth, bevel = relief_spec
+    nrm = unit(normals)
+    relief = _safe_crowned_depth(points, nrm, triangles, lift, depth) if bevel > 0.0 else depth
+    cand = np.asarray(points + nrm * (lift + relief)[:, None])
+    if not len(triangles) or (lift == 0.0 and not depth.any()):
+        return cand
+    tris_u32 = triangles.astype(np.uint32)
+    hits_initial = intersecting_faces(cand.astype(np.float32), tris_u32, touch=0.0)["crossing"]
+    if not len(hits_initial):
+        return cand
+    base_n = np.cross(
+        points[triangles[:, 1]] - points[triangles[:, 0]],
+        points[triangles[:, 2]] - points[triangles[:, 0]],
+    )
+    valid = np.linalg.norm(base_n, axis=1) > _SLIVER
+    base_hits = intersecting_faces(points.astype(np.float32), tris_u32, touch=0.0)["crossing"]
+    check = _LiftCheck(triangles, tris_u32, base_n, valid, _pair_set(base_hits))
+    inv, hit_set, new_hits = check.issues(cand)
+    if not new_hits and len(hit_set) <= len(check.base_pairs):
+        return cand
+    best_pos, best_score = cand, (len(hit_set), int(inv.sum()))
+    alpha = np.zeros(len(points), dtype=float)
+    if len(base_hits):
+        alpha[triangles[base_hits.ravel()]] = 1.0
+    for _ in range(_LIFT_GUARD_PASSES):
+        if inv.any():
+            alpha[triangles[inv]] = 1.0
+        if new_hits:
+            alpha[triangles[np.array(new_hits, dtype=np.intp).ravel()]] = 1.0
+        alpha = _smooth_alpha(alpha, triangles, _LIFT_SMOOTH_PASSES)
+        mixed = (1.0 - alpha[:, None]) * nrm + alpha[:, None] * out_dir
+        length = np.linalg.norm(mixed, axis=-1, keepdims=True)
+        u = np.where(length > _SLIVER, np.divide(mixed, length, out=out_dir.copy(), where=length > _SLIVER), out_dir)
+        rel = _safe_crowned_depth(points, u, triangles, lift, depth) if bevel > 0.0 else depth
+        cand = np.asarray(points + u * (lift + rel)[:, None])
+        inv, hit_set, new_hits = check.issues(cand)
+        score = (len(hit_set), int(inv.sum()))
+        if score < best_score:
+            best_pos, best_score = cand, score
+        if not new_hits and len(hit_set) <= len(check.base_pairs) and not inv.any():
+            return cand
+    rel = _safe_crowned_depth(points, out_dir, triangles, lift, depth) if bevel > 0.0 else depth
+    fallback = np.asarray(points + out_dir * (lift + rel)[:, None])
+    inv, hit_set, _ = check.issues(fallback)
+    return fallback if (len(hit_set), int(inv.sum())) < best_score else best_pos
+
+
 @dataclass(frozen=True)
 class Cut:
     """A piece of the skin: its triangles, where its points are on the driver, and where they are in each state."""
@@ -118,6 +217,8 @@ class Cut:
     landed: float = 1.0
     pieces: int = 1
     clearance: float = 0.0
+    driver_triangles: NDArray[np.intp] | None = None
+    broken_at_fold: bool = False
 
     def follow(self, values: Array) -> Array:
         """What the driver's points carry, at each point."""
@@ -132,6 +233,7 @@ class _Soup:
     weights: Array
     along: Array
     x: Array
+    driver_tri: NDArray[np.intp]
 
     def welded(self) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
         """The first corner of each group that is one point, and the group of every corner.
@@ -159,10 +261,15 @@ class _Soup:
             np.einsum("nvk,nkc->nvc", fan, self.weights[piece]),
             np.einsum("nvk,nk->nv", fan, self.along[piece]),
             np.einsum("nvk,nk->nv", fan, self.x[piece]),
+            self.driver_tri[piece],
         )
 
 
-def _compact_mesh(first: NDArray[np.intp], triangles: NDArray[np.intp]) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+def _compact_mesh(
+    first: NDArray[np.intp],
+    triangles: NDArray[np.intp],
+    driver_tri: NDArray[np.intp],
+) -> tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.intp]]:
     """Drop index-degenerate triangles and compact referenced vertex indices."""
     nondeg = (
         (triangles[:, 0] != triangles[:, 1])
@@ -170,10 +277,10 @@ def _compact_mesh(first: NDArray[np.intp], triangles: NDArray[np.intp]) -> tuple
         & (triangles[:, 2] != triangles[:, 0])
     )
     if nondeg.all():
-        return first, triangles
+        return first, triangles, driver_tri
     triangles = triangles[nondeg]
     used, remapped = np.unique(triangles, return_inverse=True)
-    return first[used], remapped.reshape(-1, 3)
+    return first[used], remapped.reshape(-1, 3), driver_tri[nondeg]
 
 
 def _ekey(a: int, b: int) -> tuple[int, int]:
@@ -305,14 +412,14 @@ def _collapse_f32_pass(
     return np.array([topo.find(i) for i in range(len(base_pts))], dtype=np.intp)
 
 
-def _collapse_f32_slivers(
-    first: NDArray[np.intp],
-    triangles: NDArray[np.intp],
+def _collapse_slivers_tracked(
+    mesh: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.intp]],
     base: tuple[Array, Array],
     rest_pts: Array,
     x: Array,
-) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+) -> tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.intp]]:
     """Collapse microscopic edges of triangles that quantize to zero or inverted float32 area without opening seams."""
+    first, triangles, driver_tri = mesh
     base_pts, base_nrm = base
     station_dist = np.abs(x[:, None] - _CROWN_STATIONS[None, :]).min(axis=1)
     for _ in range(_F32_COLLAPSE_PASSES):
@@ -326,8 +433,9 @@ def _collapse_f32_slivers(
             (remapped[:, 0] != remapped[:, 1]) & (remapped[:, 1] != remapped[:, 2]) & (remapped[:, 2] != remapped[:, 0])
         )
         remapped = remapped[nondeg]
+        driver_tri = driver_tri[nondeg]
         if not len(remapped):
-            return first[:0], remapped
+            return first[:0], remapped, driver_tri
         used, compact = np.unique(remapped, return_inverse=True)
         first = first[used]
         triangles = compact.reshape(-1, 3)
@@ -335,7 +443,21 @@ def _collapse_f32_slivers(
         base_nrm = base_nrm[used]
         rest_pts = rest_pts[used]
         station_dist = station_dist[used]
-    return first, triangles
+    return first, triangles, driver_tri
+
+
+def _collapse_f32_slivers(
+    first: NDArray[np.intp],
+    triangles: NDArray[np.intp],
+    base: tuple[Array, Array],
+    rest_pts: Array,
+    x: Array,
+) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+    """Collapse microscopic float32-degenerate edges without opening seams."""
+    out_first, out_tris, _ = _collapse_slivers_tracked(
+        (first, triangles, np.arange(len(triangles), dtype=np.intp)), base, rest_pts, x
+    )
+    return out_first, out_tris
 
 
 class Laid(OnSkin):
@@ -345,8 +467,8 @@ class Laid(OnSkin):
         """The skin under the stroke, a little above it."""
         stroke, surface = self.stroke, self.surface
         band = self.band(stroke.base)
-        soup, landed = self._cut(band)
-        first, triangles = _compact_mesh(*soup.welded())
+        soup, landed, seen_full_pieces = self._cut(band)
+        first, triangles, driver_tri = _compact_mesh(*soup.welded(), soup.driver_tri)
         soup_places = soup.places()
         places = Anchors(*(values[first] for values in (soup_places.points, soup_places.weights)))
         along, x = soup.along.reshape(-1)[first], soup.x.reshape(-1)[first]
@@ -357,16 +479,14 @@ class Laid(OnSkin):
             rest_skin = places.read(surface.at(REST))
             rest_nrm = unit(places.read(surface.normals(REST)))
             rest_preview = rest_skin + rest_nrm * (stroke.lift + depth)[:, None]
-            first, triangles = _collapse_f32_slivers(first, triangles, (base_pts, base_nrm), rest_preview, x)
+            first, triangles, driver_tri = _collapse_slivers_tracked(
+                (first, triangles, driver_tri), (base_pts, base_nrm), rest_preview, x
+            )
             places = Anchors(*(values[first] for values in (soup_places.points, soup_places.weights)))
             along, x = soup.along.reshape(-1)[first], soup.x.reshape(-1)[first]
             depth = profile(stroke.depth, along) * _crown_profile(x, stroke) * (1 - stroke.rear_share)
 
-        def raised(points: Array, normals: Array) -> Array:
-            nrm = unit(normals)
-            relief = _safe_crowned_depth(points, nrm, triangles, stroke.lift, depth) if stroke.bevel > 0.0 else depth
-            return np.asarray(points + nrm * (stroke.lift + relief)[:, None])
-
+        band_out = unit(np.stack([np.interp(along, self.at, c) for c in band.out.T], axis=1))
         drawn = places.read(surface.at(stroke.base))
         flat = self._laid_out(drawn, along, x, band)
         inward = Inward.of(flat[:, :XY] / stroke.spacing, triangles, _rim(triangles, along, x))
@@ -378,14 +498,31 @@ class Laid(OnSkin):
             slid = Anchors(np.arange(len(flat))[:, None], np.ones((len(flat), 1)))
             if name != stroke.base:
                 slid = inward.at(self._share(flat, triangles, (drawn, points)))
-            states[name] = raised(slid.read(points), slid.read(places.read(surface.normals(name))))
+            states[name] = _safe_lift(
+                slid.read(points),
+                slid.read(places.read(surface.normals(name))),
+                unit(slid.read(band_out)),
+                triangles,
+                relief_spec=(stroke.lift, depth, stroke.bevel),
+            )
         normals = (
             np.asarray(vertex_normals(states[REST].astype(np.float32), triangles.astype(np.uint32)), dtype=float)
             if stroke.normals == "geometry"
             else surface.transferred(states[REST], REST)
         )
         pieces = len(np.unique(_parts(len(first), triangles)[triangles[:, 0]]))
-        return Cut(places, triangles, states, np.c_[along, (x + 1) / 2], normals, self.relative(), landed, pieces)
+        return Cut(
+            places,
+            triangles,
+            states,
+            np.c_[along, (x + 1) / 2],
+            normals,
+            self.relative(),
+            landed,
+            pieces,
+            driver_triangles=driver_tri,
+            broken_at_fold=pieces > seen_full_pieces,
+        )
 
     def _laid_out(self, points: Array, along: Array, x: Array, band: Band) -> Array:
         """Points of the skin by how far along the stroke they are, how far off its middle, and how far in front."""
@@ -413,17 +550,24 @@ class Laid(OnSkin):
         share = np.minimum(1.0, (near @ wide[0]) / np.maximum(near @ wide[1], np.finfo(float).tiny))
         return np.interp(flat[:, 0], rows, share)
 
-    def _cut(self, band: Band) -> tuple[_Soup, float]:
-        """The skin seen inside the band, with what folds or turns in from there, and how much of the band is seen."""
-        soup, seen = self._inside(band)
+    def _cut(self, band: Band) -> tuple[_Soup, float, int]:
+        """The skin seen inside the band, with unoccluded walls and unfolding folds, seen share, and base pieces."""
+        soup, seen, out_tri, window = self._inside(band)
         if not seen.any():
             message = "the stroke lies beside the skin or over an opening all the way; draw it on the skin"
             raise ValueError(message)
         first, group = soup.welded()
         nondeg = (group[:, 0] != group[:, 1]) & (group[:, 1] != group[:, 2]) & (group[:, 2] != group[:, 0])
         if not nondeg.all():
-            soup = _Soup(soup.ids[nondeg], soup.weights[nondeg], soup.along[nondeg], soup.x[nondeg])
+            soup = _Soup(
+                soup.ids[nondeg],
+                soup.weights[nondeg],
+                soup.along[nondeg],
+                soup.x[nondeg],
+                soup.driver_tri[nondeg],
+            )
             seen = seen[nondeg]
+            out_tri = out_tri[nondeg]
             if not seen.any():
                 message = "the stroke lies beside the skin or over an opening all the way; draw it on the skin"
                 raise ValueError(message)
@@ -433,11 +577,72 @@ class Laid(OnSkin):
         flat = self._laid_out(points, soup.along.reshape(-1)[first], soup.x.reshape(-1)[first], band)
         seen[seen] = ~_through_a_gap(flat, group[seen], reach)
         landed = float(_areas(flat[group[seen]]).sum()) / float(np.trapezoid(2 * self.half, self.at) * self.length)
-        far = _spread(points, group, np.unique(group[seen]), reach)
-        near = far[group]
+        seen_full_pieces = len(np.unique(_parts(len(first), group)[group[seen, 0]]))
+        bridge = self._unoccluded_walls(soup, seen, out_tri, window) | self._unfolding(soup, seen, out_tri, window)
+        if not bridge.any():
+            found = _Soup(soup.ids[seen], soup.weights[seen], soup.along[seen], soup.x[seen], soup.driver_tri[seen])
+            return found, min(landed, 1.0), seen_full_pieces
+        allowed = seen | bridge
+        sub_group = group[allowed]
+        far = _spread(points, sub_group, np.unique(group[seen]), reach)
+        near = far[sub_group]
         some = near.min(axis=1) < reach
-        found = _Soup(soup.ids[some], soup.weights[some], soup.along[some], soup.x[some])
-        return found.within(reach - near[some]), min(landed, 1.0)
+        found_idx = np.flatnonzero(allowed)[some]
+        found = _Soup(
+            soup.ids[found_idx],
+            soup.weights[found_idx],
+            soup.along[found_idx],
+            soup.x[found_idx],
+            soup.driver_tri[found_idx],
+        )
+        return found.within(reach - near[some]), min(landed, 1.0), seen_full_pieces
+
+    def _unoccluded_walls(
+        self, soup: _Soup, seen: NDArray[np.bool_], out_tri: Array, window: float
+    ) -> NDArray[np.bool_]:
+        """Which unseen triangles are side-facing walls not occluded by skin in front of them."""
+        walls = np.zeros(len(seen), dtype=bool)
+        if seen.all():
+            return walls
+        unseen = np.flatnonzero(~seen)
+        pts = self.surface.at(self.stroke.base)
+        corners = pts[soup.ids[unseen, 0]]
+        face_n = unit(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]))
+        grazing = dot(face_n, out_tri[unseen])[:, 0] >= -_FACES
+        if not grazing.any():
+            return walls
+        cand = unseen[grazing]
+        spots = np.einsum("nvk,nkc->nvc", soup.weights[cand], pts[soup.ids[cand, 0]])
+        vis = self._seen(spots, out_tri[cand], window, nudge=face_n[grazing])
+        walls[cand[vis]] = True
+        return walls
+
+    def _unfolding(self, soup: _Soup, seen: NDArray[np.bool_], out_tri: Array, window: float) -> NDArray[np.bool_]:
+        """Which unseen triangles turn front-facing and unoccluded in at least one other state."""
+        unfolds = np.zeros(len(seen), dtype=bool)
+        other_states = [s for s in (REST, *sorted(self.surface.states)) if s != self.stroke.base]
+        if not other_states or seen.all():
+            return unfolds
+        unseen = np.flatnonzero(~seen)
+        base_pts = self.surface.at(self.stroke.base)
+        for state in other_states:
+            remaining = np.flatnonzero(~unfolds[unseen])
+            if not len(remaining):
+                break
+            pts_s = self.surface.at(state)
+            if np.array_equal(pts_s, base_pts):
+                continue
+            rem_idx = unseen[remaining]
+            corners = pts_s[soup.ids[rem_idx, 0]]
+            face_n = unit(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]))
+            facing = dot(face_n, out_tri[rem_idx])[:, 0] > _FACES
+            if not facing.any():
+                continue
+            cand = rem_idx[facing]
+            spots_s = np.einsum("nvk,nkc->nvc", soup.weights[cand], pts_s[soup.ids[cand, 0]])
+            vis = self._seen(spots_s, out_tri[cand], window, state=state)
+            unfolds[cand[vis]] = True
+        return unfolds
 
     def _candidates(
         self, band: Band, window: float, *, front: bool
@@ -458,8 +663,8 @@ class Laid(OnSkin):
         )
         return skin, shown, faces, row, triangle
 
-    def _inside(self, band: Band) -> tuple[_Soup, NDArray[np.bool_]]:
-        """All skin inside the band, however deep, and which of its triangles are seen."""
+    def _inside(self, band: Band) -> tuple[_Soup, NDArray[np.bool_], Array, float]:
+        """All skin inside the band, however deep, which triangles are seen, their outward vectors, and depth window."""
         front = self.front(self.stroke.base)
         window = _WINDOW[0] * float(self.width.max()) + _WINDOW[1] * self.stroke.spacing
         skin, shown, faces, row, triangle = self._candidates(band, window, front=front)
@@ -500,9 +705,11 @@ class Laid(OnSkin):
             d0_f[keep],
             d1_f[keep],
         )
-        seen = dot(faces[tri_f], out[row_f])[:, 0] > _FACES
+        out_tri = out[row_f]
+        window_eff = np.inf if front else window
+        seen = dot(faces[tri_f], out_tri)[:, 0] > _FACES
         if seen.any():
-            seen[seen] = self._seen(spots[keep][seen], out[row_f][seen], np.inf if front else window)
+            seen[seen] = self._seen(spots[keep][seen], out_tri[seen], window_eff)
         share, lat, hw = evaluator.lateral(fan, row_f, cor_f, d0_f, d1_f)
         d_left, d_right = np.maximum(lat + hw, 0.0), np.maximum(hw - lat, 0.0)
         span = np.maximum(d_left + d_right, np.finfo(float).tiny)
@@ -510,18 +717,28 @@ class Laid(OnSkin):
         i = row_f[:, None]
         along = self.at[i] + (self.at[i + 1] - self.at[i]) * np.clip(share, 0, 1)
         x = 2 * np.clip(over, 0, 1) - 1
-        ids = np.broadcast_to(self.surface.triangles[skin[tri_f]][:, None], fan.shape)
-        return _Soup(ids, fan, along, x), seen
+        driver_tri = skin[tri_f]
+        ids = np.broadcast_to(self.surface.triangles[driver_tri][:, None], fan.shape)
+        return _Soup(ids, fan, along, x, driver_tri), seen, out_tri, window_eff
 
-    def _seen(self, spots: Array, out: Array, window: float) -> NDArray[np.bool_]:
+    def _seen(
+        self,
+        spots: Array,
+        out: Array,
+        window: float,
+        state: str | None = None,
+        *,
+        nudge: Array | None = None,
+    ) -> NDArray[np.bool_]:
         """Which triangles have no other skin in front of all of them, as a lip has over the inside of the mouth."""
         if not len(spots):
             return np.empty(0, dtype=bool)
         middle = spots.mean(axis=1, keepdims=True)
         looks = np.concatenate([middle, spots + (middle - spots) * _INWARD], axis=1)
         ways = np.repeat(out, looks.shape[1], axis=0)
-        points = self.surface.at(self.stroke.base).astype(np.float32)
-        hits = ray_hits(points, self.surface.triangles, looks.reshape(-1, XYZ) + ways * _CLEAR, ways)
+        offset = ways * _CLEAR if nudge is None else (ways + np.repeat(nudge, looks.shape[1], axis=0)) * _CLEAR
+        points = self.surface.at(self.stroke.base if state is None else state).astype(np.float32)
+        hits = ray_hits(points, self.surface.triangles, looks.reshape(-1, XYZ) + offset, ways)
         hidden = np.zeros(len(ways), dtype=bool)
         hidden[hits["ray"][hits["distance"] < window]] = True
         return np.asarray(~hidden.reshape(len(spots), -1).all(axis=1))

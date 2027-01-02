@@ -454,8 +454,30 @@ def render_skill() -> str:
         ),
         (
             "| Give a head eyes | `face.eye_rig(head)` -> `face.eye_layers` with its `face` and `skeleton` -> "
-            "`layer.layer_strip` for lashes on `eye.L.upper`, crease and brow -> `face.eye_gaze(skeleton, expressions, "
-            "blink=0.5)` -> `rig.pose_skeleton` -> `skin.pose_skin` on every part, whose morphs share names |"
+            "`layer.layer_strip` for lashes on `eye.L.upper`, crease and brow (`face.eye_rig`, `face.brow_rig`, "
+            "`face.mouth_rig`, and `expression.expression_bind` write `whole['co_active']` and `whole['arcs']` onto "
+            "the face mesh so `layer_strip` clears combined morphs automatically; for custom morphs pass explicit "
+            "`co_active`/`arcs` or store them in `driver.whole`) -> `face.eye_gaze(skeleton, expressions, blink=0.5)` "
+            "-> `rig.pose_skeleton` -> `skin.pose_skin` on every part, whose morphs share names |"
+        ),
+        (
+            "| UV unwrap, project, pack and bleed | "
+            "`texture.uv_unwrap(mesh, uv='uv')` (uses `edge['seam']`, or pass `seams='named_line'` for a tagged edge "
+            "region) or `texture.uv_project(mesh, mode='ortho', camera=[180, 0], uv='uv')` / `mode='cylindrical', "
+            "axis=[1, 0, 0]` (`texture.uv_sample_roots(curves, surface, uv='uv')` writes `curve_root_uv` from a "
+            "surface) -> `texture.uv_pack_atlas({'a': a, 'b': b}, uv='uv')` (validates names in "
+            "`docks`/`weights`/`pinned`/`udim`/`stack`) -> `texture.uv_bleed(image, mesh, bleed_px=4, uv='uv')` |"
+        ),
+        (
+            "| Paint decals or draw surface strips from any view | "
+            "Pick `cam = [yaw, pitch]` (degrees, e.g. `[180, 0]` for back; view coords project from world origin "
+            "onto camera `(right, up)`) or `kata.orbit_camera(...)` / `picture.camera`: "
+            "`texture.paint(mesh, svg=svg, camera=cam, mirror=True, uv='uv')` for soft SVG decals (orthographic or "
+            "perspective; auto-centers mirroring on shifted meshes, or set `mirror_center` with `mirror=True`), or "
+            "`layer.layer_strip(mesh, strokes={'trim': {'points': [...], 'width': 0.002}}, camera=cam, mirror=True)` "
+            "for crisp strips (orthographic `camera`, or 3D `[x, y, z]` points; reads `driver.whole['co_active']` / "
+            "`whole['arcs']` automatically when present, or pass `co_active`/`arcs` with `on`/`poses`); check "
+            "`report['self_folds']` separately from `report['driver_overlaps']` |"
         ),
         (
             "| See how far in or out of a reference | "

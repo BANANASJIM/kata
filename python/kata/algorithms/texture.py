@@ -26,8 +26,9 @@ from kata.core.arguments import (
     real,
     reals,
 )
-from kata.core.value import Geometry, Image
+from kata.core.value import Data, Geometry, Image
 from kata.geometry import transfer
+from kata.kernels import camera as camera_kernel
 from kata.kernels import native
 from kata.kernels import uv as uv_kernels
 from kata.kernels.color import linear_to_srgb, srgb_to_linear
@@ -475,7 +476,7 @@ _UNIT = 1000.0
 def _upright(elements: str) -> str:
     """SVG elements with y up whose text and pictures are not on their heads for it."""
     if "<svg" in elements:
-        message = "give the elements that go inside an <svg>, with coordinates in metres of the head, y up"
+        message = "give the elements that go inside an <svg>, with coordinates in metres of the view, y up"
         raise ValueError(message)
     try:
         root = ET.fromstring(f'<g xmlns:xlink="http://www.w3.org/1999/xlink">{elements}</g>')  # noqa: S314
@@ -522,48 +523,138 @@ def _sampled(picture: NDArray[np.uint8], at: NDArray[np.float64]) -> NDArray[np.
     return out
 
 
-class _Drawing:
-    """SVG elements laid on a surface from the front."""
+_PERSP_DEPTH_EPS = 1e-6
+_UNIT_EPS = 1e-12
 
-    def __init__(
+
+class _Drawing:
+    """SVG elements laid on a surface from a camera view."""
+
+    def __init__(  # noqa: PLR0913
         self,
         points: NDArray[np.float64],
         faces: NDArray[Any],
-        facing: NDArray[np.float64],
+        normals: NDArray[np.float64],
         elements: str,
+        frame: camera_kernel.ViewFrame,
         *,
         mirror: bool,
+        mirror_center: float | None,
     ) -> None:
-        self.points, self.faces, self.facing, self.elements, self.mirror = points, faces, facing, elements, mirror
-        self.low, self.high = points[:, :2].min(axis=0), points[:, :2].max(axis=0)
+        self.points = frame.to_local(points)
+        self.faces = faces
+        self.elements = elements
+        self.mirror = mirror
+        self.mirror_sign = 1.0
+        local_nrm = frame.to_local(normals)
+        if frame.eye is None:
+            self.eye: NDArray[np.float64] | None = None
+            self.plane_depth = 0.0
+            self.facing = local_nrm[:, 2]
+            self.low, self.high = self.points[:, :2].min(axis=0), self.points[:, :2].max(axis=0)
+        else:
+            self.eye = frame.to_local(frame.eye)
+            depth = self.eye[2] - self.points[:, 2]
+            ahead = depth > _PERSP_DEPTH_EPS
+            self.plane_depth = (
+                frame.plane_depth
+                if frame.plane_depth is not None
+                else max(float(np.median(depth[ahead])) if ahead.any() else 1.0, _PERSP_DEPTH_EPS)
+            )
+            delta = self.eye - self.points
+            dist = np.linalg.norm(delta, axis=1, keepdims=True)
+            to_eye = np.divide(delta, dist, out=np.zeros_like(delta), where=dist > _UNIT_EPS)
+            self.facing = np.where(ahead, (local_nrm * to_eye).sum(axis=1), -1.0)
+            if ahead.any():
+                proj = self._project_uv(self.points[ahead])[0]
+                self.low, self.high = proj.min(axis=0), proj.max(axis=0)
+            else:
+                self.low, self.high = np.zeros(2, dtype=np.float64), np.zeros(2, dtype=np.float64)
+        if mirror_center is not None:
+            self.center = float(mirror_center)
+        elif self.low[0] < 0.0 < self.high[0]:
+            self.center = 0.0
+        else:
+            self.center = 0.5 * float(self.low[0] + self.high[0])
 
-    def _hits(self, start: NDArray[np.float64], way: float) -> dict[str, Any]:
-        ways = np.tile([0.0, 0.0, way], (len(start), 1))
-        return native.ray_hits(self.points.astype(np.float32), self.faces, start, ways)
+    def _project_uv(self, local_pts: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+        if self.eye is None:
+            return local_pts[:, :2], np.ones(len(local_pts), dtype=bool)
+        depth = self.eye[2] - local_pts[:, 2]
+        ahead = depth > _PERSP_DEPTH_EPS
+        scale = self.plane_depth / np.where(ahead, depth, 1.0)
+        uv = self.eye[:2] + (local_pts[:, :2] - self.eye[:2]) * scale[:, None]
+        return uv, ahead
 
-    def landed(self) -> tuple[float, float]:
-        """How much of the drawing lies on the surface where that is seen and faces the front, and how much is left out.
+    def _hits_from_view(self, x: NDArray[np.float64], y: NDArray[np.float64]) -> dict[str, Any]:
+        if self.eye is None:
+            starts = np.c_[x, y, np.full(len(x), float(self.points[:, 2].max()) + 1.0)]
+            ways = np.tile([0.0, 0.0, -1.0], (len(x), 1))
+            return native.ray_hits(self.points.astype(np.float32), self.faces, starts, ways)
+        target = np.c_[x, y, np.full(len(x), float(self.eye[2]) - self.plane_depth)]
+        delta = target - self.eye
+        ways = delta / np.linalg.norm(delta, axis=1, keepdims=True)
+        starts = np.broadcast_to(self.eye, target.shape).copy()
+        return native.ray_hits(self.points.astype(np.float32), self.faces, starts, ways)
 
-        With `mirror` the right side is left out, unless it is drawn as the left one.
-        """
-        reach = _AROUND * float((self.high - self.low).max()) / 2
-        middle = np.array([0.0 if self.mirror else (self.low[0] + self.high[0]) / 2, (self.low[1] + self.high[1]) / 2])
+    def _occluded(self, place: NDArray[np.float64]) -> NDArray[np.intp]:
+        if self.eye is None:
+            ways = np.tile([0.0, 0.0, 1.0], (len(place), 1))
+            offset = np.array([0.0, 0.0, _CLEAR_M], dtype=np.float64)
+            hits = native.ray_hits(self.points.astype(np.float32), self.faces, place + offset, ways)
+            return np.unique(hits["ray"]).astype(np.intp)
+        delta = self.eye - place
+        dist = np.linalg.norm(delta, axis=1)
+        to_eye = delta / np.maximum(dist[:, None], _UNIT_EPS)
+        hits = native.ray_hits(self.points.astype(np.float32), self.faces, place + to_eye * _CLEAR_M, to_eye)
+        rays = hits["ray"]
+        blocked = rays[hits["distance"] < dist[rays] - 2.0 * _CLEAR_M]
+        return np.unique(blocked).astype(np.intp)
+
+    def landed(self) -> tuple[float, float, float | None]:
+        """Visible landing share (both sides when mirrored), dropped mirror-side share, and mirrored-side share."""
+        span = float((self.high - self.low).max())
+        if span <= 0.0 and not (self.facing > _FACING[0]).any():
+            return 0.0, 0.0, (0.0 if self.mirror else None)
+        reach = _AROUND * max(span, 1e-6) / 2
+        if self.mirror:
+            u_half = max(abs(float(self.low[0]) - self.center), abs(float(self.high[0]) - self.center))
+            reach = max(reach, _AROUND * max(u_half, 1e-6))
+        middle = np.array(
+            [self.center if self.mirror else (self.low[0] + self.high[0]) / 2, (self.low[1] + self.high[1]) / 2]
+        )
         picture, scale = _front_drawing(self.elements, middle - reach, middle + reach, 1e-12, _LOOKED)
         amount = picture[..., _RGB_CHANNELS].astype(float)
         if not (total := float(amount.sum())):
-            return 0.0, 0.0
+            return 0.0, 0.0, (0.0 if self.mirror else None)
         out = 0.0
         if self.mirror:
-            right = amount[:, : amount.shape[1] // 2]
-            out = float(np.maximum(right - amount[:, ::-1][:, : amount.shape[1] // 2], 0).sum()) / total
-            amount[:, : amount.shape[1] // 2] = 0
+            half = amount.shape[1] // 2
+            neg = amount[:, :half]
+            pos = amount[:, half:]
+            if float(pos.sum()) == 0.0 and float(neg.sum()) > 0.0:
+                self.mirror_sign = -1.0
+            else:
+                self.mirror_sign = 1.0
+                out = float(np.maximum(neg - amount[:, ::-1][:, :half], 0).sum()) / total
+                amount[:, :half] = 0
         rows, columns = np.nonzero(amount)
         x, y = middle[0] - reach + (columns + 0.5) / scale, middle[1] + reach - (rows + 0.5) / scale
-        hits = self._hits(np.c_[x, y, np.full(len(x), self.points[:, 2].max() + 1.0)], -1.0)
-        order = np.lexsort((hits["distance"], hits["ray"]))
-        ray, first = np.unique(hits["ray"][order], return_index=True)
-        good = ray[self.facing[self.faces[hits["triangle_row"][order[first]]]].mean(axis=1) > _FACING[0]]
-        return float(amount[rows[good], columns[good]].sum() / max(float(amount.sum()), 1.0)), out
+        weights = amount[rows, columns]
+        denom = max(float(weights.sum()), 1.0)
+
+        def _hit_share(xs: NDArray[np.float64], ys: NDArray[np.float64]) -> float:
+            hits = self._hits_from_view(xs, ys)
+            order = np.lexsort((hits["distance"], hits["ray"]))
+            ray, first = np.unique(hits["ray"][order], return_index=True)
+            good = ray[self.facing[self.faces[hits["triangle_row"][order[first]]]].mean(axis=1) > _FACING[0]]
+            return float(weights[good].sum() / denom)
+
+        primary = _hit_share(x, y)
+        if not self.mirror:
+            return primary, out, None
+        mirrored = _hit_share(2.0 * self.center - x, y)
+        return 0.5 * (primary + mirrored), out, mirrored
 
     def on(
         self, geometry: Geometry, uvs: NDArray[Any], mask: NDArray[np.bool_] | None, size: tuple[int, int]
@@ -584,28 +675,48 @@ class _Drawing:
             message = "the region has no faces to paint"
             raise ValueError(message)
         taken = baked(every, 0)[:, 4] > 0
-        picture, scale = _front_drawing(self.elements, self.low - _DRAWN, self.high + _DRAWN, _DRAWN, _DRAWN_MOST)
+        if self.mirror:
+            u_half = max(abs(float(self.low[0]) - self.center), abs(float(self.high[0]) - self.center))
+            box_lo = np.array([self.center - u_half - _DRAWN, float(self.low[1]) - _DRAWN], dtype=np.float64)
+            box_hi = np.array([self.center + u_half + _DRAWN, float(self.high[1]) + _DRAWN], dtype=np.float64)
+        else:
+            box_lo = self.low - _DRAWN
+            box_hi = self.high + _DRAWN
+        picture, scale = _front_drawing(self.elements, box_lo, box_hi, _DRAWN, _DRAWN_MOST)
         color = np.zeros((size[0] * size[1], _RGBA_CHANNELS), dtype=np.float32)
-        left = self.points[corners[own]][..., 0].mean(axis=1) > 0
-        sides = [own[side] for side in (left, ~left) if side.any()]
+        tri_uv = self._project_uv(self.points[corners[own]].mean(axis=1))[0]
+        positive = tri_uv[:, 0] > self.center
+        sides = [own[side] for side in (positive, ~positive) if side.any()]
         covered = [baked(tris, 0)[:, 4] > 0 for tris in sides]
         for tris, inside in zip(sides, covered, strict=True):
             # Past the edge of an island, but not into the next one.
             texels = baked(tris, _BLEED)
             rows = np.flatnonzero((texels[:, 4] > 0) & (inside | ~taken) & (texels[:, 3] > _FACING[0]))
-            found = self._seen(texels[rows], picture, scale)
+            found = self._seen(texels[rows], picture, scale, (box_lo, box_hi))
             stronger = found[:, _RGB_CHANNELS] > color[rows, _RGB_CHANNELS]
             color[rows[stronger]] = found[stronger]
         both = float(np.logical_and.reduce(covered).sum()) if len(covered) > 1 else 0.0
         return color, both > _SHARED * min(float(one.sum()) for one in covered)
 
-    def _seen(self, texels: NDArray[np.float32], picture: NDArray[np.uint8], scale: float) -> NDArray[np.float32]:
+    def _seen(
+        self,
+        texels: NDArray[np.float32],
+        picture: NDArray[np.uint8],
+        scale: float,
+        box: tuple[NDArray[np.float64], NDArray[np.float64]],
+    ) -> NDArray[np.float32]:
+        box_lo, box_hi = box
         place = texels[:, :3].astype(np.float64)
-        across = np.abs(place[:, 0]) if self.mirror else place[:, 0]
-        at = np.c_[across - (self.low[0] - _DRAWN), self.high[1] + _DRAWN - place[:, 1]] * scale
+        uv_plane, ahead = self._project_uv(place)
+        across = (
+            self.center + self.mirror_sign * np.abs(uv_plane[:, 0] - self.center) if self.mirror else uv_plane[:, 0]
+        )
+        at = np.c_[across - box_lo[0], box_hi[1] - uv_plane[:, 1]] * scale
         color = _sampled(picture, at)
+        color[~ahead] = 0
         drawn = np.flatnonzero(color[:, _RGB_CHANNELS] > 0)
-        color[drawn[np.unique(self._hits(place[drawn] + [0.0, 0.0, _CLEAR_M], 1.0)["ray"])]] = 0
+        if len(drawn):
+            color[drawn[self._occluded(place[drawn])]] = 0
         ease = np.clip((texels[:, 3] - _FACING[0]) / (_FACING[1] - _FACING[0]), 0, 1)
         return np.asarray(color * (ease * ease * (3 - 2 * ease))[:, None], dtype=np.float32)
 
@@ -621,6 +732,32 @@ def _ground(base: Image | Sequence[float] | None, width: int, height: int) -> tu
     return _solid_pixels(width, height, solid, "srgb"), "srgb"
 
 
+def _paint_warnings(
+    landed: float,
+    out: float,
+    mirrored_landed: float | None,
+    drawing: _Drawing,
+    *,
+    shared: bool,
+) -> list[str]:
+    warnings = []
+    if landed < _LANDED:
+        warnings.append(f"only {landed:.0%} of the drawing lands on visible surface in this view")
+    if mirrored_landed is not None and mirrored_landed < _LANDED:
+        warnings.append(
+            f"only {mirrored_landed:.0%} of the mirrored side lands on visible surface across "
+            f"mirror_center={drawing.center:.3g}; pass mirror_center=... if the mesh is not centered there"
+        )
+    if out > _SHARED:
+        warnings.append(
+            f"{out:.0%} of the drawing is on the opposite side of mirror_center={drawing.center:.3g} and left out, "
+            "since mirror copies the primary side"
+        )
+    if shared and not drawing.mirror:
+        warnings.append("both sides share their UVs, so what is drawn on one shows on the other too")
+    return warnings
+
+
 @register(id="paint")
 def paint(  # noqa: PLR0913
     geometry: Geometry,
@@ -628,28 +765,35 @@ def paint(  # noqa: PLR0913
     svg: str,
     base: Image | Sequence[float] | None = None,
     state: str | Mapping[str, float] | None = None,
+    camera: Data | Mapping[str, Any] | Sequence[float] | None = None,
     mirror: bool = False,
+    mirror_center: Finite | None = None,
     region: str | None = None,
     width: PositiveInt | None = None,
     height: PositiveInt | None = None,
     uv: str = "uv",
 ) -> tuple[Image, dict[str, Any]]:
-    """Paint makeup on a face as it looks from the front: eyeshadow, blush, lip colour, freckles, a tattoo.
+    """Paint SVG graphics onto a surface from any camera view: makeup, blush, lip colour, freckles, decals, tattoos.
 
-    `svg` is what goes inside an `<svg>`, drawn over the front view in metres, y up and x above 0 on the character's
-    left, as `layer_strip` takes its points: `<circle cx=".03" cy=".05" r=".008" fill="#e8605a"/>`. The grid of
-    `kata.render(..., look={"grid": True})` counts millimetres; put `<g transform="scale(.001)">` around what is
-    written in those. The result is a picture for the UVs of the geometry, for `open_pbr.base_color`: over `base`, a
-    picture or an sRGB colour, or transparent without one. The drawing goes on what faces the front and is seen from
-    there, and fades out where the surface turns away.
+    `svg` is what goes inside an `<svg>`, drawn over the `camera` view in metres with view coordinates `(cx, cy)`
+    projected from the world origin onto camera `(right, up)` (y up, matching
+    `kata.render(..., camera=camera, look={"grid": True})`, so in a back `[180, 0]` view `right = -X` regardless of
+    an `orbit_camera` target): `<circle cx=".03" cy=".05" r=".008" fill="#e8605a"/>`. Put
+    `<g transform="scale(.001)">` around coordinates written in millimetres. `camera` defaults to the front (`+Z`)
+    view and accepts `[yaw, pitch]` (degrees), a camera-from direction `[x, y, z]` (e.g. `[0, 0, -1]` for back),
+    `orbit_camera(...)`, or `picture.camera` (orthographic or perspective). The result is a picture for
+    `geometry.corner[uv]`, for `open_pbr.base_color`: over `base`, a picture or an sRGB colour, or transparent
+    without one. The drawing goes on what faces and is seen from the camera, and fades out where the surface turns
+    away.
 
-    `state` paints on the geometry in one of its states: `"eye.blink"` for eyeshadow, which then lies right on the shut
-    lid and folds away with it when the eye opens, or several by weight, `{"eye.blink": 0.5}`. `mirror` draws what is on
-    the character's left on the right too. `region` keeps to one region of faces, such as `lips`. The picture is as
-    large as `base`, or 2048 pixels each way.
+    `state` paints on the geometry in one of its morph states (or a weighted mapping of states), so the drawing moves
+    with the surface when that morph changes. `mirror` reflects the drawn side across `mirror_center` (defaulting to
+    `0` when the mesh straddles `0` in the view, otherwise the mesh's horizontal centre in the view), working whether
+    the drawing is on the positive or negative side. `region` keeps to one region of faces. The picture is as large as
+    `base`, or 2048 pixels each way.
 
-    The report has `landed`, how much of the drawing is on the surface, 0 to 1, whatever the `region`. A warning says
-    when that is little.
+    The report has `landed`, how much of the drawing is on visible surface, 0 to 1, whatever the `region`. A warning
+    says when that is little.
 
     See also: `layer.layer_strip` for lines with an edge, `image_composite` to put several on one another.
 
@@ -661,6 +805,9 @@ def paint(  # noqa: PLR0913
     >>> image.pixels[10, 30].tolist(), image.pixels[30, 30].tolist()
     ([255, 0, 0, 255], [255, 255, 255, 255])
     """
+    if mirror_center is not None and not mirror:
+        message = "mirror_center requires mirror=True"
+        raise ValueError(message)
     size = base.pixels.shape[1::-1] if isinstance(base, Image) else (_PAINTED, _PAINTED)
     width, height = (own if given is None else given for own, given in zip(size, (width, height), strict=True))
     if 0 in size:
@@ -673,16 +820,15 @@ def paint(  # noqa: PLR0913
     faces = packing.triangles(geometry)
     normals = np.asarray(native.vertex_normals(points.astype(np.float32), faces), dtype=np.float64)
     mask = _region_face_mask(geometry, region)
-    drawing = _Drawing(points, faces, normals[:, 2], _upright(svg), mirror=mirror)
-    landed, out = drawing.landed()
+    frame = _camera_frame(camera)
+    drawing = _Drawing(points, faces, normals, _upright(svg), frame, mirror=mirror, mirror_center=mirror_center)
+    landed, out, mirrored_landed = drawing.landed()
     if not landed:
-        low, high = points[:, :2].min(axis=0), points[:, :2].max(axis=0)
+        low, high = drawing.low, drawing.high
         message = (
-            f"the drawing falls on no surface that faces the front. This geometry is seen from x {low[0]:.3g} to "
-            f"{high[0]:.3g} and y {low[1]:.3g} to {high[1]:.3g} metres"
-            + (", and drawn from x 0 up with mirror" if mirror else "")
-            + '. Over an open eye there is none: draw in a state such as "eye.blink". Around what is written in '
-            'millimetres put <g transform="scale(.001)">'
+            f"the drawing falls on no surface visible in this view. This geometry spans {low[0]:.3g} to {high[0]:.3g} "
+            f"horizontally and {low[1]:.3g} to {high[1]:.3g} vertically in metres. Over an opening, paint in a closed "
+            'morph state via state=...; for coordinates in millimetres wrap in <g transform="scale(.001)">'
         )
         raise ValueError(message)
     color, shared = drawing.on(geometry, _uv_array(geometry, uv), mask, (width, height))
@@ -691,16 +837,7 @@ def paint(  # noqa: PLR0913
         message = f"nothing of the drawing is on region {region!r}"
         raise ValueError(message)
     report: dict[str, Any] = {"landed": round(landed, 4)}
-    warnings = []
-    if landed < _LANDED:
-        warnings.append(f"only {landed:.0%} of the drawing is on the surface where it is seen from the front")
-    if out > _SHARED:
-        warnings.append(
-            f"{out:.0%} of the drawing is at x below 0 and left out, since mirror draws the left side twice"
-        )
-    if shared and not mirror:
-        warnings.append("left and right share their UVs, so what is drawn on one shows on the other too")
-    if warnings:
+    if warnings := _paint_warnings(landed, out, mirrored_landed, drawing, shared=shared):
         report["warnings"] = warnings
     rgb = linear_to_srgb(color[seen, :_RGB_CHANNELS] / color[seen, _RGB_CHANNELS:])
     strokes = _from_unit_float(np.c_[rgb, color[seen, _RGB_CHANNELS:]], np.dtype(np.uint8))
@@ -781,18 +918,19 @@ def uv_bleed(
     image: Image,
     geometry: Geometry,
     *,
-    pixels: NonNegativeInt = 8,
+    bleed_px: NonNegativeInt = 8,
     stitch_seams: bool = True,
-    uv_set: str = "uv",
+    uv: str = "uv",
 ) -> tuple[Image, dict[str, Any]]:
     """Add padding round the UV islands of a texture, so that no dark or colored lines show at the seams.
 
     Dilate UV island boundaries into empty gutters and optionally sample across 3D welded seams.
 
-    Rasterizes the island mask from `geometry.corner[uv_set]`, dilates island pixels outward by `pixels`
+    Rasterizes the island mask from `geometry.corner[uv]`, dilates island pixels outward by `bleed_px`
     via exact Voronoi copy, and when `stitch_seams=True` samples across corresponding 3D welded seam edges
     into opposing island gutters to prevent seam lines under mipmapping. Preserves `image.colorspace`,
-    dtype (`uint8`, `uint16` or `float32`) and channel count.
+    dtype (`uint8`, `uint16` or `float32`) and channel count. Returns `(Image, report)` with `bleed_px`,
+    `stitch_seams`, `seam_edges`, `dilated_pixels`, `stitched_pixels`, `uv`, and `warnings`.
 
     >>> import numpy as np
     >>> from kata.core.value import Geometry, Image
@@ -801,12 +939,12 @@ def uv_bleed(
     ... )
     >>> px = np.zeros((4, 4, 3), dtype=np.uint8)
     >>> px[1:3, 1:3] = [255, 10, 20]
-    >>> out, report = uv_bleed(Image(px, "srgb"), g, pixels=2)
+    >>> out, report = uv_bleed(Image(px, "srgb"), g, bleed_px=2)
     >>> out.pixels[0, 0].tolist(), out.pixels.dtype.name, report["dilated_pixels"] > 0
     ([255, 10, 20], 'uint8', True)
     """
     _IMAGE_COLORSPACE.check("image colorspace", image.colorspace)
-    _check_uv_set_name(uv_set)
+    _check_uv_name(uv)
     arr = image.pixels
     if arr.ndim not in (_NDIM_2D, _NDIM_3D):
         message = f"image needs shape (H, W) or (H, W, C); got {arr.shape}"
@@ -821,7 +959,7 @@ def uv_bleed(
     if 0 in arr.shape[:2]:
         message = "image must have nonempty pixel dimensions"
         raise ValueError(message)
-    uvs = _uv_array(geometry, uv_set)
+    uvs = _uv_array(geometry, uv)
     tris = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], None)
     bled, report = uv_kernels.uv_bleed_seams(
         arr.astype(np.float32),
@@ -829,10 +967,10 @@ def uv_bleed(
         geometry.face["size"],
         geometry.corner["point"],
         uvs,
-        radius=pixels,
+        radius=bleed_px,
         stitch_seams=stitch_seams,
     )
-    report["uv_set"] = uv_set
+    report["uv"] = uv
     return Image(_restore_bleed_dtype(bled, arr.dtype), image.colorspace), report
 
 
@@ -1121,9 +1259,9 @@ def _geometry_regions(geometry: Geometry) -> dict[str, NDArray[np.bool_]]:
     }
 
 
-def _check_uv_set_name(uv_set: str) -> None:
-    if not uv_set or uv_set == "point":
-        message = f"uv_set must be a non-empty corner column name other than 'point', got {uv_set!r}"
+def _check_uv_name(uv: str) -> None:
+    if not uv or uv == "point":
+        message = f"uv must be a non-empty corner column name other than 'point', got {uv!r}"
         raise ValueError(message)
 
 
@@ -1266,7 +1404,7 @@ def uv_unwrap(  # noqa: PLR0913
     equalize_scale: bool = True,
     iterations: NonNegativeInt = 20,
     grid_size: _GridSize = 512,
-    uv_set: str = "uv",
+    uv: str = "uv",
     fill_holes: bool | str | Sequence[str] = False,
     straighten_seams: bool | str | Sequence[str | Sequence[int]] = False,
     align_axis: Sequence[float] | str | None = None,
@@ -1288,16 +1426,16 @@ def uv_unwrap(  # noqa: PLR0913
     polylines straight with flip-free Symmetric Dirichlet relaxation (compatible with interior extraordinary poles);
     `symmetric=True` enforces bilateral mirror symmetry about `u = 0.5` (`.L` on `u > 0.5`, `.R` mirrored on
     `u < 0.5`). Preserves polygons (quads and ngons) and all upstream columns bit-for-bit, modifying only
-    `corner[uv_set]` (dropping stale `corner["tangent"]` when replacing primary `uv`, and updating `edge["seam"]` when
+    `corner[uv]` (dropping stale `corner["tangent"]` when replacing primary `uv`, and updating `edge["seam"]` when
     explicit `seams` are supplied).
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
     >>> unwrapped, report = uv_unwrap(g)
-    >>> report["islands"], report["flipped_triangles"], report["uv_set"]
+    >>> report["islands"], report["flipped_triangles"], report["uv"]
     (1, 0, 'uv')
     """
-    _check_uv_set_name(uv_set)
+    _check_uv_name(uv)
 
     fill_flag, allowed_hole_edges = _resolve_fill_holes(geometry, fill_holes=fill_holes)
     straighten_all, straighten_edges = _resolve_straighten_seams(geometry, straighten_seams=straighten_seams)
@@ -1332,8 +1470,8 @@ def uv_unwrap(  # noqa: PLR0913
             iterations=iterations,
             grid_size=grid_size,
         )
-        report["uv_set"] = uv_set
-        out = _replace_uv(geometry, {uv_set: uvs}, edge_updates or None)
+        report["uv"] = uv
+        out = _replace_uv(geometry, {uv: uvs}, edge_updates or None)
         return out, report
 
     point_ids = (
@@ -1365,8 +1503,8 @@ def uv_unwrap(  # noqa: PLR0913
         seam_edges=seam_pairs,
         options=options,
     )
-    report["uv_set"] = uv_set
-    out = _replace_uv(geometry, {uv_set: uvs}, edge_updates or None)
+    report["uv"] = uv
+    out = _replace_uv(geometry, {uv: uvs}, edge_updates or None)
     return out, report
 
 
@@ -1383,7 +1521,7 @@ def uv_pack_atlas(  # noqa: PLR0913
     stack: Literal["mirror"] | Sequence[Sequence[str]] | None = None,
     stack_offset_u: _TileOffset = 0.0,
     udim: Mapping[str, int] | None = None,
-    uv_set: str = "uv",
+    uv: str = "uv",
     grid_size: _GridSize = 512,
     **more_parts: Geometry,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
@@ -1394,8 +1532,9 @@ def uv_pack_atlas(  # noqa: PLR0913
     Each tile uses a common texel-density scale multiplied by per-part or per-region `weights`.
     Dock boxes `[u0, v0, u1, v1]` are tile-local. Split continuous UV islands before assigning them to
     different docks, tiles or density weights. Pinned islands keep their corner coordinates unless
-    `udim` assigns a different tile, in which case only the integer offset changes. Unintended overlaps
-    within or between islands, insufficient clearance and zero-area UV islands raise `ValueError`.
+    `udim` assigns a different tile, in which case only the integer offset changes. Unknown part or
+    face-region names in `docks`, `weights`, `pinned`, `udim`, or `stack`, as well as unintended overlaps
+    within or between islands, insufficient clearance, and zero-area UV islands, raise `ValueError`.
 
     With `symmetric=True`, movable `.L`/`.R` or `_L`/`_R` pairs share a vertical origin and mirrored inner
     edges across tile-local U = 0.5, even when their dimensions differ. Both must be in the same tile.
@@ -1415,7 +1554,7 @@ def uv_pack_atlas(  # noqa: PLR0913
     >>> report["overlaps"], report["min_gap"] >= 0.01, sorted(packed)
     (0, True, ['a', 'b'])
     """
-    _check_uv_set_name(uv_set)
+    _check_uv_name(uv)
     stack_mirrors, stack_groups = _normalize_stack_spec(stack)
     norm_stack: str | Sequence[Sequence[str]] | None = "mirror" if stack_mirrors else stack_groups
 
@@ -1445,7 +1584,7 @@ def uv_pack_atlas(  # noqa: PLR0913
         if not isinstance(geom, Geometry):
             message = f"parts[{name!r}] must be a Geometry, got {type(geom).__name__}"
             raise TypeError(message)
-        uvs = _uv_array(geom, uv_set)
+        uvs = _uv_array(geom, uv)
         part_meshes[name] = (
             np.asarray(geom.point["position"], dtype=np.float64),
             np.asarray(geom.face["size"], dtype=np.int64),
@@ -1473,8 +1612,8 @@ def uv_pack_atlas(  # noqa: PLR0913
         udim=norm_udim,
         grid_size=grid_size,
     )
-    report["uv_set"] = uv_set
-    updated = {name: _replace_uv(geom, {uv_set: out_uvs[name]}) for name, geom in combined.items()}
+    report["uv"] = uv
+    updated = {name: _replace_uv(geom, {uv: out_uvs[name]}) for name, geom in combined.items()}
     return updated, report
 
 
@@ -1482,7 +1621,7 @@ def uv_pack_atlas(  # noqa: PLR0913
 def uv_pack(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    uv_set: str = "uv",
+    uv: str = "uv",
     region_weights: Mapping[str, Positive] | None = None,
     margin: _Margin = 0.004,
     rotation: _Rotation = "cardinal",
@@ -1497,7 +1636,7 @@ def uv_pack(  # noqa: PLR0913
 
     Pack existing UV islands using the 64-bit concave `BitCanvas` packer with region weights, UDIM, and stacking.
 
-    Extracts UV-connected islands from `corner[uv_set]`, optionally applies pre-pack alignment (`align`), scales
+    Extracts UV-connected islands from `corner[uv]`, optionally applies pre-pack alignment (`align`), scales
     islands by per-region texel density weights (`region_weights`) and/or `target_texel_density`, and packs exact
     concave footprints into `[0, 1]^2` (or multi-tile UDIM `[0, 1]x[0, 1], [1, 2]x[0, 1], ...` when `udim=True`).
     Pass `stack="mirror"` to pair `.L`/`.R` regions or X=0 mirror islands onto shared UV footprints, or explicit
@@ -1511,9 +1650,9 @@ def uv_pack(  # noqa: PLR0913
     >>> report["islands"], report["flipped_triangles"], report["udim_tiles"]
     (1, 0, 1)
     """
-    _check_uv_set_name(uv_set)
+    _check_uv_name(uv)
     stack_mirrors, stack_groups = _normalize_stack_spec(stack)
-    uvs_in = _uv_array(geometry, uv_set)
+    uvs_in = _uv_array(geometry, uv)
     regions = _geometry_regions(geometry)
     norm_weights = _normalize_region_weights(region_weights, regions)
     uvs_out, report = native.uv_pack(
@@ -1533,8 +1672,8 @@ def uv_pack(  # noqa: PLR0913
         stack_groups=stack_groups,
         stack_offset_u=stack_offset_u,
     )
-    report["uv_set"] = uv_set
-    return _replace_uv(geometry, {uv_set: uvs_out}), report
+    report["uv"] = uv
+    return _replace_uv(geometry, {uv: uvs_out}), report
 
 
 @register(id="uv_rectify")
@@ -1542,7 +1681,7 @@ def uv_rectify(  # noqa: PLR0913
     geometry: Geometry,
     *,
     region: str | None = None,
-    uv_set: str = "uv",
+    uv: str = "uv",
     axis: Literal["longest", "3d_y", "edge_loop"] = "longest",
     spacing: Literal["arc_length", "uniform"] = "arc_length",
     preserve_aspect: bool = True,
@@ -1552,7 +1691,7 @@ def uv_rectify(  # noqa: PLR0913
 
     Straighten curved quad strips or grids into axis-aligned UV rectangles using deterministic BFS arc length.
 
-    Optional `region` restricts rectification to one named face region while preserving existing `corner[uv_set]`
+    Optional `region` restricts rectification to one named face region while preserving existing `corner[uv]`
     values on unselected faces. Explicitly handles tapered triangle tips attached to quad strips when
     `handle_tri_tips=True`.
 
@@ -1566,10 +1705,10 @@ def uv_rectify(  # noqa: PLR0913
     >>> report["rectified_quads"], report["flipped_triangles"]
     (2, 0)
     """
-    _check_uv_set_name(uv_set)
+    _check_uv_name(uv)
 
     face_mask = _region_face_mask(geometry, region)
-    existing_uvs = _uv_array(geometry, uv_set) if uv_set in geometry.corner else None
+    existing_uvs = _uv_array(geometry, uv) if uv in geometry.corner else None
     seam_pairs = _existing_seam_pairs(geometry)
     seam_array = np.asarray(sorted(seam_pairs), dtype=np.uint32) if seam_pairs else None
     uvs_out, report = native.uv_rectify(
@@ -1584,13 +1723,19 @@ def uv_rectify(  # noqa: PLR0913
         preserve_aspect=preserve_aspect,
         handle_tri_tips=handle_tri_tips,
     )
-    report["uv_set"] = uv_set
-    return _replace_uv(geometry, {uv_set: uvs_out}), report
+    report["uv"] = uv
+    return _replace_uv(geometry, {uv: uvs_out}), report
+
+
+def _camera_frame(camera: Data | Mapping[str, Any] | Sequence[float] | None) -> camera_kernel.ViewFrame:
+    raw = camera.to_plain() if isinstance(camera, Data) else camera
+    return camera_kernel.view_frame(raw)
 
 
 def _project_bounds(
     geometry: Geometry,
     bounds_from: Geometry | Sequence[Geometry] | None,
+    basis: NDArray[np.float64],
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     sources = (
         [geometry]
@@ -1607,7 +1752,7 @@ def _project_bounds(
             raise TypeError(message)
         pos = np.asarray(item.point["position"], dtype=np.float64)
         if len(pos) > 0:
-            arrays.append(pos)
+            arrays.append(pos @ basis.T)
     if not arrays:
         message = "cannot compute projection bounds from empty geometry"
         raise ValueError(message)
@@ -1662,17 +1807,43 @@ def _curve_root_assignments(n_points: int, edge_points: NDArray[np.int64] | None
     return roots, owner
 
 
-def _project_surface_root(geometry: Geometry, source_surface: Geometry | None) -> tuple[Geometry, dict[str, Any]]:
-    if source_surface is None:
-        message = "uv_project(mode='surface_root') requires source_surface"
-        raise ValueError(message)
+@register(id="uv_sample_roots", point_sources=points_from("geometry"))
+def uv_sample_roots(
+    geometry: Geometry,
+    source_surface: Geometry,
+    *,
+    uv: str = "uv",
+) -> tuple[Geometry, dict[str, Any]]:
+    """Sample a surface's UV at each curve root and write `point["curve_root_uv"]` for hair or strand shading.
+
+    For edge-curve or point geometry and a polygonal `source_surface`, locates the nearest surface triangle at each
+    curve root, interpolates `source_surface.corner[uv]` barycentrically, and propagates that UV to every point of the
+    curve in `point["curve_root_uv"]`.
+
+    >>> import numpy as np
+    >>> from kata.core.value import Geometry
+    >>> surf = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], [0, 1, 2, 3], 4
+    ... ).replace(corner={"uv": [[0, 0], [1, 0], [1, 1], [0, 1]]})
+    >>> curves = Geometry(
+    ...     point={
+    ...         "id": np.arange(2, dtype=np.uint64),
+    ...         "position": np.array([[0.25, 0, 0.5], [0.25, 0.3, 0.5]], dtype=np.float32),
+    ...     },
+    ...     edge={"point": np.array([[0, 1]], dtype=np.uint32)},
+    ... )
+    >>> out, report = uv_sample_roots(curves, surf)
+    >>> report["curves"], out.point["curve_root_uv"][0].round(2).tolist()
+    (1, [0.25, 0.5])
+    """
+    _check_uv_name(uv)
     if not isinstance(source_surface, Geometry):
         message = f"source_surface must be a Geometry, got {type(source_surface).__name__}"
         raise TypeError(message)
     if len(source_surface.face.get("size", ())) == 0:
         message = "source_surface has no faces"
         raise ValueError(message)
-    surf_uv = _uv_array(source_surface, "uv")
+    surf_uv = _uv_array(source_surface, uv)
     positions = np.asarray(geometry.point["position"], dtype=np.float32)
     edge_pts = (
         np.asarray(geometry.edge["point"], dtype=np.int64).reshape(-1, _UV_COMPONENTS)
@@ -1683,7 +1854,7 @@ def _project_surface_root(geometry: Geometry, source_surface: Geometry | None) -
     if not roots:
         empty = np.empty((0, _UV_COMPONENTS), dtype=np.float32)
         return geometry.replace(point={"curve_root_uv": empty}), {
-            "mode": "surface_root",
+            "uv": uv,
             "attribute": "curve_root_uv",
             "curves": 0,
             "points": 0,
@@ -1709,13 +1880,29 @@ def _project_surface_root(geometry: Geometry, source_surface: Geometry | None) -
     point_uvs = root_uvs[owner]
     dists = np.asarray(hits["distance"], dtype=np.float64)
     return geometry.replace(point={"curve_root_uv": point_uvs}), {
-        "mode": "surface_root",
+        "uv": uv,
         "attribute": "curve_root_uv",
         "curves": len(roots),
         "points": len(positions),
         "max_root_distance_m": float(dists.max()),
         "mean_root_distance_m": float(dists.mean()),
     }
+
+
+_AXIS_PARALLEL_DOT = 0.99
+
+
+def _cylindrical_basis(axis_vec: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Right-handed basis `[right, axis, forward]` whose seam lies along `-forward`."""
+    ref = (
+        np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        if abs(float(axis_vec[2])) < _AXIS_PARALLEL_DOT
+        else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    )
+    forward = ref - float(np.dot(ref, axis_vec)) * axis_vec
+    forward /= float(np.linalg.norm(forward))
+    right = np.cross(axis_vec, forward)
+    return np.stack((right, axis_vec, forward))
 
 
 def _unwrap_cylindrical_seam(corner_uv: NDArray[np.float32], sizes: NDArray[Any]) -> NDArray[np.float32]:
@@ -1731,81 +1918,95 @@ def _unwrap_cylindrical_seam(corner_uv: NDArray[np.float32], sizes: NDArray[Any]
 
 
 @register(id="uv_project", point_sources=points_from("geometry"))
-def uv_project(
+def uv_project(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    mode: Literal["frontal_ortho", "cylindrical", "surface_root"] = "frontal_ortho",
-    uv_set: str = "uv1",
+    mode: Literal["ortho", "cylindrical"] = "ortho",
+    uv: str = "uv",
+    axis: Sequence[float] | str | None = None,
+    camera: Data | Mapping[str, Any] | Sequence[float] | None = None,
     bounds_from: Geometry | Sequence[Geometry] | None = None,
-    source_surface: Geometry | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Make simple UVs by projecting from the front or round a cylinder. For curves: take the UV at each hair root.
+    """Make simple UVs by projecting from any camera view or wrapping round a cylinder along any axis (e.g. a sleeve).
 
-    Project deterministic coordinates onto `corner[uv_set]` or sample `point["curve_root_uv"]` from a surface.
+    Project deterministic coordinates onto `corner[uv]`.
 
     Modes:
-    - `"frontal_ortho"`: seam-free orthographic front projection (`corr(X, U) = +1`, `corr(Y, V) = -1`), optionally
-      sharing global bounding box from `bounds_from`.
-    - `"cylindrical"`: cylindrical projection around `+Y` (`+Y -> -V`, canonical top-left V-down) with seam-aware
-      polygon wrap correction.
-    - `"surface_root"`: for edge-curve or point geometry + `source_surface`, sample the nearest surface triangle's
-      `corner["uv"]` at each curve root and write `point["curve_root_uv"]`.
+    - `"ortho"`: seam-free orthographic projection from `camera` (front `+Z` by default, or `[yaw, pitch]` degrees,
+      camera-from direction `[x, y, z]` such as `[0, 0, -1]` for back, `orbit_camera(...)`, or `picture.camera`),
+      optionally sharing global bounds from `bounds_from`.
+    - `"cylindrical"`: cylindrical projection around `axis` (`"+y"` by default, or `"-y"`, `"+x"`, `"-x"`, `"+z"`,
+      `"-z"`, `"principal"`, or a nonzero `[x, y, z]` vector mapped to `-V`) with seam-aware polygon wrap correction
+      (seam-crossing polygons may extend slightly past `U = 1.0`).
+
+    For sampling surface UVs at curve roots (such as hair guides), use `texture.uv_sample_roots`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 2, 0], [0, 2, 0]], [0, 1, 2, 3], 4)
     >>> proj, report = uv_project(g)
-    >>> report["mode"], report["uv_set"], proj.corner["uv1"].shape
-    ('frontal_ortho', 'uv1', (4, 2))
+    >>> report["mode"], report["uv"], proj.corner["uv"].shape
+    ('ortho', 'uv', (4, 2))
     """
-    if mode == "surface_root":
-        return _project_surface_root(geometry, source_surface)
-
-    _check_uv_set_name(uv_set)
+    _check_uv_name(uv)
     if len(geometry.face.get("size", ())) == 0 or len(geometry.corner.get("point", ())) == 0:
         message = f"uv_project(mode={mode!r}) requires polygon geometry with faces and corners"
         raise ValueError(message)
 
-    lo, hi = _project_bounds(geometry, bounds_from)
     pos = np.asarray(geometry.point["position"], dtype=np.float64)
     corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
-    if mode == "frontal_ortho":
+    if mode == "ortho":
+        if axis is not None:
+            message = "axis is only used with mode='cylindrical'; pass camera for mode='ortho'"
+            raise ValueError(message)
+        frame = _camera_frame(camera)
+        basis = frame.basis
+        lo, hi = _project_bounds(geometry, bounds_from, basis)
+        local = pos @ basis.T
         span = float(max(hi[0] - lo[0], hi[1] - lo[1], 1e-8))
-        cx = 0.5 * float(lo[0] + hi[0])
-        u = 0.5 + (pos[:, 0] - cx) / span
-        v = (float(hi[1]) - pos[:, 1]) / span
+        cu = 0.5 * float(lo[0] + hi[0])
+        u = 0.5 + (local[:, 0] - cu) / span
+        v = (float(hi[1]) - local[:, 1]) / span
         corner_uv = np.column_stack([u, v])[corner_pts].astype(np.float32)
         report: dict[str, Any] = {
-            "mode": "frontal_ortho",
-            "uv_set": uv_set,
+            "mode": "ortho",
+            "uv": uv,
             "bounds_min": lo.tolist(),
             "bounds_max": hi.tolist(),
             "span_m": span,
         }
-        return _replace_uv(geometry, {uv_set: corner_uv}), report
+        return _replace_uv(geometry, {uv: corner_uv}), report
 
-    cx = 0.5 * float(lo[0] + hi[0])
-    cz = 0.5 * float(lo[2] + hi[2])
-    span_y = float(max(hi[1] - lo[1], 1e-8))
-    u = 0.5 + np.arctan2(pos[:, 0] - cx, pos[:, 2] - cz) / (2.0 * math.pi)
-    v = (float(hi[1]) - pos[:, 1]) / span_y
+    if camera is not None:
+        message = "camera is only used with mode='ortho'; pass axis for mode='cylindrical'"
+        raise ValueError(message)
+    axis_vec = uv_kernels.resolve_align_axis(pos, "+y" if axis is None else axis, name="axis")
+    basis = _cylindrical_basis(axis_vec)
+    lo, hi = _project_bounds(geometry, bounds_from, basis)
+    local = pos @ basis.T
+    c_r = 0.5 * float(lo[0] + hi[0])
+    c_f = 0.5 * float(lo[2] + hi[2])
+    span_a = float(max(hi[1] - lo[1], 1e-8))
+    u = 0.5 + np.arctan2(local[:, 0] - c_r, local[:, 2] - c_f) / (2.0 * math.pi)
+    v = (float(hi[1]) - local[:, 1]) / span_a
     corner_uv = _unwrap_cylindrical_seam(
         np.column_stack([u, v])[corner_pts].astype(np.float32),
         geometry.face["size"],
     )
     report = {
         "mode": "cylindrical",
-        "uv_set": uv_set,
+        "uv": uv,
+        "axis": axis_vec.tolist(),
         "bounds_min": lo.tolist(),
         "bounds_max": hi.tolist(),
     }
-    return _replace_uv(geometry, {uv_set: corner_uv}), report
+    return _replace_uv(geometry, {uv: corner_uv}), report
 
 
 @query(id="uv_inspect")
 def uv_inspect(
     geometry: Geometry,
     *,
-    uv_set: str = "uv",
+    uv: str = "uv",
     region: str | None = None,
     resolution: PositiveInt = 2048,
     check_symmetry: bool = False,
@@ -1830,7 +2031,7 @@ def uv_inspect(
     >>> stats["islands"], stats["flipped_triangles"], round(stats["overlap_fraction"], 3)
     (1, 0, 0.0)
     """
-    uvs = _uv_array(geometry, uv_set)
+    uvs = _uv_array(geometry, uv)
     face_mask = _region_face_mask(geometry, region)
     regions = _geometry_regions(geometry)
     report = uv_kernels.inspect_polygons(
@@ -1949,7 +2150,7 @@ def bake_attribute(  # noqa: PLR0913
     uv: str = "uv",
     level: Literal["auto", "point", "corner", "face"] = "auto",
     region: str | None = None,
-    bleed_radius: NonNegativeInt = 8,
+    bleed_px: NonNegativeInt = 8,
     background: Finite | Sequence[float] = 0.0,
     value_range: Sequence[Finite] | None = None,
     colorspace: _Colorspace = "linear",
@@ -1960,7 +2161,7 @@ def bake_attribute(  # noqa: PLR0913
     Rasterize a scalar or multi-channel point, corner or face attribute onto a UV-space `Image`.
 
     Interpolates `attribute` barycentrically across UV triangles (with optional Voronoi seam dilation via
-    `bleed_radius`). A face attribute such as `face["group"]` or `face["region/<name>"]` fills each face with its own
+    `bleed_px`). A face attribute such as `face["group"]` or `face["region/<name>"]` fills each face with its own
     value. `level="auto"` takes the first of corner, point and face that has the name. Integer `dtype`s store
     `[0, 1]`, so bake IDs as `"float32"` or with `value_range`. Useful for baking `point["ao"]` maps, VRM 1.0
     `outlineWidthMultiplyTexture` from `point["outline_width"]`, or vertex/corner color attributes on CPU.
@@ -1997,7 +2198,7 @@ def bake_attribute(  # noqa: PLR0913
         tris,
         width,
         height,
-        bleed_radius=bleed_radius,
+        bleed_radius=bleed_px,
         background=bg,
     )
     if colorspace == "srgb":
@@ -2070,7 +2271,7 @@ def bake_threshold_map(  # noqa: PLR0913
     cutoff: UnitInterval = 0.5,
     monotonic: _Monotonic = "first_shadow",
     mask: Image | None = None,
-    bleed_radius: NonNegativeInt = 0,
+    bleed_px: NonNegativeInt = 0,
     dtype: _BakeDtype = "float32",
 ) -> tuple[Image, dict[str, Any]]:
     """Merge painted shadow shapes for several light angles into one face shadow map (SDF) that blends between them.
@@ -2083,7 +2284,7 @@ def bake_threshold_map(  # noqa: PLR0913
     and returns `(Image, report)` with monotonicity diagnostics (`non_monotonic_pixels`,
     `flip_count`, `max_flips_per_pixel`). When `mask` is provided, exterior gutter pixels are
     excluded from distance seeds and statistics before optional Voronoi seam dilation via
-    `bleed_radius`. Compatible with `kata_toon.shadow_threshold`, which expects the light to
+    `bleed_px`. Compatible with `kata_toon.shadow_threshold`, which expects the light to
     sweep from the reference frame's front through its right to its back, on a UV chart mirror-symmetric about
     `u = 0.5`.
     See also: `texture.bake_attribute`, `texture.uv_mask`, `texture.uv_bleed`.
@@ -2129,7 +2330,7 @@ def bake_threshold_map(  # noqa: PLR0913
         resolved_thresholds,
         monotonic=monotonic,
         uv_mask=island,
-        bleed_radius=bleed_radius,
+        bleed_radius=bleed_px,
     )
     return Image(_from_unit_float(baked, np.dtype(dtype)), "linear"), report
 
@@ -2279,7 +2480,7 @@ def bake_maps(  # noqa: PLR0913
     (['ao', 'curvature'], (4, 4), 16)
     """
     map_list = _validate_bake_maps_list(maps)
-    _check_uv_set_name(uv)
+    _check_uv_name(uv)
     if "position" not in geometry.point or "point" not in geometry.corner or len(geometry.face.get("size", ())) == 0:
         message = "bake_maps requires a polygonal geometry with at least one face"
         raise ValueError(message)
@@ -2684,7 +2885,7 @@ def bake_shadow_sdf(  # noqa: PLR0913
     if not isinstance(geometry, Geometry):
         message = f"bake_shadow_sdf geometry must be a Geometry, got {type(geometry).__name__}"
         raise TypeError(message)
-    _check_uv_set_name(uv)
+    _check_uv_name(uv)
     if "position" not in geometry.point or "point" not in geometry.corner or len(geometry.face.get("size", ())) == 0:
         message = "bake_shadow_sdf requires a polygonal geometry with at least one face"
         raise ValueError(message)

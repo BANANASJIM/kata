@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from numpy.typing import ArrayLike, NDArray
 
 MM_PER_M = 1000.0
@@ -134,15 +133,17 @@ def _level_up(forward: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.array([0.0, 0.0, 1.0 if forward[1] >= 0.0 else -1.0], dtype=np.float64)
 
 
-def _direction_frame(given: Any) -> tuple[NDArray[np.float64], NDArray[np.float64] | None]:
+def _direction_frame(
+    given: Any, label: str = "camera['direction']"
+) -> tuple[NDArray[np.float64], NDArray[np.float64] | None]:
     arr = np.asarray(given, dtype=np.float64)
     if arr.ndim != 1 or not bool(np.isfinite(arr).all()):
-        message = "camera['direction'] must be [yaw, pitch] in degrees or a nonzero [x, y, z] vector"
+        message = f"{label} must be [yaw, pitch] in degrees or a nonzero [x, y, z] vector"
         raise ValueError(message)
     if len(arr) == _VEC2:
         yaw_deg, pitch_deg = float(arr[0]), float(arr[1])
         if not (-_MAX_PITCH_DEG <= pitch_deg <= _MAX_PITCH_DEG):
-            message = f"camera['direction'] pitch must be within -90..90 degrees, got {pitch_deg!r}"
+            message = f"{label} pitch must be within -90..90 degrees, got {pitch_deg!r}"
             raise ValueError(message)
         az, el = math.radians(yaw_deg), math.radians(pitch_deg)
         sin_az, cos_az = math.sin(az), math.cos(az)
@@ -154,8 +155,66 @@ def _direction_frame(given: Any) -> tuple[NDArray[np.float64], NDArray[np.float6
         length = float(np.linalg.norm(arr))
         if length > _SINGULAR:
             return arr / length, None
-    message = "camera['direction'] must be [yaw, pitch] in degrees or a nonzero [x, y, z] vector"
+    message = f"{label} must be [yaw, pitch] in degrees or a nonzero [x, y, z] vector"
     raise ValueError(message)
+
+
+@dataclass(frozen=True)
+class ViewFrame:
+    """Right-handed orthonormal view frame `(right, up, out)` and optional perspective projection."""
+
+    right: NDArray[np.float64]
+    up: NDArray[np.float64]
+    out: NDArray[np.float64]
+    eye: NDArray[np.float64] | None = None
+    plane_depth: float | None = None
+
+    @property
+    def parallel(self) -> bool:
+        return self.eye is None
+
+    @property
+    def basis(self) -> NDArray[np.float64]:
+        """3x3 SO(3) matrix whose rows are `[right, up, out]`."""
+        return np.stack((self.right, self.up, self.out))
+
+    def to_local(self, points: ArrayLike) -> NDArray[np.float64]:
+        """Rotate world points `(..., 3)` into view coordinates `(right, up, out)`."""
+        return np.asarray(np.asarray(points, dtype=np.float64) @ self.basis.T, dtype=np.float64)
+
+    def to_world(self, points: ArrayLike) -> NDArray[np.float64]:
+        """Rotate view coordinates `(..., 3)` back to world space."""
+        return np.asarray(np.asarray(points, dtype=np.float64) @ self.basis, dtype=np.float64)
+
+
+def view_frame(camera: Mapping[str, Any] | Sequence[float] | NDArray[Any] | None) -> ViewFrame:
+    """Resolve a render camera (`None`, `[yaw, pitch]`, `[x, y, z]`, or camera dict) into a `ViewFrame`."""
+    if camera is None:
+        return ViewFrame(
+            np.array([1.0, 0.0, 0.0], dtype=np.float64),
+            np.array([0.0, 1.0, 0.0], dtype=np.float64),
+            np.array([0.0, 0.0, 1.0], dtype=np.float64),
+        )
+    if isinstance(camera, Mapping):
+        plane = CameraPlane(camera, (1, 1))
+        eye = None if plane.parallel else plane.eye
+        depth = None
+        if not plane.parallel and plane.look_at is not None:
+            look = finite_vector("camera['look_at']", plane.look_at, _VEC3)
+            depth = float(np.dot(look - plane.eye, plane.forward))
+            if depth <= _SINGULAR:
+                message = "camera look_at must lie in front of camera position"
+                raise ValueError(message)
+        return ViewFrame(plane.right, plane.up, -plane.forward, eye=eye, plane_depth=depth)
+    if isinstance(camera, str | bytes | bytearray):
+        message = "camera must be [yaw, pitch] in degrees, a nonzero [x, y, z] vector, or a camera dict"
+        raise TypeError(message)
+    _reject_booleans("camera", camera)
+    toward, dir_up = _direction_frame(camera, label="camera")
+    forward = -toward
+    up_hint = _level_up(forward) if dir_up is None else dir_up
+    view = _look_to(np.zeros(_VEC3, dtype=np.float64), forward, up_hint)
+    return ViewFrame(view[0, :3], view[1, :3], view[2, :3])
 
 
 def _look_to(eye: NDArray[np.float64], forward: NDArray[np.float64], up: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -1115,6 +1174,7 @@ __all__ = [
     "ORTHO_ANGLE_TOL_DEG",
     "PERSPECTIVE_EYE_TOL_M",
     "CameraPlane",
+    "ViewFrame",
     "closest_sight_lines",
     "finite_number",
     "finite_vector",
@@ -1122,5 +1182,6 @@ __all__ = [
     "resize_image",
     "same_bundle_homography",
     "solve_perspective_pnp",
+    "view_frame",
     "warp_image",
 ]

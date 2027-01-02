@@ -13,6 +13,7 @@ from kata.core import packing, selection
 from kata.core.algorithm import points_by_output, points_from, query, register
 from kata.core.arguments import Finite, Positive, UnitInterval, Vec3, integer, real, reals
 from kata.core.value import Data, Geometry, Skeleton
+from kata.geometry.co_active import with_protocol_co_active
 from kata.kernels import native
 
 
@@ -240,7 +241,7 @@ def eye_rig(
         key: made.point[key] + changes[name][rows] for name in kept if (key := packing.MORPH + name) in made.point
     }
     return {
-        "face": made.replace(whole={"eyes": known}, point=columns),
+        "face": with_protocol_co_active(made.replace(whole={"eyes": known}, point=columns)),
         "skeleton": result,
         "expressions": Data(expressions, arrays),
     }, report
@@ -300,7 +301,10 @@ def brow_rig(
     rows = selection.match_ids(face.point["id"], made.point["id"])[0] if kept else None
     columns = {packing.MORPH + name: made.point[packing.MORPH + name] + changes[name][rows] for name in kept}
     poses = {name: {"morphs": [{"morph": name, "weight": 1.0}], "joints": {}} for name in names}
-    return {"face": made.replace(whole={"brows": known}, point=columns), "expressions": Data(poses)}, report
+    return {
+        "face": with_protocol_co_active(made.replace(whole={"brows": known}, point=columns)),
+        "expressions": Data(poses),
+    }, report
 
 
 _MOUTH_BOOL_DESIGN_KEYS = frozenset({"seal_rest"})
@@ -877,7 +881,7 @@ def mouth_rig(  # noqa: PLR0913
     restored_corner = {
         k: v for k, v in face.corner.items() if k != "point" and not (report["sealed"] and k == "normal")
     }
-    rigged_face = made.replace(whole={"mouth": known}, point=columns, corner=restored_corner)
+    rigged_face = with_protocol_co_active(made.replace(whole={"mouth": known}, point=columns, corner=restored_corner))
     if driven:
         clearance, clearance_warnings = _audit_attachments_clearance(rigged_face, driven, expressions, audit_weights)
         report["attachments_clearance"] = clearance

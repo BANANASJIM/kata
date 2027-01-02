@@ -1,9 +1,9 @@
 {
  "id": "head.uv",
- "version": 2,
+ "version": 3,
  "kind": "algorithm",
  "form": "code",
- "sha256": "768a486dce2186bd029e2578bb2da52780685c4ab2bf3a71cf1d9ec42ca69ce2",
+ "sha256": "966a9f67344747315edd878bfd8293a2c067dcc5770d0c7448e94d827ef0e522",
  "source": "symmetric atlas with constrained frontal projection",
  "author": "Kata start head",
  "license": "MIT",
