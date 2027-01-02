@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import mesh, rig, skin
+from kata.algorithms import hair, mesh, rig, skin, surface
 from kata.core import packing
 from kata.core.algorithm import registered
 from kata.core.value import Data, Geometry, Skeleton
@@ -1676,3 +1676,77 @@ def test_fit_colliders_max_shrink_ratio_and_per_chain_offenders() -> None:
     for bad in (True, float("nan"), -0.1, 1.5):
         with pytest.raises((ValueError, TypeError)):
             rig.fit_colliders(body, skel, joints=everywhere, kind="sphere", max_shrink_ratio=bad)
+
+
+def _cape(columns: int, rows: int, x: float = 0.0) -> Geometry:
+    across, down = np.linspace(-0.2, 0.2, columns), np.linspace(0, 0.8, rows)
+    rails = [[[x + float(a), 1.4 - float(d), -0.1 - 0.05 * float(d)] for a in across] for d in down]
+    cape: Geometry = surface.subd_cage(rails)
+    return cape
+
+
+@pytest.mark.parametrize("chains", range(1, 11))
+@pytest.mark.parametrize("x", [0.0, 0.25])
+def test_every_chain_of_a_cape_reaches_the_hem_and_has_its_pair(chains: int, x: float) -> None:
+    bones = rig.append_chains(chains=[[("chest", [x, 1.3, 0]), ("neck", [x, 1.45, 0])]])
+    _, report = rig.sheet_chains(_cape(9, 9, x), bones, parent="chest", chains=chains, bones_per_chain=3)
+    assert len(report["chains"]) == chains
+    assert all(row["length_m"] > 0.79 for row in report["chains"].values())
+    assert report["symmetric"]
+
+
+def test_locks_are_left_and_right_of_their_parent_wherever_it_stands() -> None:
+    head = rig.append_chains(chains=[[("head", [0.25, 1, 0])]])
+    locks = {name: {"points": [[x, 1.1, 0], [x, 0.8, 0]], "width": 0.02} for name, x in (("a", 0.35), ("b", 0.15))}
+    out, report = rig.cluster_chains(
+        hair.hair_guides(guides=locks), head, parent="head", chains={"bun": {"strands": "*", "count": 2}}
+    )
+    assert sorted(report["chains"]) == ["bun.L", "bun.R"]
+    skeleton = out["skeleton"]
+    assert isinstance(skeleton, Skeleton)
+    places = rig.world_matrices(skeleton)[:, 0, 3]
+    for side, x in (("L", 0.35), ("R", 0.15)):
+        assert places[skeleton.names.index(f"spring.hair.bun.{side}.01")] == pytest.approx(x, abs=1e-5)
+
+
+def test_a_turn_is_written_the_same_under_transforms() -> None:
+    arm = rig.append_chains(chains=[[("root", [0, 0, 0]), ("arm", [1, 0, 0]), ("hand", [2, 0, 0])]])
+    a = rig.pose_skeleton(arm, turns={"arm": {"z": 90}})
+    b = rig.pose_skeleton(arm, transforms={"arm": {"rotation": {"z": 90}}})
+    np.testing.assert_allclose(rig.world_matrices(a), rig.world_matrices(b), atol=1e-6)
+
+
+def test_skirt_chains_go_along_with_the_thigh_in_front_and_not_behind() -> None:
+    hips = rig.append_chains(chains=[[("pelvis", [0, 1, 0])]])
+    legs = [[(f"thigh.{s}", [x, 0.95, 0]), (f"shin.{s}", [x, 0.5, 0])] for s, x in (("L", 0.08), ("R", -0.08))]
+    hips = rig.append_chains(hips, parent="pelvis", chains=legs)
+    around = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    rows = [
+        [[r * np.sin(a), y, r * np.cos(a)] for a in around]
+        for y, r in zip((1.0, 0.9, 0.8, 0.7), (0.15, 0.18, 0.21, 0.24), strict=True)
+    ]
+    skirt = surface.subd_cage(rows, closed=True)
+    out, _ = rig.sheet_chains(skirt, hips, parent="pelvis", chains=8, bones_per_chain=3, follow=["thigh.L", "thigh.R"])
+    plain, _ = rig.sheet_chains(skirt, hips, parent="pelvis", chains=8, bones_per_chain=3)
+    skeleton, before = out["skeleton"], plain["skeleton"]
+    assert isinstance(skeleton, Skeleton)
+    assert isinstance(before, Skeleton)
+    for name in before.names:
+        here, there = (rig.world_matrices(s)[s.names.index(name)] for s in (skeleton, before))
+        np.testing.assert_allclose(here, there, atol=1e-5, err_msg=name)
+    rest = rig.world_matrices(skeleton)[:, :3, 3]
+    ends = {name: k for k, name in enumerate(skeleton.names) if name.endswith(".end") and ".L." in name}
+    front, back = (pick(ends, key=lambda name: rest[ends[name], 2]) for pick in (max, min))
+    driver, report = rig.follow_driver(skeleton, chains=out["chains"], limbs=["thigh.L"])
+    assert len(report["chains"]) == 4
+
+    def far(turns: dict[str, rig.Turn | rig.EulerTurn]) -> dict[str, float]:
+        helpers, _ = rig.eval_pose_driver(skeleton, driver, turns=turns)
+        posed = rig.world_matrices(rig.pose_skeleton(skeleton, pose=helpers))[:, :3, 3]
+        return {name: float(np.linalg.norm(posed[k] - rest[k])) for name, k in ends.items()}
+
+    still, up, behind = far({}), far({"thigh.L": {"x": -90}}), far({"thigh.L": {"x": 45}})
+    assert max(still.values()) < 1e-4
+    assert up[front] > 0.25
+    assert up[back] < 0.06
+    assert behind[back] > behind[front]

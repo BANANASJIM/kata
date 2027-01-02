@@ -145,6 +145,7 @@ def _filter_gltf_drivers(
         "export_usd keeps one, given as drivers= or in the slot drivers"
     )
     _report_pose_drivers(values, manifest, note)
+    resolved_drivers = _with_single_shares(values, resolved_drivers, manifest)
     if resolved_drivers is None:
         return None
     if resolved_drivers.get("kind") == "pose_driver":
@@ -158,6 +159,21 @@ def _filter_gltf_drivers(
         else:
             kept[key] = item
     return kept or None
+
+
+def _with_single_shares(
+    values: Mapping[str, Value], drivers: dict[str, Any] | None, manifest: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The rules of joints that a pose driver turns, as the one share for all ways that a constraint can hold."""
+    for slot, held in values.items():
+        rules = (
+            held.to_plain().get("constraints") if isinstance(held, Data) and isinstance(held.value, Mapping) else None
+        )
+        if rules:
+            drivers = {**(drivers or {}), **rules}
+            note = f"{', '.join(rules)} follow by one share of every turn; that it depends on the way is lost"
+            _manifest_entry(manifest, "dropped", f"driver {slot}", note)
+    return drivers
 
 
 def _resolve_meta_thumbnail(

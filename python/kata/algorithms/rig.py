@@ -24,6 +24,7 @@ from kata.core.arguments import (
 )
 from kata.core.value import Data, Geometry, Skeleton
 from kata.geometry import move
+from kata.kernels import follow as follow_kernel
 from kata.kernels import limb as limb_kernel
 from kata.kernels import loose as loose_kernel
 from kata.kernels import native
@@ -52,13 +53,10 @@ _SHRUNK = 0.7
 # fingers.
 _SMALL = 0.0125
 _REST_SHIFT_M = 0.003
-# A chain that would take less than this of the turn of a limb hangs on the parent.
-_LEAST_SHARE = 0.04
+# A chain this much nearer to one limb than to the other goes with that one alone.
+_SAME_LIMB_M = 0.01
 # The outer side of cloth with thickness. A panel of the same name keeps it, and then the side has the longer one.
 _FRONTS = ("shell.front", "front")
-# How fast the share falls from the front of a limb to its back. At 1.5 a third is left at the side, as in the skirts of
-# finished game characters, whose chains were posed by hand for each way the thigh goes.
-_FOLLOW_FALL = 1.5
 _MORPH_ACTIVE_EPS = 1e-9
 # A limb whose middle joint is this share of its length off the line says which way it bends.
 _STRAIGHT_SHARE = 0.02
@@ -1000,42 +998,22 @@ def _front_sheet(geometry: Geometry) -> Geometry:
 
 
 def _with_followers(
-    skeleton: Skeleton,
-    table: Mapping[str, Mapping[str, Any]],
-    follow: Mapping[str, float],
-    drivers: Mapping[str, Any],
-    prefix: str,
-) -> tuple[Skeleton, dict[str, Any]]:
-    """Hang each chain that lies over a limb on a joint that turns with the limb, by a share of its turn.
-
-    Right in front of the limb it has all of the share, and less and less round to the back, so that a skirt goes along
-    with a raised thigh and does not tear away from the hips.
-    """
+    skeleton: Skeleton, table: Mapping[str, dict[str, Any]], limbs: Sequence[str], prefix: str
+) -> Skeleton:
+    """Hang each chain on a joint of its own at its root, for `follow_driver` to turn, and note the limb it is near."""
     worlds = dict(zip(skeleton.names, _world_matrices(skeleton).astype(np.float64), strict=True))
-    parents = skeleton.joint["parent"]
-    chosen: dict[str, tuple[str, float]] = {}
     for chain, row in table.items():
-        if row["side"] == "C":
-            continue
         place = np.mean([worlds[joint][:3, 3] for joint in row["joints"]], axis=0)
-        limb = min(follow, key=lambda name: np.linalg.norm(place - worlds[name][:3, 3]))
-        below = [k for k, parent in enumerate(parents) if parent >= 0 and skeleton.names[parent] == limb]
-        along = np.mean([worlds[skeleton.names[k]][:3, 3] for k in below], axis=0) - worlds[limb][:3, 3]
-        along /= np.linalg.norm(along)
-        aside = place - worlds[limb][:3, 3]
-        aside -= along * (aside @ along)
-        front = np.array([0.0, 0.0, 1.0]) - along * along[2]
-        ahead = float(aside @ front) / max(float(np.linalg.norm(aside) * np.linalg.norm(front)), 1e-9)
-        share = follow[limb] * ((1 + ahead) / 2) ** _FOLLOW_FALL
-        if share > _LEAST_SHARE:
-            chosen[chain] = (limb, share)
-    rules = dict(drivers)
-    for chain, (limb, share) in chosen.items():
+        near = {limb: float(np.linalg.norm(place - worlds[limb][:3, 3])) for limb in limbs}
+        least = min(near.values())
+        # A chain in the middle goes with both limbs.
+        row["limbs"] = [limb for limb in limbs if near[limb] < least + _SAME_LIMB_M]
         name = f"{prefix}.{chain}.follow"
-        grown = _helper_joints(skeleton, {name: limb})
-        skeleton = _hung_on(grown, table[chain]["joints"][0], name)
-        rules[name] = {"source": limb, "weight": share, "roll": None}
-    return skeleton, rules
+        root = worlds[row["joints"][0]][:3, 3]
+        skeleton = _append_chains(skeleton, parent=row["parent"], chains=[[(name, root.tolist())]])
+        skeleton = _hung_on(skeleton, row["joints"][0], name)
+        row["follow"] = name
+    return skeleton
 
 
 def _hung_on(skeleton: Skeleton, joint: str, parent: str) -> Skeleton:
@@ -1063,8 +1041,7 @@ def sheet_chains(  # noqa: PLR0913
     mirror: bool = True,
     symmetry_axis: Literal["x", "y", "z"] = "x",
     start: Annotated[float, Range(ge=0, lt=1)] = 0.0,
-    follow: Mapping[str, UnitInterval] | None = None,
-    drivers: Data | Settings | None = None,
+    follow: Sequence[str] = (),
 ) -> tuple[dict[str, Skeleton | Data], dict[str, Any]]:
     """Add swinging bones to a skirt, a coat tail or a cape: chains of joints along its mesh, for `spring_bones`.
 
@@ -1078,14 +1055,13 @@ def sheet_chains(  # noqa: PLR0913
     - `chains`: number of chains around the sheet (`>= 1`). With `mirror=True` and an even count, chains are
       paired symmetrically across `symmetry_axis` (`{prefix}.L.1`, `{prefix}.R.1`, ...) with exact symmetry.
     - `bones_per_chain`: active spring bones per chain (`>= 1`, plus a terminal `.end` leaf at the hem).
-    - `follow`: limbs that lift the sheet, and how much of their turn it takes, `{"thigh.L": 0.86, "thigh.R": 0.86}` for
-      a skirt. Springs and colliders alone let a raised thigh come through. A chain near a limb hangs on a joint
-      `{prefix}.{chain}.follow` that turns with it: by all of that share in front, a third at the side, none behind.
-      Their rules are in the value `drivers`, added to those of `drivers=`.
+    - `follow`: limbs that lift the sheet, `["thigh.L", "thigh.R"]` for a skirt. Springs and colliders alone let a
+      raised thigh come through. Each chain then hangs on a joint `{prefix}.{chain}.follow` at its root, and
+      `follow_driver` turns these with the limbs.
     - Each joint is authored with a right-handed local frame whose `+Y` axis points down the drape direction,
       `+Z` points outward from the sheet surface, and `+X` runs circumferentially along the hem.
 
-    Returns `({"skeleton": ..., "chains": Data(...), "drivers": Data(...)}, report)`, with the same `chains` table as
+    Returns `({"skeleton": ..., "chains": Data(...)}, report)`, with the same `chains` table as
     `cluster_chains`, for `skin.bind_chains(..., metric="geodesic")`, `rig.fit_colliders(clear=...)`,
     `rig.spring_bones` and `skin.strand_trial`.
 
@@ -1156,13 +1132,11 @@ def sheet_chains(  # noqa: PLR0913
         "root_vertex_count": meta["root_vertex_count"],
         "warnings": warnings,
     }
-    rules = {} if drivers is None else _unwrap_plain_mapping(drivers, "drivers")
+    for limb in follow:
+        skin_kernel.joint_index(skeleton.names, limb)
     if follow:
-        for limb in follow:
-            skin_kernel.joint_index(skeleton.names, limb)
-        out_skeleton, rules = _with_followers(out_skeleton, table, follow, rules, prefix)
-        report["follow"] = {name: rule for name, rule in rules.items() if name.endswith(".follow")}
-    return {"skeleton": out_skeleton, "chains": Data(table), "drivers": Data(rules)}, report
+        out_skeleton = _with_followers(out_skeleton, table, follow, prefix)
+    return {"skeleton": out_skeleton, "chains": Data(table)}, report
 
 
 def _region_point_indices(geometry: Geometry, region_name: str) -> list[int]:
@@ -2637,7 +2611,37 @@ def fit_pose_driver(  # noqa: PLR0913
     if samples is not None and named_samples:
         message = "pass either samples={...} or keyword samples, not both"
         raise ValueError(message)
-    resolved_samples: dict[str, Data | Skeleton] = dict(samples) if samples is not None else dict(named_samples)
+    return _fit_pose_driver(
+        skeleton,
+        dict(samples) if samples is not None else dict(named_samples),
+        driver_joints=driver_joints,
+        driven_joints=driven_joints,
+        morphs=morphs,
+        scalar_controls=scalar_controls,
+        morph_weights=morph_weights,
+        kernel=kernel,
+        radius=radius,
+        regularization=regularization,
+        clamp_morphs=clamp_morphs,
+        roll=roll,
+    )
+
+
+def _fit_pose_driver(  # noqa: PLR0913
+    skeleton: Skeleton,
+    resolved_samples: Mapping[str, Data | Skeleton],
+    *,
+    driver_joints: Sequence[str],
+    driven_joints: Sequence[str] = (),
+    morphs: Sequence[str] = (),
+    scalar_controls: Mapping[str, Mapping[str, Finite]] | None = None,
+    morph_weights: Mapping[str, Mapping[str, Finite]] | None = None,
+    kernel: Literal["wendland", "thin_plate", "multiquadric"] = "wendland",
+    radius: float | None = None,
+    regularization: float = 1e-4,
+    clamp_morphs: bool = True,
+    roll: bool = True,
+) -> tuple[Data, dict[str, Any]]:
     if not resolved_samples:
         message = "fit_pose_driver needs at least one training sample"
         raise ValueError(message)
@@ -2717,6 +2721,94 @@ def fit_pose_driver(  # noqa: PLR0913
     )
     report = {**settings, "samples": sample_names, "warnings": [], **metrics}
     return driver_data, report
+
+
+def _around(skeleton: Skeleton, limb: str, place: NDArray[np.float64]) -> float:
+    """Where a place lies round a limb that hangs down: degrees from its front, outwards."""
+    worlds = _world_matrices(skeleton)[:, :3, 3].astype(np.float64)
+    pivot = worlds[skin_kernel.joint_index(skeleton.names, limb)]
+    parent = worlds[skeleton.joint["parent"][skeleton.names.index(limb)]]
+    side = 1.0 if pivot[0] >= parent[0] else -1.0
+    return math.degrees(math.atan2(side * (place[0] - pivot[0]), place[2] - pivot[2]))
+
+
+@register(id="follow_driver")
+def follow_driver(
+    skeleton: Skeleton,
+    *,
+    chains: Data | Settings,
+    limbs: Sequence[str],
+    ways: Mapping[str, Sequence[UnitInterval]] | None = None,
+    amount: NonNegative = 1.0,
+) -> tuple[Data, dict[str, Any]]:
+    """Make a skirt or a coat go along with the legs, so that a raised knee or sitting down does not go through it.
+
+    Each chain that `sheet_chains(follow=...)` hung near `limbs` turns with them by a share, which depends on where the
+    chain is and on the way the limb goes: in front it goes up with the thigh and stays when the leg goes back, behind
+    it is the other way round. Springs then add the swing on top. Call it once for each leg, `limbs=["thigh.L"]`, and if
+    a chain hangs in the middle once for both, `limbs=["thigh.L", "thigh.R"]`, which takes the larger of the two.
+
+    `ways` replaces the shares of a way: `{"up": [...]}` with one for each place in `report["places"]`, which are
+    degrees from the front of the limb, outwards. `report["ways"]` has those in use. `amount` times all of them.
+
+    The value is a pose driver like those of `fit_pose_driver`. Any slot will do: `kata.posed` finds it. Files have no
+    place for one. There each chain takes one share for all ways, that of a raised thigh, and the export tells so.
+
+    >>> from kata.algorithms.rig import append_chains, follow_driver, pose_skeleton, sheet_chains
+    >>> from kata.core.value import Geometry
+    >>> s = append_chains(chains=[[("pelvis", [0, 1, 0]), ("thigh.L", [0.1, 0.9, 0]), ("shin.L", [0.1, 0.5, 0])]])
+    >>> panel = Geometry.polygons([[0, 1, 0.1], [0.2, 1, 0.1], [0.2, 0.6, 0.1], [0, 0.6, 0.1]], [0, 3, 2, 1], 4)
+    >>> out, _ = sheet_chains(panel, s, parent="pelvis", chains=1, root_loop=[0, 1], follow=["thigh.L"])
+    >>> driver, report = follow_driver(out["skeleton"], chains=out["chains"], limbs=["thigh.L"])
+    >>> report["chains"]["L"]["up"]
+    0.88
+    """
+    rows = strand_kernel.rows(chains.value if isinstance(chains, Data) else chains)
+    table = follow_kernel.table(ways)
+    worlds = _world_matrices(skeleton)[:, :3, 3].astype(np.float64)
+    mine = {name: row for name, row in rows.items() if list(row.get("limbs", ())) == list(limbs)}
+    report: dict[str, Any] = {
+        "chains": {},
+        "places": list(follow_kernel.PLACES),
+        "ways": {name: list(way[2]) for name, way in table.items()},
+        "warnings": [],
+    }
+    if not mine:
+        return Data({}), report
+    share: dict[tuple[str, str, str], float] = {}
+    for name, row in mine.items():
+        place = np.mean([worlds[skeleton.names.index(joint)] for joint in row["joints"]], axis=0)
+        for limb in limbs:
+            around = _around(skeleton, limb, place)
+            for way, (_, _, at) in table.items():
+                share[name, limb, way] = min(amount * follow_kernel.shares(at, around), 1.0)
+        report["chains"][name] = {way: round(max(share[name, limb, way] for limb in limbs), 2) for way in table}
+    poses: dict[str, dict[str, Any]] = {}
+    for way, (forward, outward, _) in table.items():
+        moves = [(limb,) for limb in limbs] + ([tuple(limbs)] if len(limbs) > 1 else [])
+        for moved in moves:
+            turns: dict[str, Any] = {}
+            for limb in moved:
+                pivot = worlds[skeleton.names.index(limb)][0]
+                parent = worlds[skeleton.joint["parent"][skeleton.names.index(limb)]][0]
+                axis = follow_kernel.turn(forward, outward, 1.0 if pivot >= parent else -1.0)
+                degrees = float(np.linalg.norm(axis))
+                turns[limb] = {"axis": (axis / degrees).tolist(), "degrees": degrees}
+            for name, row in mine.items():
+                lead = max(moved, key=lambda limb, name=name, way=way: share[name, limb, way])
+                turns[row["follow"]] = turns[lead] | {"degrees": turns[lead]["degrees"] * share[name, lead, way]}
+            poses[f"{way}.{'.'.join(moved)}"] = turns
+    driven = [row["follow"] for row in mine.values()]
+    samples = {name: _pose_skeleton(skeleton, turns=turns) for name, turns in poses.items()}
+    driver, fitted = _fit_pose_driver(
+        skeleton, samples, driver_joints=list(limbs), driven_joints=driven, kernel="thin_plate", roll=False
+    )
+    one = {
+        row["follow"]: {"source": limbs[0], "weight": share[name, limbs[0], follow_kernel.ONE_WAY], "roll": None}
+        for name, row in mine.items()
+    }
+    report["training_error"] = fitted["training_error"]
+    return Data(dict(driver.value) | {"constraints": one}, driver.arrays), report
 
 
 def _unpack_pose_driver(driver: Data) -> tuple[pose_driver_kernel.FittedDriver, Mapping[str, Any]]:

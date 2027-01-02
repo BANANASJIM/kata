@@ -230,7 +230,7 @@ def _report_pose_drivers(values: Mapping[str, Value], manifest: list[dict[str, A
     for slot, held in values.items():
         if slot == "drivers" or not isinstance(held, Data) or not isinstance(held.value, Mapping):
             continue
-        if held.value.get("kind") == "pose_driver":
+        if held.value.get("kind") == "pose_driver" and not held.value.get("constraints"):
             still = ", ".join([*held.value.get("morphs", ()), *held.value.get("driven_joints", ())])
             _manifest_entry(manifest, "dropped", f"driver {slot}", f"{why}; {still} do not move by themselves")
 
