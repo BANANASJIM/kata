@@ -12,8 +12,6 @@ import warnings
 from pathlib import Path
 from typing import Any, Literal
 
-import numpy as np
-
 import kata
 from kata.algorithms import mesh
 
@@ -41,14 +39,41 @@ def whole(character: kata.Character) -> kata.Character:
     """Rig a character that holds a body, a head and what was made on that head, each as it came from its recipe.
 
     The head goes onto the neck, and every part that has no weights yet goes along and turns with it. Another stage of
-    the same head, such as the smooth skin that the hair was drawn on, is hidden.
+    the same head, such as the smooth skin that the hair was drawn on, is hidden. Call it again after you add a part to
+    the head or put in another head, and the new parts go along too. Make eyes that turn afterwards, on `body/skin` and
+    the skeleton that this makes.
     """
     library = character.library
-    made = character.use(library.get("rig.character"), id="rig")
-    head, parts = geometry(made, "head/placed").point["id"], loose(made)
-    stages = [slot for slot, part in parts.items() if np.isin(head, part.point["id"]).all()]
+    if all(entry.id != "rig" for entry in character.recipe.entries):
+        _check(character)
+        character = character.use(library.get("rig.character"), id="rig")
+    head, parts = _regions(geometry(character, "head/placed")), loose(character)
+    stages = [slot for slot, part in parts.items() if head <= _regions(part)]
     hide = [(mesh.set_deliver, slot, {"id": f"{slot}/hidden", "deliver": False}) for slot in stages]
-    return made.apply_steps([*hide, *(on_head(library, slot) for slot in parts if slot not in stages)])
+    return character.apply_steps([*hide, *(on_head(library, slot) for slot in parts if slot not in stages)])
+
+
+def _check(character: kata.Character) -> None:
+    """Tell what to do when the recipe cannot work on a character."""
+    for slot, sort, line in (("body/cage", "body", "collar.L"), ("start/cage", "head", "ear_floor.L")):
+        part = character.values.get(slot)
+        if not isinstance(part, kata.Geometry) or f"region/{line}" not in part.edge:
+            message = (
+                f"whole() needs a {sort} of Kata in the slot {slot}: {sort}.start, or one that was made from it. It "
+                "closes the neck along points that no other mesh has. Join another mesh with mesh.combine and rig it "
+                "with skin.bind_lines"
+            )
+            raise ValueError(message)
+    if "skeleton" in character.values:
+        message = (
+            "there is a skeleton already, and whole() makes one that takes its place. Leave out rig.body, which "
+            "whole() does as well, and make eyes afterwards, with face=At('body/skin') and skeleton=At('skeleton')"
+        )
+        raise ValueError(message)
+
+
+def _regions(part: kata.Geometry) -> set[str]:
+    return {name for name in part.face if name.startswith("region/")}
 
 
 def on_head(library: kata.Library, slot: str) -> tuple[kata.Asset, dict[str, Any]]:
@@ -58,17 +83,33 @@ def on_head(library: kata.Library, slot: str) -> tuple[kata.Asset, dict[str, Any
 
 def loose(character: kata.Character) -> dict[str, kata.Geometry]:
     """The finished parts that have no weights, so that no joint moves them, by slot."""
-    return {name: part for name, part in in_pose(character, {}).items() if "skin_joint" not in part.point}
+    return {name: part for name, part in _finished(character, {}).items() if "skin_joint" not in part.point}
 
 
 def in_pose(
     character: kata.Character, turns: Turns, springs: Literal["rest", "off"] | dict[str, float] = "rest"
 ) -> dict[str, kata.Geometry]:
-    """The finished parts of a character in a pose. Turns of the left side alone count for both."""
+    """The finished parts of a character in a pose. Turns of the left side alone count for both arms and legs.
+
+    `springs` is that of `kata.posed`: `{"over_s": 0.25}` shows hair and cloth in full swing, as the move ends.
+    """
+    parts = _finished(character, turns, springs)
+    if left := [name for name, part in parts.items() if "skin_joint" not in part.point]:
+        message = (
+            f"no joint moves {', '.join(left)}: they stay where they were made. If that was on the head, call "
+            "whole() again and they go along. skin.transfer_weights gives clothes the weights of the body"
+        )
+        warnings.warn(message, kata.StepWarning, stacklevel=2)
+    return parts
+
+
+def _finished(
+    character: kata.Character, turns: Turns, springs: Literal["rest", "off"] | dict[str, float] = "rest"
+) -> dict[str, kata.Geometry]:
+    alike = any(".L" in joint for joint in turns) and not any(".R" in joint for joint in turns)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", kata.StepWarning)  # of parts without weights
-        one_side = any(".L" in joint for joint in turns) and not any(".R" in joint for joint in turns)
-        parts = kata.posed(character, turns=turns, mirror=one_side, springs=springs)
+        parts = kata.posed(character, turns=turns, mirror=alike, springs=springs)
     return {name: part for name, part in parts.items() if isinstance(part, kata.Geometry) and len(part.face["size"])}
 
 

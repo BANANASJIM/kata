@@ -1,5 +1,6 @@
 """`rig.character` puts a head on a body and makes both move, and `rig.on_head` takes along what sits on the head."""
 
+import warnings
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
@@ -8,7 +9,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import mesh, rig, skin
+from kata.algorithms import face, mesh, rig, skin, surface
 from rig_demo import Turns
 from whole import LOOK_DOWN, LOOK_LEFT, in_pose, whole
 
@@ -110,6 +111,49 @@ def test_hair_stays_as_it_lay_on_the_head(made: Made) -> None:
     for layer in ("inner", "middle", "outer", "fine"):
         there = places(alone[f"hair/{layer}"]) @ matrix.T + shift
         np.testing.assert_allclose(places(c[f"hair/{layer}"]), there, atol=1e-5)
+
+
+def test_a_part_that_comes_later_is_missed_and_goes_along_after_another_call(made: Made) -> None:
+    c = made(*PAIRS[1])
+    wide = np.linspace(-0.1, 0.1, 330)
+    hat = [[[x, 0.25, z] for x in wide] for z in wide]  # with more points than the rows of the head count to
+    c = c.apply(surface.subd_cage, "hat", id="hat", rows=hat)
+    with pytest.warns(kata.StepWarning, match=r"no joint moves hat: .* call whole\(\) again"):
+        in_pose(c, {})
+    c = whole(c)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", kata.StepWarning)
+        parts = in_pose(c, {})
+    matrix, shift = placed(c)
+    there = np.array(hat).reshape(-1, 3) @ matrix.T + shift
+    np.testing.assert_allclose(places(parts["hat"]), there, atol=1e-5)
+
+
+def test_eyes_are_made_on_the_whole_body_and_turn_with_the_head(made: Made) -> None:
+    c = made(*PAIRS[1])
+    writes = {"face": "body/skin", "skeleton": "skeleton", "expressions": "expression"}
+    c = c.apply(face.eye_rig, writes, id="eyes", face=kata.At("body/skin"), skeleton=kata.At("skeleton"))
+    on = {"face": kata.Live("body/skin"), "skeleton": kata.Live("skeleton")}
+    c = c.apply(face.eye_layers, {"iris": "eye/iris"}, id="iris", roles=["iris"], **on)
+    rest, posed, matrix = in_pose(c, {}), in_pose(c, LOOK_LEFT), turned(c, LOOK_LEFT)
+    there = places(rest["eye/iris"]) @ matrix[:3, :3].T + matrix[:3, 3]
+    np.testing.assert_allclose(places(posed["eye/iris"]), there, atol=1e-5)
+    held = c["skeleton"]
+    assert isinstance(held, kata.Skeleton)
+    assert {"eye.L", "eye.R", "hand.L"} <= set(held.names)
+
+
+def test_what_cannot_be_made_whole_is_told() -> None:
+    library = kata.Library(LIBRARY)
+    body = kata.Character(library).use(library.get("body.start"), id="body")
+    with pytest.raises(ValueError, match=r"needs a head of Kata in the slot start/cage"):
+        whole(body)
+    ball = [[[np.sin(a) * r, 1.6 + r, np.cos(a) * r] for a in np.linspace(0, 6, 12)] for r in (0.05, 0.1, 0.12)]
+    with pytest.raises(ValueError, match=r"needs a head of Kata in the slot start/cage"):
+        whole(body.apply(surface.subd_cage, "start/cage", id="ball", rows=ball))
+    rigged = body.use(library.get("rig.body"), id="moves").use(library.get("head.start_nelly"), id="head")
+    with pytest.raises(ValueError, match=r"there is a skeleton already"):
+        whole(rigged)
 
 
 @pytest.mark.parametrize("kind", ["vrm", "glb"])
