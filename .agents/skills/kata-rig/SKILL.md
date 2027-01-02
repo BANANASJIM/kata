@@ -59,7 +59,7 @@ kata.sheet({"looks left": in_pose(c, LOOK_LEFT)}, {"front": (0, 0), "side": (90,
 `python whole.py out body.start_feixiao head.start_nelly` does this from the command line, for any two of the library. It draws seven poses and exports the character.
 
 - **The recipe `rig.character`** moves the head onto the neck, scales it until the two open rims fit, closes the skin, and does all that `rig.body` does. The body is still `body/cage` and `body/skin`, now with the head.
-- **The recipe `rig.on_head`** takes one part along that was made on the head: hair, an eyeball, teeth, a hat. `whole` uses it for every finished part without weights, so put on clothes only afterwards. The part moves in one piece, so a long ponytail stays stiff.
+- **The recipe `rig.on_head`** takes one part along that was made on the head: hair, an eyeball, teeth, a hat. `whole` uses it for every finished part without weights, so put on clothes only afterwards. The part moves in one piece. Hair is then [hung on springs](#let-hair-swing).
 - **Change the face, the hair or the body** before the step `rig`, as above, and what was there goes along.
 - **Something new on the head** stays at the feet until you call `c = whole(c)` again. This is so for a hat, made in `start/cage` where the head was, and for hair that came with another head: `c = whole(c.replace("head", library.get("hair.start_changli")))`. `in_pose` warns of parts that no joint moves.
 
@@ -89,6 +89,22 @@ kata.sheet({"looks left": in_pose(c, look)}, {"from there": (65, 0)}, target=(0,
 ```
 
 Steps of the body are now one level down, such as `rig/body/arms`. The turns are in the table below.
+
+## Let hair swing
+
+`whole` does this too. It puts the layers of hair into one part, `hair/all`, and hangs it on springs with the recipe `rig.strands`. Short hair and what lies on the skull stays with the head. To hang something by hand, such as a ribbon or hair of your own, give the recipe one part with named strands:
+
+```python
+c = c.use(library.get("rig.strands"), id="ribbon/swing", prefix="ribbon/", outer={"part": "ribbon"})
+```
+
+The recipe makes a chain of joints for each bunch that hangs free, weights, balls and capsules on the body that keep it out, and springs in the slot `spring_bones`. These go into the VRM. `c.report("hair/all/swing/chains")` names the chains and the strands in each.
+
+- **A pose shows the hair at rest in it.** See it in full swing with `kata.posed(c, turns=turns, springs={"over_s": 0.25})`, as the body stops after a quarter of a second. Add `"at_s": 0.4` for a moment later. `springs="off"` leaves the hair as it was modelled. `in_pose` takes the same.
+- **Hold a chain in a place of your own** by turning its joints like any other: `turns={"spring.hair.tailBase.01": {"x": -30}}`. The springs leave a chain alone that `turns` names. Turn several of its joints a little to bend it.
+- **Softer or stiffer:** `c.revise("hair/all/swing", stiffness=[1, 0.5])`, at the root and at the tip. The start is `[2, 1]`. Judge it in a slow step, a quick turn and a sudden stop: it should swing on for about half a second and not shake.
+- **Let it hang down:** springs have no weight at first, which keeps the shape you drew. If the body bends far forward, a ponytail then stands off. `gravity=0.5` lets it fall, and it also sinks a little at rest.
+- **Other bunches:** `c.revise("hair/all/swing/chains", chains={"tail": {"strands": "tail*"}, "lock*": {}})` in place of those it found. `kata.spec("rig.cluster_chains")` has all it takes.
 
 ## Pose it
 

@@ -1,0 +1,14 @@
+{
+ "id": "rig.strands",
+ "version": 1,
+ "kind": "recipe",
+ "form": "recipe",
+ "sha256": "d891a5b1990cf3e9b208cc3e2ed4f9c8abe7a6fab3e38dafc59dca82e972c1e3",
+ "source": "Our own. Which strands swing and how stiff was judged on finished hair, with the proportions of game characters.",
+ "author": "The Kata authors",
+ "license": "MIT",
+ "public": false,
+ "uses": [],
+ "extra": {},
+ "archive_sha256": null
+}

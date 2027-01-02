@@ -701,10 +701,12 @@ def bind_chains(  # noqa: PLR0913
 
     `chains` is the table that `rig.cluster_chains` makes. Every strand goes with the chains of its entry and with no
     other, so locks that lie side by side do not pull at each other. Strands the table does not name stay with
-    `root_joint`, which is the parent of the chains unless given, and `report["still"]` lists them. Bind each part of
-    the hair with the same table. Within an entry, `isolate_by="region"` restricts binding and smoothing to
-    the named members of each chain. `"structure"` uses matching `curve_structure` IDs instead. Points without
-    a match stay with the parent. The report warns when truncation drops more than 10% of a point's weight.
+    `root_joint`, which is the parent of the chains unless given, and `report["still"]` lists them. With an empty
+    table, as for short hair, all do. Bind each part of the hair with the same table.
+
+    Within an entry, `isolate_by="region"` restricts binding and smoothing to the named members of each chain.
+    `"structure"` uses matching `curve_structure` IDs instead. Points without a match stay with the parent. The report
+    warns when truncation drops more than 10% of a point's weight.
 
     It goes by the distance to a bone. Fingers, toes, elbows and knees take weight from what lies close by and bulge:
     bind those with `bind_lines`, at the lines where they bend.
@@ -743,6 +745,10 @@ def bind_chains(  # noqa: PLR0913
             raise ValueError(message)
         (root_joint,) = parents
     partial = ids is not None or region is not None or weights is not None
+    if isinstance(chains, Data) and not table and not partial:
+        elements = geometry.face if len(geometry.face.get("size", ())) else geometry.edge
+        here = [name for name in selection.authored_regions(geometry, elements) if name not in strand_kernel.SIDES]
+        return bind_rigid(geometry, skeleton, joint=root_joint), {"still": here, "chains": 0, "warnings": []}
     _check_joint_palette(geometry, skeleton, partial=partial)
     mask_weights, _ = selection.resolve_point_weights(
         geometry, ids=ids, region=region, weights=weights, default_all=False

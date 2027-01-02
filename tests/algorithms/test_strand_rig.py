@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import curve, hair, mesh, rig, simulate, skin, source, texture
+from kata.algorithms import curve, hair, mesh, rig, simulate, skin, source, surface, texture
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import strands
 from kata.kernels.spring import clearances
@@ -779,3 +779,47 @@ def test_truncation_keeps_mirror_pairs_and_warns_about_lost_weight() -> None:
     assert weight_of(bound, list(left))[middle].max() > 0.1
     for a, b in zip(left, right, strict=True):
         np.testing.assert_allclose(weight_of(bound, [a])[middle], weight_of(bound, [b])[middle], atol=1e-6)
+
+
+def test_it_finds_the_hair_that_hangs_free_and_leaves_the_rest() -> None:
+    turn = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    rings = [
+        [[0.1 * np.sin(b) * np.cos(a), 0.1 * np.cos(b), 0.1 * np.sin(b) * np.sin(a)] for a in turn]
+        for b in np.linspace(0.05, 3.09, 14)
+    ]
+    skull = surface.subd_cage(rings, closed=True)
+    place = rig.append_chains(chains=[[("neck", [0, -0.1, 0]), ("head", [0, 0, 0])]])
+
+    def over(angle: float) -> list[float]:
+        return [0.11 * float(np.sin(angle)), 0.11 * float(np.cos(angle)), 0.0]
+
+    down = [[0, -0.08 * k, -0.13] for k in range(6)]
+    guides = {
+        "cap": [over(a) for a in np.linspace(0, 1.4, 9)],
+        "tail": [[0, 0.06, -0.085], [0, 0.07, -0.12], *down],
+        "tail2": [[0.01, 0.06, -0.085], [0.01, 0.07, -0.12], *([x + 0.01, y, z] for x, y, z in down)],
+        "tuft": [[0, -0.41, -0.13], [0, -0.5, -0.13], [0, -0.6, -0.13]],
+        "lock.L": [over(1.4), [0.115, -0.1, 0], [0.12, -0.2, 0], [0.12, -0.3, 0]],
+    }
+    locks = hair.hair_guides(guides={n: {"points": p, "width": 0.02} for n, p in guides.items()})
+    out, report = rig.cluster_chains(locks, place, parent="head", on=skull)
+    assert report["still"] == ["cap"]
+    assert {name: row["strands"] for name, row in report["chains"].items()} == {
+        "tail": ["tail", "tail2", "tuft"],
+        "lock.L": ["lock.L"],
+    }
+    skeleton, table = out["skeleton"], out["chains"]
+    assert isinstance(skeleton, Skeleton)
+    assert isinstance(table, Data)
+    assert pivot(skeleton, table.value["tail"]["joints"][-1])[1] < -0.55, "the tail goes on into its tuft"
+    bound, _ = skin.bind_chains(hair.hair_cards(locks)[0], skeleton, chains=table)
+    assert weight_of(bound, ["head"])[points_of(bound, "cap")].min() == 1
+    with pytest.raises(ValueError, match="give chains, or on"):
+        rig.cluster_chains(locks, place, parent="head")
+    short, report = rig.cluster_chains(
+        hair.hair_guides(guides={"cap": {"points": guides["cap"]}}), place, parent="head", on=skull
+    )
+    assert report["warnings"] == ["no strand hangs free of head, so none swings"]
+    cap, report = skin.bind_chains(locks, place, chains=short["chains"], root_joint="head")
+    assert weight_of(cap, ["head"]).min() == 1
+    assert rig.fit_colliders(skin.bind_rigid(skull, place, joint="head"), place, clear=short["chains"])[1]["note"]
