@@ -4,6 +4,8 @@
 //! deformed pose samples. Every FFI call is confined to this crate behind [`solve`].
 #![allow(unsafe_code)]
 
+// Links the C++ standard library, by the name it has on this platform.
+use link_cplusplus as _;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, c_char};
 

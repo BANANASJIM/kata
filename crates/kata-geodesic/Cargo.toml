@@ -11,6 +11,9 @@ categories.workspace = true
 build = "build.rs"
 links = "kata_geodesic"
 
+[dependencies]
+link-cplusplus = "1.0.12"
+
 [build-dependencies]
 cmake = "0.1"
 
