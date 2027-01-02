@@ -59,8 +59,34 @@ kata.sheet({"looks left": in_pose(c, LOOK_LEFT)}, {"front": (0, 0), "side": (90,
 `python whole.py out body.start_feixiao head.start_nelly` does this from the command line, for any two of the library. It draws seven poses and exports the character.
 
 - **The recipe `rig.character`** moves the head onto the neck, scales it until the two open rims fit, closes the skin, and does all that `rig.body` does. The body is still `body/cage` and `body/skin`, now with the head.
-- **The recipe `rig.on_head`** takes one part along that was made on the head: hair, an eyeball, teeth, a hat. `whole` uses it for every finished part without weights, so put on clothes only afterwards. For one that you add later: `c.use(library.get("rig.on_head"), id="hat", prefix="hat/", outer={"part": "hat"})`. Make it on the head where that was, in `start/cage`. It moves in one piece, so a long ponytail stays stiff.
-- **Change the face, the hair or the body** before the step `rig`, as above, and all of it goes along.
+- **The recipe `rig.on_head`** takes one part along that was made on the head: hair, an eyeball, teeth, a hat. `whole` uses it for every finished part without weights, so put on clothes only afterwards. The part moves in one piece, so a long ponytail stays stiff.
+- **Change the face, the hair or the body** before the step `rig`, as above, and what was there goes along.
+- **Something new on the head** stays at the feet until you call `c = whole(c)` again. This is so for a hat, made in `start/cage` where the head was, and for hair that came with another head: `c = whole(c.replace("head", library.get("hair.start_changli")))`. `in_pose` warns of parts that no joint moves.
+
+**Eyes that turn come last.** Make them on the whole body, because `rig.character` makes the skeleton and joints that were there before are lost:
+
+```python
+from kata.algorithms import face
+
+roles = ["sclera", "iris", "pupil", "highlight", "lid", "lid_shadow"]
+c = c.apply(
+    face.eye_rig,
+    {"face": "body/skin", "skeleton": "skeleton", "expressions": "expression"},
+    id="eyes",
+    face=kata.At("body/skin"),
+    skeleton=kata.At("skeleton"),
+)
+c = c.apply(
+    face.eye_layers,
+    {role: f"eye/{role}" for role in roles},
+    id="eye_layers",
+    face=kata.Live("body/skin"),
+    skeleton=kata.Live("skeleton"),
+    roles=roles,
+)
+look = LOOK_LEFT | {"eye.L": {"y": 15}, "eye.R": {"y": 15}}
+kata.sheet({"looks left": in_pose(c, look)}, {"from there": (65, 0)}, target=(0, 1.6, 0), height_m=0.3).save("eyes.png")
+```
 
 Steps of the body are now one level down, such as `rig/body/arms`. The turns are in the table below.
 
