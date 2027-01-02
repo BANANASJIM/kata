@@ -2514,3 +2514,13 @@ def test_deform_field_scale_is_a_multiplier_and_falloff_is_documented() -> None:
     assert "scale" in kata.spec("deform_field")["doc"]
     assert '"falloff": [1.0, 2.0]' not in kata.spec("deform")["doc"]
     assert '"falloff": [1.0, 2.0]' not in kata.spec("deform_residual")["doc"]
+
+
+def test_deform_skeleton_warns_on_unskinned_mesh() -> None:
+    skel = _skeleton_two_joints()
+    mesh = kata.Geometry.polygons([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]], [0, 1, 2])
+    after = mesh.replace(point={"position": mesh.point["position"] + [0.0, 0.5, 0.0]})
+    moved, report = deform.deform_skeleton(skel, mesh, after)
+    np.testing.assert_array_equal(moved.joint["translation"], skel.joint["translation"])
+    assert report["moved"] == {}
+    assert any("skin weights" in w for w in report["warnings"])
