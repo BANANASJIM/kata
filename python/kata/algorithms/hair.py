@@ -2,10 +2,8 @@
 
 import hashlib
 import itertools
-import json
 import re
 from collections.abc import Mapping, Sequence
-from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import numpy as np
@@ -30,11 +28,7 @@ from kata.core.value import Geometry
 from kata.kernels import native, sheet, strands
 from kata.kernels.mesh import mirror as mesh_mirror
 
-_ROOT = Path(__file__).resolve().parents[2]
-_CONFIG = Path("assets/hair.json")
-_HAIR_FILE = (_ROOT if (_ROOT / _CONFIG).is_file() else _ROOT.parent) / _CONFIG
-_HAIR_CONFIG = json.loads(_HAIR_FILE.read_text(encoding="utf-8"))
-_MAX_GROOVES = _HAIR_CONFIG["grooves"]["max_grooves"]
+_MAX_GROOVES = strands.CONFIG["grooves"]["max_grooves"]
 _Grooves = Annotated[int, Range(ge=0, le=_MAX_GROOVES)]
 _Profile = float | Sequence[float]
 _FluteDepth = float | Sequence[_Profile] | Mapping[str | int, _Profile]
@@ -860,7 +854,7 @@ def _named_sheet(
     groups = [[f"{name}/{side}" for side in "ABT"] for name in names]
     counts = [len(paths[group[0]]) + 1 for group in groups]
     if spec["tip"] == "welded_point":
-        sheet.taper(points, counts, shared, _HAIR_CONFIG["taper"]["full_share"])
+        sheet.taper(points, counts, shared, strands.CONFIG["taper"]["full_share"])
     try:
         mesh, report = native.hair_sheet(packing.lines(Geometry(point=points, edge=edges)), dict(spec, pairs=groups))
     except ValueError as error:
@@ -878,10 +872,17 @@ def _named_sheet(
         for key, (i, j, path) in shared.items()
     }
     report["names"] = names
-    starts = pos[[[links[paths[k][0], 0] for k in group] for group in groups]]
+    starts = []
+    for group in groups:
+        paths_at = [paths[k] for k in group]
+        left, right, crest = [pos[np.r_[links[path[0], 0], links[path, 1]]] for path in paths_at]
+        rise = crest - (left + right) / 2
+        # A whorl has no cross-section at the first point. Use the first non-flat station.
+        index = int(np.argmax(np.any(rise != 0, axis=1)))
+        starts.append([left[index], right[index], crest[index]])
     report["exposed_roots"] = sheet.exposed(
         names,
-        starts,
+        np.asarray(starts),
         (
             result.point["position"],
             packing.triangles(result),

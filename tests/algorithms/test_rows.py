@@ -1,0 +1,94 @@
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+import kata
+from kata.algorithms import hair, mesh, source, surface
+
+
+def _base() -> kata.Geometry:
+    g = kata.Geometry.polygons(
+        [[x / 10, y / 10, 0] for y in range(5) for x in range(5)],
+        [[i, i + 1, i + 6, i + 5] for i in range(20) if i % 5 < 4],
+        4,
+    )
+    result: kata.Geometry = mesh.tag_region(g, "rim", line=[0, 1, 2, 3, 4])[0]
+    return result
+
+
+def _path(rails: kata.Geometry, name: str) -> np.ndarray[Any, Any]:
+    pairs = rails.edge["point"][rails.edge[f"region/{name}"]]
+    return np.array(rails.point["position"][np.r_[pairs[0, 0], pairs[:, 1]]])
+
+
+def test_named_start_and_fitted_end_release_and_thin_tips() -> None:
+    end = surface.curve_fit([[0, 0.4, 0], [0.4, 0.4, 0]], "end")["curve"]
+    rails, _ = surface.surface_trace_guides(
+        _base(), rows={"fan": {"start": "rim", "end": end, "count": 4}}, smooth_radius_m=0.002
+    )
+    seam = _path(rails, "fan/edge/1")
+    b = _path(rails, "fan/0/B")
+    a = _path(rails, "fan/1/A")
+    t = _path(rails, "fan/1/T")
+    np.testing.assert_array_equal(a[: len(seam)], seam)
+    np.testing.assert_array_equal(b[: len(seam)], seam)
+    assert not np.allclose(a[-1], b[-1])
+    right = _path(rails, "fan/1/B")
+    width = np.linalg.norm(a - right, axis=1)
+    height = np.linalg.norm(t - (a + right) / 2, axis=1)
+    assert (np.diff(width[-4:]) < 0).all()
+    assert (np.diff(height[-4:]) < 0).all()
+    assert height[-1] == width[-1] == 0
+    m, r = hair.hair_sheet(rails, pairs="named")
+    assert len(m.face["size"])
+    assert len(r["seams"]) == 3
+
+
+def test_through_ignores_surface_lift_and_layer_order_is_cumulative() -> None:
+    row = {
+        "start": [[0, 0, 0.02], [0.3, 0, 0.02]],
+        "through": [[[0, 0.2, 0.12], [0.3, 0.2, 0.12]]],
+        "end": [[0, 0.4, 0.02], [0.3, 0.4, 0.02]],
+        "count": 3,
+        "lift_profile": [0, 0.5, 0],
+    }
+    g, _ = surface.surface_trace_guides(_base(), rows={"row": row})
+    np.testing.assert_allclose(_path(g, "row/edge/1")[-1], [0.1, 0.2, 0.12], atol=1e-6)
+    stacked, _ = surface.surface_trace_guides(
+        _base(), rows={"fan.L": dict(row, over="next", width_overlap=1.2, asymmetry=0.2)}, mirror=True
+    )
+    assert "region/fan.L/edge/1" not in stacked.edge
+    peaks = [_path(stacked, f"fan.L/{i}/A")[:, 2].max() for i in range(3)]
+    assert peaks[0] > peaks[1] > peaks[2]
+    assert not np.isclose(_path(stacked, "fan.R/1/A")[0, 0], -_path(stacked, "fan.L/1/A")[0, 0])
+    with pytest.raises(ValueError, match="over forms a cycle"):
+        surface.surface_trace_guides(_base(), rows={"fan": dict(row, over=[[0, 1], [1, 0]])})
+
+
+def test_recipe_retrace_changes_pair_count(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path)
+    base = lib.add("plane", _base(), kind="geometry", source="test", author="test", license="MIT")
+    c = kata.Character(lib).apply(source.load, "support", id="base", value=base)
+    row = {"start": "rim", "end": [0.2, 0.4, 0], "count": 3}
+    c = c.apply(surface.surface_trace_guides, "lines", id="trace", surface=kata.Live("support"), rows={"row": row})
+    c = c.apply(hair.hair_sheet, "locks", id="loft", rails=kata.Live("lines"), pairs="named")
+    changed = c.revise("trace", rows={"row": dict(row, count=5)})
+    new, old = changed["locks"], c["locks"]
+    assert isinstance(new, kata.Geometry)
+    assert isinstance(old, kata.Geometry)
+    assert set(new.face["curve_index"]) == set(range(5))
+    assert set(old.face["curve_index"]) == set(range(3))
+
+
+def test_fan_from_one_point_and_detached_ends() -> None:
+    start = [0.2, 0, 0]
+    row = {"start": start, "end": [[0.02, 0.4, 0.08], [0.38, 0.4, 0.08]], "count": 5, "detach_u": 0.55}
+    rails, _ = surface.surface_trace_guides(_base(), rows={"fan": row})
+    line = _path(rails, "fan/0/A")
+    np.testing.assert_allclose(line[0], start, atol=1e-6)
+    assert line[-1, 2] == pytest.approx(0.08)
+    assert line[-2, 2] > line[-3, 2] > 0
+    _, info = hair.hair_sheet(rails, pairs="named")
+    assert info["pairs"] == 5

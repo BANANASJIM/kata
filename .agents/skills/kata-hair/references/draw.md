@@ -73,3 +73,31 @@ Keep the same number of stations on each full path, counting the shared part onc
 Use `hair.hair_sheet(rails, pairs="named", groove_m={"back/edge/3": [0, .001, 0]})`.
 The groove fades at both ends. Pass the overlying mesh as `cover` to check which roots still show.
 Look at `report["exposed_roots"]` and the picture from above. Use stored normals to inspect the join.
+
+## Lay out a row
+
+Start with two lines running across the flow, in matching directions. Give XYZ points in metres, a fitted curve,
+a single point or a line name on the support. If the head has no named hairline, pick a few points with
+`Picture.points_at`. A rough line read from an image works. Give a third line at the widest place if the shape
+matters more than following the support.
+
+```python
+from kata.algorithms import hair, surface
+
+part = [[0, .197, .008], [0, .21, -.04], [0, .19, -.078]]
+widest = [[.086, .115, .044], [.104, .116, -.037], [.07, .112, -.107], [0, .105, -.14]]
+hem = [[.075, .043, .041], [.093, .008, -.03], [.048, .021, -.085], [0, .035, -.104]]
+rows = {"back.L": dict(start=part, through=[widest], end=hem, count=7,
+                       widths=[2, 1, 3, 1, 2, 3, 1], over="next", width_overlap=1.3, asymmetry=.15)}
+c = c.apply(surface.surface_trace_guides, "lines", id="trace", surface=kata.Live("head/skin"), rows=rows, mirror=True)
+c = c.apply(hair.hair_sheet, "hair/rows", id="loft", rails=kata.Live("lines"), pairs="named")
+c = c.revise("trace", rows={"back.L": dict(rows["back.L"], count=9)})
+```
+
+- For a smooth run, omit `over` and `width_overlap`. `split_u` sets where each seam opens. The free ends narrow in
+  width and thickness together. To keep a cut edge, give `split_u=1` and `tip="blunt_cap"`.
+- For overlapping strips, use `over="next"` or `"previous"` to keep the same order after a count change.
+- Without `through`, use `smooth_radius_m` on the trace step to soften small bumps on the support. In a row,
+  set `lift_profile` in metres and `detach_u` where it should leave the support.
+- Inspect the parting from above and the joins from below. Vary spacing, release and thickness before adding fine
+  strands. Keep changes on the named guides so the live loft follows them.
