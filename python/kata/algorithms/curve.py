@@ -393,7 +393,12 @@ def curve_braid(  # noqa: PLR0913
     Weave unbranched spine curves into surface-seated, interlocked multi-strand braids in local RMF space.
 
     Without more, a braid is as wide as its curve all along, its strands pack tightly against each other, and two of
-    them cross again after one and a half widths, sooner where it is thinner. `tightness` packs strands
+    them cross again after one and a half widths, sooner where it is thinner. Pass `width_m` to override
+    `curve_width` with a uniform total braid width in metres (controlling crossing pitch, weave amplitude, and
+    individual strand widths together; `curve_thickness` is not scaled by `width_m`), and `depth_m` to override the
+    normal-direction weave half-amplitude in metres (before `flatten_ratio`). If `min_strand_clearance_m < 0`,
+    `report["warnings"]` flags strand overlap—reduce `curve_thickness`, widen `width_m`, or increase `depth_m`.
+    `tightness` packs strands
     from loose (`0.0`, `1.35x` clearance) to tightly interlocked (`1.0`, `1.10x`). `strand_bank_deg` rolls each
     strand's `curve_twist` along its lateral crossing slope for crisp 3D ribbon catchlights. `flatten_ratio`
     compresses the braid cross-section against the normal (defaulting to `0.7` when seated on `surface`,

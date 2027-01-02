@@ -60,8 +60,10 @@ pub struct BraidSpec {
     /// Crossings along the whole braid; `None` is as many as a braid of its width has.
     #[serde(default)]
     pub crossings: Option<f64>,
+    /// Uniform total braid width in metres overriding `curve_width` (crossing pitch, weave amplitude, and strand widths).
     #[serde(default)]
     pub width_m: Option<f64>,
+    /// Normal-direction weave half-amplitude in metres (before `flatten_ratio`), overriding `curve_thickness` scaling.
     #[serde(default)]
     pub depth_m: Option<f64>,
     #[serde(default = "default_taper")]
@@ -348,9 +350,12 @@ impl StrandBuilder {
 /// How much of the braid is woven at each sample, from 0 at its start to 1 at its end, and how many crossings a braid
 /// has with [`PITCH`] widths between them. It is woven more closely the thinner it is.
 fn weave(spine: &SampledSpine, spec: &BraidSpec) -> (Vec<f64>, f64) {
-    let max_w = f64::from(spine.widths.iter().copied().fold(0.0_f32, f32::max));
+    let base_w = |i: usize| spec.width_m.unwrap_or_else(|| f64::from(spine.widths[i]));
+    let max_w = spec
+        .width_m
+        .unwrap_or_else(|| f64::from(spine.widths.iter().copied().fold(0.0_f32, f32::max)));
     let least = if max_w > MIN_LEN { 0.1 * max_w } else { 0.002 };
-    let width = |i: usize| (f64::from(spine.widths[i]) * spec.taper.mul_add(-0.5 * spine.u_vals[i], 1.0)).max(least);
+    let width = |i: usize| (base_w(i) * spec.taper.mul_add(-0.5 * spine.u_vals[i], 1.0)).max(least);
     let mut woven = vec![0.0_f64; spine.u_vals.len()];
     for i in 1..woven.len() {
         let length = spine.positions[i - 1].distance(spine.positions[i]);
@@ -772,15 +777,16 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
         }
         let spine = sample(samples)?;
         let mean_w = f64::from(spine.widths.iter().copied().sum::<f32>()) / (spine.widths.len().max(1) as f64);
+        let eff_mean_w = spec.width_m.unwrap_or(mean_w);
         let max_th = f64::from(spine.thicknesses.iter().copied().fold(0.0_f32, f32::max));
         // Thickness-aware minimum weave amplitude scaled by `tightness` so core strands interlock cleanly.
         let min_sep_amp = (max_th * th_scale * sep_factor) / sep_coeff;
-        let default_amp_x = if is_round {
-            (mean_w * 0.3).max(min_sep_amp).max(0.002)
+        let zero_fallback = if eff_mean_w > MIN_LEN { 0.0 } else { 0.002 };
+        let amp_x = if is_round {
+            (eff_mean_w * 0.3).max(min_sep_amp).max(zero_fallback)
         } else {
-            (mean_w * 0.3).max(0.002)
+            (eff_mean_w * 0.3).max(zero_fallback)
         };
-        let amp_x = spec.width_m.unwrap_or(default_amp_x);
         let default_depth_ratio = if is_round {
             1.0
         } else {
@@ -790,7 +796,7 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
             || {
                 (amp_x * default_depth_ratio * eff_flatten)
                     .max(min_sep_amp)
-                    .max(0.002 * eff_flatten)
+                    .max(zero_fallback * eff_flatten)
             },
             |d| d * eff_flatten,
         );
@@ -869,8 +875,8 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
             let u = spine.u_vals[i];
             let taper_w = (0.35 * spec.taper).mul_add(-u, 1.0);
             let taper_th = spec.taper.mul_add(-u, 1.0).max(0.15);
-            let w_i =
-                (f64::from(spine.widths[i]) * spec.strand_width_scale * pattern_w_mul * taper_w).max(MIN_STRAND_SIZE_M);
+            let eff_w = spec.width_m.unwrap_or_else(|| f64::from(spine.widths[i]));
+            let w_i = (eff_w * spec.strand_width_scale * pattern_w_mul * taper_w).max(MIN_STRAND_SIZE_M);
             let th_i = (f64::from(spine.thicknesses[i]) * th_scale * taper_th).max(MIN_STRAND_SIZE_M);
             strand_w_f64.push(w_i);
             strand_th_f64.push(th_i);
@@ -936,6 +942,7 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
             let depths: Vec<_> = feed.thicknesses.iter().map(depth).collect();
             let feeders = feeders::Feeders {
                 spine: &feed,
+                width_override: spec.width_m,
                 lateral: &reach,
                 depth: &depths,
                 width_scale: spec.strand_width_scale,
@@ -1019,6 +1026,18 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
     out_graph.weights = weights;
     out_graph.copy_metadata_from(&graph);
 
+    let min_clearance = if global_min_clearance.is_finite() {
+        global_min_clearance
+    } else {
+        0.0
+    };
+    if min_clearance < 0.0 {
+        builder.warnings.push(format!(
+            "braid strands overlap (min_strand_clearance_m={min_clearance:.6} m); \
+             widen the braid (width_m), reduce curve_thickness, or pass a larger depth_m"
+        ));
+    }
+
     let report = BraidReport {
         pattern: spec.pattern.clone(),
         input_chains: chains.len(),
@@ -1026,11 +1045,7 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
         output_points: out_graph.positions.len(),
         output_edges: out_graph.edges.len(),
         warnings: builder.warnings,
-        min_strand_clearance_m: if global_min_clearance.is_finite() {
-            global_min_clearance
-        } else {
-            0.0
-        },
+        min_strand_clearance_m: min_clearance,
         seated: any_chain_seated,
         max_surface_gap_m,
     };
