@@ -267,6 +267,7 @@
   "list what assets exist": ["Library.ids"],
   "what do we already have stored as assets": ["Library.ids"],
   "which versions of this preset are there": ["Library.versions"],
+  "build a sheet from named curves": ["mesh.sheets"],
   "find the open edges of the mesh": ["mesh.boundary_loops"],
   "where are the holes in this mesh": ["mesh.boundary_loops", "topology.cage_topology", "body.cuff_check"],
   "cap an open hole": ["mesh.cap_holes", "topology.roll_in", "topology.quad_patch"],
