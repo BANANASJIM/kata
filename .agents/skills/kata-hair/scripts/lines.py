@@ -136,7 +136,14 @@ def close_slits(  # noqa: PLR0913
         guides, _ = surface.surface_trace_guides(skin, rows=draft["rows"], step_m=step_m)
         locks, loft = hair.hair_sheet(guides, pairs="named")
         fit = surface.coverage_raycast(
-            skin, locks, reference=reference, read=draft, loft=loft, max_distance_m=reach_m, view_pitch_m=pitch_m
+            skin,
+            locks,
+            reference=reference,
+            read=draft,
+            loft=loft,
+            max_distance_m=reach_m,
+            view_pitch_m=pitch_m,
+            guides=guides,
         )["fit"]
         return draft, fit
 

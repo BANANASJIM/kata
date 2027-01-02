@@ -3752,6 +3752,7 @@ def coverage_raycast(  # noqa: PLR0913
     loft: Mapping[str, Any] | None = None,
     max_distance_m: NonNegative = 0.05,
     view_pitch_m: Positive | None = None,
+    guides: Geometry | None = None,
 ) -> dict[str, Any]:
     """Check whether hair or clothes cover the skin: find a bald spot on the scalp or skin that shows through a gap.
 
@@ -3770,6 +3771,8 @@ def coverage_raycast(  # noqa: PLR0913
     views through an empty head. Widest first. `width_m` estimates the largest clear span across the
     local flow in the sampled views. With the original `read["rows"]`, `u` gives the start and end
     fractions along each strip's centre line for `curve_edit`. Allow for the pixel pitch.
+    Give the named `guides` used for the loft to measure on the traced paths and propose `edits`
+    for `curve_edit`. Preview one suggestion at a time. An empty edit has no movable interior station.
     `inner_rows` suggests removable strips. Pass their row names in `read["inner"]` to check which
     to keep in `useful_inner`. `inset_m` suggests deeper positions. `blocked` names remaining collisions.
 
@@ -3790,6 +3793,9 @@ def coverage_raycast(  # noqa: PLR0913
     >>> rep["uncovered_count"], rep["uncovered_ratio"], rep["max_gap_pos"]
     (0, 0.0, None)
     """
+    if guides is not None and view_pitch_m is None:
+        message = "guides for opening edits require view_pitch_m"
+        raise ValueError(message)
     sample_vertices: NDArray[np.uint32] | None = None
     if region is not None:
         face_mask = selection.region_face_mask(base, region, strip_prefix=True)
@@ -3825,5 +3831,6 @@ def coverage_raycast(  # noqa: PLR0913
             loft=loft,
             limit=max_distance_m,
             pitch=view_pitch_m,
+            guides=(guides.point["position"], guides.edge) if guides is not None else None,
         )
     return report

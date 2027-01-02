@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.kernels import native, strip_rays, strip_slits
+from kata.kernels import native, sheet, strip_rays, strip_slits
 from kata.kernels.mesh.topology import connected_rows
 from kata.kernels.stroke.line import unit
 
@@ -37,6 +37,7 @@ def compare(  # noqa: PLR0913
     loft: Mapping[str, Any],
     limit: float,
     pitch: float | None = None,
+    guides: tuple[NDArray[Any], Mapping[str, NDArray[Any]]] | None = None,
 ) -> dict[str, Any]:
     vertices, faces = base
     source = source_ids(reference, read["inner_to_outer"])
@@ -46,7 +47,18 @@ def compare(  # noqa: PLR0913
     mapped = np.array([-1 if name in added else read["sources"][name][int(i)] for name, i in labels])
     views = {}
     if pitch is not None:
-        scan = strip_slits.Scan(base, reference, result, owner, names, mapped < 0)
+        rails = {}
+        seams = {}
+        if guides is not None:
+            pos, edge = guides
+            rails = {name: pos[ids].astype(float) for name, ids in sheet.strip_rows(edge).items()}
+            if set(rails) != set(names):
+                message = "guides must be the named rows used for this loft"
+                raise ValueError(message)
+            for key, seam in loft["seams"].items():
+                for path in seam["paths"]:
+                    seams[path] = (key, int(edge[f"region/{key}"].sum()) + 1)
+        scan = strip_slits.Scan(base, reference, result, owner, names, mapped < 0, rails, seams)
         views = strip_slits.inspect(scan, read.get("rows", {}), pitch, limit, read.get("tuck_m", 0.0))
         views["lower_hidden"] = strip_slits.lower_hidden(
             scan, source, mapped, read.get("rows", {}), read.get("tuck_m", 0.0)

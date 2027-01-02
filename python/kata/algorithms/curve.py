@@ -106,18 +106,6 @@ def _edit_names(curves: Geometry, edits: Mapping[str, CurveEdit]) -> dict[str, C
     return result
 
 
-def _strip_rows(curves: Geometry) -> dict[str, NDArray[Any]]:
-    if not any(key.endswith("/T") for key in curves.edge):
-        return {}
-    names, paths = sheet.paths(curves.edge)
-    links = curves.edge["point"]
-
-    def rows(path: NDArray[Any]) -> NDArray[Any]:
-        return np.asarray(np.r_[links[path[0], 0], links[path, 1]])
-
-    return {name: np.stack([rows(paths[f"{name}/{s}"]) for s in "ABT"]) for name in names}
-
-
 def _line_rows(curves: Geometry, name: str) -> NDArray[Any]:
     rows, closed = selection.region_edge_chain(curves, name, label="edits")
     if closed:
@@ -145,7 +133,7 @@ class _Drawing:
     def __init__(self, curves: Geometry) -> None:
         self.curves = curves
         self.points = curves.point["position"].astype(float)
-        self.strips = _strip_rows(curves)
+        self.strips = sheet.strip_rows(curves.edge)
         self.rails = {
             f"{name}/{side}": line for name, rows in self.strips.items() for side, line in zip("ABT", rows, strict=True)
         }
@@ -174,7 +162,7 @@ class _Drawing:
         u = share_along(line)
         length = float(np.linalg.norm(np.diff(line, axis=0), axis=1).sum())
         marks = _moves(name, edit, length, self.warnings)
-        fork = name in self.lines and name not in self.rails and self.common[rows].any()
+        fork = name in self.lines and name not in self.rails and bool(self.common[rows].any())
         shift = bend.motion(marks, u, fork=fork)
         width = bend.scale("width_scale", edit.get("width_scale", 1), u)
         height = bend.scale("height_scale", edit.get("height_scale", 1), u)

@@ -9,7 +9,7 @@ import numpy as np
 
 from kata.kernels import native, strip_rays
 from kata.kernels.camera import view_frame
-from kata.kernels.stroke.line import nearest_share, unit
+from kata.kernels.stroke.line import SMOOTH, nearest_share, read_at, share_along, unit
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -76,6 +76,8 @@ class Scan(NamedTuple):
     owner: NDArray[Any]
     names: list[str]
     inserts: NDArray[Any]
+    rails: dict[str, Array]
+    seams: dict[str, tuple[str, int]]
 
 
 class ViewHits(NamedTuple):
@@ -171,6 +173,46 @@ def _extent(seq: list[Sample], guides: list[Array], pitch: float) -> tuple[list[
     across = unit(np.cross(eye, flow))
     width = np.abs((spans * across).sum(1))
     return intervals, float(width.max())
+
+
+def _suggest(
+    pair: Pair, points: Array, rails: dict[str, Array], seams: dict[str, tuple[str, int]], width: float
+) -> dict[str, Any]:
+    """Move the closest facing rim over the measured interval. Keep both ends fixed."""
+    candidates = []
+    for name in pair:
+        for side, rim in zip("AB", rails[name][:2], strict=True):
+            line = rim
+            key = f"{name}/{side}"
+            at = share_along(line)
+            u = nearest_share(line, points, at)
+            delta = points - read_at(line, at, u)
+            exposed = 0
+            if key in seams:
+                common, count = seams[key]
+                if u.mean() <= at[count - 1]:
+                    key = common
+                    line = line[:count]
+                    at = share_along(line)
+                    u = nearest_share(line, points, at)
+                    delta = points - read_at(line, at, u)
+                else:
+                    exposed = at[count - 1]
+            if np.any((at > exposed) & (at < 1)):
+                candidates.append((float(np.linalg.norm(delta, axis=1).mean()), key, at, u, delta, exposed))
+    if not candidates:
+        return {}
+    _, key, at, u, delta, first = min(candidates, key=lambda v: v[0])
+    # A short opening may fall entirely between two knots. Include a movable station.
+    movable = at[(at > first) & (at < 1)]
+    mark = movable[np.argmin(abs(movable - u.mean()))]
+    lo, hi = min(mark, max(first, u.min())), max(mark, min(1.0, u.max()))
+    lo = lo if lo > first else mark
+    hi = hi if hi < 1 else mark
+    shift = unit(delta.mean(0)) * width
+    marks = [(max(first, lo - SMOOTH), 0.0), (lo, 1.0), (hi, 1.0), (min(1.0, hi + SMOOTH), 0.0)]
+    profile = {float(t): [float(t), *(shift * factor).tolist()] for t, factor in marks if first < t < 1}
+    return {key: {"move_m": [[0.0, 0.0, 0.0, 0.0], *profile.values(), [1.0, 0.0, 0.0, 0.0]]}}
 
 
 def _flow(center: Array, guides: list[Array]) -> Array:
@@ -348,7 +390,8 @@ def inspect(scan: Scan, rows: Mapping[str, Any], pitch: float, reach: float, tuc
             pos = np.stack([s.position for s in seq])
             visible = Counter(s.view for s in seq)
             guides = [_path(rows, k) for k in pair] if rows else []
-            at, width = _extent(seq, guides, pitch)
+            paths = [scan.rails[k][:2].mean(0) for k in pair] if scan.rails else guides
+            at, width = _extent(seq, paths, pitch)
             bare = Counter(s.view for s in seq if s.bare)
             info: dict[str, Any] = {
                 "pair": list(pair),
@@ -361,6 +404,8 @@ def inspect(scan: Scan, rows: Mapping[str, Any], pitch: float, reach: float, tuc
                 "bare": sum(s.bare for s in seq),
                 "empty": sum(s.empty for s in seq),
             }
+            if scan.rails:
+                info["edits"] = _suggest(pair, pos, scan.rails, scan.seams, width)
             gaps.append(info)
             if len(seq) < _MIN_SAMPLES or not rows or not tuck or np.any(scan.inserts):
                 continue

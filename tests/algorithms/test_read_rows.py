@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from kata import Geometry
-from kata.algorithms import hair, surface
+from kata.algorithms import curve, hair, surface
 from kata.kernels import measure_rows, strip_contacts
 
 
@@ -290,3 +290,48 @@ def test_opposing_roots_are_independent_of_the_row_names() -> None:
         np.testing.assert_allclose(one[key], two[key])
     assert one["0"][0] < 0 < one["2"][0]
     assert one["0"][2] < one["2"][2] or one["1"][2] < one["3"][2]
+
+
+def test_opening_hands_a_rim_edit_to_curve_edit() -> None:
+    skin = Geometry.polygons([[-0.1, 0, 0], [0.1, 0, 0], [0.1, 0.2, 0], [-0.1, 0.2, 0]], [[0, 1, 2, 3]], 4)
+    ref = Geometry.polygons(
+        [[x, y, 0.02] for center in (-0.02, 0.02) for y in (0.2, 0) for x in (center - 0.02, center + 0.02)],
+        [[0, 2, 3, 1], [4, 6, 7, 5]],
+        4,
+    )
+    profile = {
+        "width_m": [0.032, 0.032, 0.0],
+        "crest_m": [0.003, 0.003, 0.0],
+        "bias": [0.0] * 3,
+        "across": [[1.0, 0, 0]] * 3,
+    }
+    row = {
+        "start": [[-0.02, 0.2, 0.02], [0.02, 0.2, 0.02]],
+        "through": [[[-0.02, 0.1, 0.02], [0.02, 0.1, 0.02]]],
+        "end": [[-0.02, 0, 0.02], [0.02, 0, 0.02]],
+        "count": 2,
+        "profiles": [profile, profile],
+    }
+    read: dict[str, Any] = {
+        "rows": {"pair": row},
+        "inner_to_outer": {},
+        "sources": {"pair": [0, 1]},
+        "peak_width_m": {"0": 0.04, "1": 0.04},
+        "max_deviation_m": 0.025,
+        "max_deviation": 0.25,
+        "unresolved": {},
+    }
+    rails, _ = surface.surface_trace_guides(skin, rows=read["rows"])
+    mesh, loft = hair.hair_sheet(rails, pairs="named")
+    fit = surface.coverage_raycast(skin, mesh, reference=ref, read=read, loft=loft, guides=rails, view_pitch_m=0.001)[
+        "fit"
+    ]
+    gap = next(g for g in fit["openings"] if g["edits"])
+    name, edit = next(iter(gap["edits"].items()))
+    assert name.rsplit("/", 1)[0] in gap["pair"]
+    moves = np.asarray(edit["move_m"])
+    assert (np.diff(moves[:, 0]) > 0).all()
+    assert not moves[[0, -1], 1:].any()
+    changed, report = curve.curve_edit(rails, edits=gap["edits"])
+    assert name in report["changed_lines"]
+    hair.hair_sheet(changed, pairs="named")
