@@ -21,4 +21,4 @@ Look at the pictures before you hear how it was made. Use the reference and the 
 
 **Report** the most important first: layer, name, the character's left or right, how far along from the root (0 to 1), the camera, what you see, and which line to move. Say also what should stay. After a change look from the same cameras, and from the opposite side: a lock moved for the front often opens a gap at the back.
 
-Check the recipe too: open it with `cache=False`, see that `pending` is empty, and that changing one lock leaves the others alone. A still picture says nothing about hair that moves.
+Check the recipe too: open it with `kata.open(path, library, cache=False)`, see that `pending` is empty, and that changing one lock leaves the others alone. A still picture says nothing about hair that moves.
