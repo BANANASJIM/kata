@@ -64,3 +64,12 @@ spine = hair.hair_guides(guides={"plait": {"points": [[0.0, 0.5, 0.0], [0.0, 0.2
 strands, braid_report = curve.curve_braid(spine, pattern="three_strand", width_m=0.05, taper=0.0)
 braid_mesh, cards_report = hair.hair_cards(strands)
 ```
+
+## From a common edge to separate tips
+
+For a pair of neighbouring locks, give the shared section once to `hair.hair_guides` as `back/edge/3`.
+Give the two continuations `back/2/B` and `back/3/A` that guide as `parent`, beginning just past the fork.
+Keep the same number of stations on each full path, counting the shared part once.
+Use `hair.hair_sheet(rails, pairs="named", groove_m={"back/edge/3": [0, .001, 0]})`.
+The groove fades at both ends. Pass the overlying mesh as `cover` to check which roots still show.
+Look at `report["exposed_roots"]` and the picture from above. Use stored normals to inspect the join.

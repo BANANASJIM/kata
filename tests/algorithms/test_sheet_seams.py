@@ -1,0 +1,45 @@
+from typing import Any
+
+import numpy as np
+import pytest
+
+from kata import Geometry
+from kata.algorithms import hair
+
+
+def _fork(x: float = 0) -> Geometry:
+    guides: dict[str, Any] = {
+        f"fan/{i}/{side}": {"points": [[u, y, h] for y in (1, 0.75, 0.5, 0.2, 0)]}
+        for i, side, u, h in [(0, "A", -0.04, 0), (1, "B", 0.04, 0), (0, "T", -0.02, 0.003), (1, "T", 0.02, 0.003)]
+    }
+    guides["fan/edge/1"] = {"points": [[0, 1, 0], [x, 0.75, 0], [0, 0.5, 0]]}
+    for side, tip in [("0/B", -0.01), ("1/A", 0.01)]:
+        guides["fan/" + side] = {"parent": "fan/edge/1", "points": [[tip / 4, 0.2, 0], [tip, 0, 0]]}
+    return hair.hair_guides(guides=guides)
+
+
+def test_named_rims_and_normals_share_just_the_run_to_the_fork() -> None:
+    mesh, report = hair.hair_sheet(_fork(0.002), pairs="named", groove_m={"fan/edge/1": [0, 0.001, 0]})
+    assert report["seams"] == {"fan/edge/1": {"paths": ["fan/0/B", "fan/1/A"], "split_u": 0.5}}
+    assert report["exposed_roots"] == ["fan/0", "fan/1"]
+    p = mesh.point["position"]
+    corners = mesh.corner["point"]
+    outer = np.repeat(mesh.face["region/outer"], mesh.face["size"])
+    for xyz in [[0, 1, 0], [0.002, 0.75, -0.001], [0, 0.5, 0]]:
+        selected = outer & np.isclose(p[corners], xyz).all(axis=1)
+        assert set(np.repeat(mesh.face["curve_index"], mesh.face["size"])[selected]) == {0, 1}
+        assert len(np.unique(mesh.corner["normal"][selected], axis=0)) == 1
+    assert np.isclose(p, [-0.0025, 0.2, 0]).all(axis=1).any()
+    assert np.isclose(p, [0.0025, 0.2, 0]).all(axis=1).any()
+
+
+def test_cover_only_changes_root_report() -> None:
+    cover = Geometry.polygons(
+        [[x, y, 0.01] for x, y in [(-0.1, 0.8), (0, 0.8), (0, 1.2), (-0.1, 1.2)]], [[0, 1, 2, 3]], 4
+    )
+    base, _ = hair.hair_sheet(_fork(), pairs="named")
+    mesh, report = hair.hair_sheet(_fork(), pairs="named", cover=cover)
+    assert report["exposed_roots"] == ["fan/1"]
+    np.testing.assert_array_equal(base.point["position"], mesh.point["position"])
+    with pytest.raises(ValueError, match="fan/edge/1"):
+        hair.hair_sheet(_fork(), pairs="named", groove_m={"fan/edge/7": 0.001})
