@@ -517,7 +517,7 @@ def _stroke_line(curve: ArrayLike | Data | Geometry, name: str | None, *, closed
             message = f"curve_name is required when curve has {len(names)} curves; available: [{shown}{more}]"
         else:
             hint = selection.did_you_mean(name, names)
-            message = f"unknown curve_name {name!r}{hint}; available: [{shown}{more}]"
+            message = f"unknown curve_name {name!r}; available: [{shown}{more}]{hint}"
         raise ValueError(message)
     spec = curves[name]
     if "points" in spec:
