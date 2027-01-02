@@ -52,7 +52,7 @@ kata.sheet({"lock": worn}, {"front": (0, 0), "turn": (40, 5), "side": (90, 0)}).
 - The root begins 3 mm inside the head. A fringe lies 5 to 6 mm off the forehead: nearer, its underside cuts into the skin, and much farther, it looks like a visor from the side.
 - One number for `width` or `height` narrows by itself at both ends. A list is spread evenly along the lock, and then the ends are up to you.
 - `bias` moves the crest to one edge, and `roll` turns the lock slowly. Without both, all locks look like leaves of one plant.
-- `emerge(lock, 0.15)` keeps a lock thin until it comes out from under its neighbour. `shift` moves a part of it. `Scalp.clear` lifts what lies in the head.
+- `emerge(lock, 0.15)` keeps a lock thin until it comes out from under its neighbour. To move part of a finished lock, [edit its lines](../SKILL.md#change-one-lock). `Scalp.clear` lifts what lies in the head.
 
 If Kata says that a section twists or a crest is outside the rims, it names a pair and a station. The pair is the number in `sorted(locks)`. Two points are usually too close to each other, or the path turns back near the root.
 
@@ -168,8 +168,9 @@ c = c.revise("trace", rows={"back.L": dict(rows["back.L"], count=9)})
   set `lift_profile` in metres and `detach_u` where it should leave the support.
 - Inspect the parting from above and the joins from below. Vary spacing, release and thickness before adding fine
   strands. Keep changes on the named guides so the live loft follows them.
-- Edit a shared edge once with `shape.offset` on the lines slot before lofting. For example,
-  `shape.offset(rails, ids="back/edge/3", delta=[0, 0, .001], frame="world")` moves both neighbours.
+- Use [curve_edit](../SKILL.md#change-one-lock) on the lines slot. For example, on the shared row above
+  in `rails/sheets`, `edits={"back/edge/3": {"move_m": [[0, 0, 0, 0.001]]}}` moves both neighbours.
+  Naming `back/3` keeps their shared sections fixed.
 
 ## Read a drawing from finished strips
 
@@ -179,20 +180,21 @@ Keep the fitted drawing as the first step. Add each hand correction between the 
 Here the body grows 15% wider and lifts 2 mm. Its tip swings out 8 mm. Other strips keep their positions.
 
 ```python
-from lines import finish_lock
+from kata.algorithms import curve
 
 _, read = surface.extract_strands(c["hair/rows"], surface=c["head/skin"], root_direction=(0, 1, 0), samples=20)
 demo = c.apply(surface.surface_trace_guides, "fit", id="trace_fit", surface=kata.Live("head/skin"), rows=read["rows"])
-moves = [(0, 0, 0, 0), (0.5, 0, 2, 1), (1, 8, 0, 0)]
-demo = finish_lock(demo, "fit", "row0/0", "lift_tip", moves=moves, width=[1, 1.15, 1])
+moves = [[0, 0, 0, 0], [0.5, 0, 0.002, 0.001], [1, 0.008, 0, 0]]
+edits = {"row0/0": {"move_m": moves, "width": [1, 1.15, 1]}}
+demo = demo.apply(curve.curve_edit, "fit", id="lift_tip", curves=kata.At("fit"), edits=edits)
 demo = demo.apply(hair.hair_sheet, "locks", id="locks", rails=kata.Live("fit"), pairs="named")
 ```
 
 First inspect `read["unresolved"]` and choose a strip by name. Each move gives the length fraction
-and XYZ shift in millimetres. Shared sections stay put. Undo just this correction with
-`demo.remove("lift_tip")`. To read the same selection again, call `demo.revise("trace_fit", rows=fresh["rows"])`.
-Keep row membership, names and sampling stable. If they change, check the new correspondence before
-reapplying offsets by point ID. When saving a preset, start from a separate aligned head so that only
+and XYZ shift in metres. Shared sections stay put. Undo just this correction with
+`demo = demo.remove("lift_tip")`. To read the same selection again, call `demo.revise("trace_fit", rows=fresh["rows"])`.
+The edit follows a change of sampling. If the strips change order or membership, check which strip
+the name now selects. When saving a preset, start from a separate aligned head so that only
 the fitted rows and edit steps remain.
 
 For long strips, add `row_spacing_m=0.04` when reading to get more stations.

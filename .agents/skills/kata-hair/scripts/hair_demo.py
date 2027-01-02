@@ -10,8 +10,8 @@ import sys
 from pathlib import Path
 
 import kata
-from kata.algorithms import surface
-from lines import inspect_locks, read_lock, revise_lock, shift
+from kata.algorithms import curve, surface
+from lines import inspect_locks
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "kata" / "scripts"))
 from common import BASE, geometry
@@ -37,9 +37,10 @@ def worn(c: kata.Character, *layers: str) -> dict[str, kata.Geometry]:
 
 def turned_up(c: kata.Character) -> kata.Character:
     """The lock in the middle of the fringe, its tip swept to the side."""
-    lock = read_lock(c, "outer", "heart")
-    a, b, t = shift((lock["A"], lock["B"], lock["T"]), [(0.35, 0, 0, 0), (0.7, 12, 1, 3), (1, 34, 12, 2)])
-    return revise_lock(c, "outer", "heart", A=a, B=b, T=t)
+    moves = [[0.35, 0, 0, 0], [0.7, 0.012, 0.001, 0.003], [1, 0.034, 0.012, 0.002]]
+    return c.apply(
+        curve.curve_edit, "rails/outer", id="sweep", curves=kata.At("rails/outer"), edits={"heart": {"move_m": moves}}
+    )
 
 
 def main(out: Path) -> None:
