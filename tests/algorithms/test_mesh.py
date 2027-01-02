@@ -4156,7 +4156,9 @@ def test_extract_faces_plane_concave_ngons_uv_seams_trace_and_errors(tmp_path: P
         .apply(source.load, "src", id="src", value=lib.get("src"))
         .apply(mesh.extract_faces, "top", id="cut", geometry="src", plane={"origin": [0, 0, 0], "normal": [0, 1, 0]})
     )
-    new_id = int(char.report("cut")["new_vertices"][0])
+    cut_report = char.report("cut")
+    assert cut_report is not None
+    new_id = int(cut_report["new_vertices"][0])
     assert char.trace("top", [new_id]) == ["src", "cut"]
 
     # 6. All-kept warns, all-discarded raises, invalid plane/options raise.
@@ -4168,8 +4170,9 @@ def test_extract_faces_plane_concave_ngons_uv_seams_trace_and_errors(tmp_path: P
         mesh.extract_faces(arch, faces=[0], cut_line="x")
     with pytest.raises(ValueError, match="non-zero"):
         mesh.extract_faces(arch, plane={"origin": [0, 0, 0], "normal": [0, 0, 0]})
+    bad_plane: Any = {"origin": [0, 0, 0], "normal": [0, 1, 0], "point": [0, 0, 0]}
     with pytest.raises(ValueError, match="unexpected key"):
-        mesh.extract_faces(arch, plane={"origin": [0, 0, 0], "normal": [0, 1, 0], "point": [0, 0, 0]})  # type: ignore[typeddict-unknown-key]
+        mesh.extract_faces(arch, plane=bad_plane)
 
 
 def test_boundary_loops_splits_bowtie_vertices() -> None:
