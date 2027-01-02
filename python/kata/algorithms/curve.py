@@ -280,7 +280,7 @@ def curve_edit(curves: Geometry, *, edits: Mapping[str, CurveEdit]) -> tuple[Geo
 def curve_strip_contacts(
     curves: Geometry,
     *,
-    over: Sequence[tuple[str, str]],
+    over: Sequence[str | tuple[str, str]] = (),
     clearance_m: NonNegative = 0.002,
     free_from: _PositiveShare = 1.0,
 ) -> dict[str, Any]:

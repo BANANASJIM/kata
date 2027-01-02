@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 _VIEWS = ((0, 0), (90, 0), (-90, 0), (180, 0), (0, 90), (140, 55), (-140, 55), (180, -40), (45, 25), (-45, 25))
 _FRAMES = {v: view_frame(v) for v in _VIEWS}
 GAP_DEPTH_M = 0.009
-_MAX_GAP_M = 0.016
+MAX_GAP_M = 0.016
 _MIN_SAMPLES = 5
 _MIN_VISIBLE_RUN = 6
 _MAX_SPILL = 3
@@ -30,7 +30,7 @@ _MIN_ALIGNMENT = 0.5
 _MIN_VIEWS = 2
 _MAX_INSETS = 4
 _MIN_STATIONS = 7
-_CHUNK_M = 3 * _MAX_GAP_M
+_CHUNK_M = 3 * MAX_GAP_M
 type Pair = tuple[str, str]
 type View = tuple[int, int]
 
@@ -122,7 +122,7 @@ def _count_inner(scan: Scan, hits: ViewHits, previous: Array, counts: NDArray[An
     # Score a visible hole on the final loft. A patch far in front of the skin can look
     # like a separate strand laid across the surface even if its edge never intersects.
     support = hits.skin[visible]
-    seen_skin = (previous >= support) & (support - hits.depth[visible] < 2 * _MAX_GAP_M)
+    seen_skin = (previous >= support) & (support - hits.depth[visible] < 2 * MAX_GAP_M)
     through = np.isinf(previous) & np.isinf(support)
     hole = covered & (through | seen_skin)
     np.add.at(counts, scan.owner[hits.face[visible]], np.column_stack([useful, unwanted, visible_before, hole]))
@@ -256,7 +256,7 @@ def _inner(samples: list[Sample], origin: Array, guides: list[Array], tuck: floa
     across = unit(np.cross(out, np.gradient(centres, axis=0)))
     spread = np.abs(((p[None] - centres[:, None]) * across[:, None]).sum(2))
     width = (weights * (wide + 2 * spread)).sum(1) + 2 * tuck
-    width = np.minimum(width, _MAX_GAP_M)
+    width = np.minimum(width, MAX_GAP_M)
     width[0:2] *= [0.01, 0.65]
     width[-2:] *= [0.65, 0]
     height = width * 0.09
@@ -385,7 +385,7 @@ def inspect(scan: Scan, rows: Mapping[str, Any], pitch: float, reach: float, tuc
             if scan.rails:
                 info["edits"] = _suggest(pair, pos, scan.rails, scan.seams, width)
             gaps.append(info)
-            if width > _MAX_GAP_M or not rows or not tuck or np.any(scan.inserts):
+            if width > MAX_GAP_M or not rows or not tuck or np.any(scan.inserts):
                 continue
             if any(np.linalg.norm(g[-1] - pos.mean(0)) < 2 * tuck for g in guides):
                 continue
