@@ -37,6 +37,7 @@ prek = "==0.6.1"
 gmsh = ">=4.15.2,<5"
 python-gmsh = ">=4.15.2,<5"
 eigen = "==5.0.1"
+platformdirs = ">=4.16.0,<5"
 
 [pypi-dependencies]
 MaterialX = "==1.39.6"
@@ -110,6 +111,9 @@ libvulkan-loader = "==1.4.363.0"
 
 [target.linux-64.activation.env]
 VK_ADD_DRIVER_FILES = "$CONDA_PREFIX/share/vulkan/icd.d/lvp_icd.x86_64.json"
+
+[target.win-64.dependencies]
+sccache = "==0.22.0"
 
 [feature.cross]
 platforms = ["linux-64", "osx-arm64", "osx-64", "win-64"]

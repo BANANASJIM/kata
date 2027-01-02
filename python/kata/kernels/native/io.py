@@ -3,8 +3,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from kata import _kata
-from kata.kernels.native._runtime import ensure_runtime_dir
 from kata.kernels.native.conversion import Mesh, _mesh, _optional_skeleton, _part, _rig
+from kata.system import ensure_runtime_dir
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

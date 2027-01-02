@@ -11,17 +11,17 @@ import math
 import os
 import shutil
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Collection, Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any
 
 import numpy as np
 
+from kata import system
 from kata.core import value
 from kata.core.recipe import Recipe, Use, format_json, local_freezes
 from kata.core.store import (
@@ -74,9 +74,7 @@ def resolve_cache_dir(*, cache: str | Path | bool | None = "auto") -> Path | Non
             if text.lower() in _CACHE_DISABLED_VALUES:
                 return None
             return Path(text).expanduser()
-        xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
-        base = Path(xdg).expanduser() if xdg else Path.home() / ".cache"
-        return base / "kata"
+        return system.cache_dir()
     if isinstance(cache, (str, Path)):
         text = str(cache).strip()
         if not text:
@@ -166,101 +164,27 @@ def _touch(path: Path) -> bool:
     return True
 
 
-def _write_atomic_text(path: Path, text: str) -> None:
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            dir=path.parent,
-            delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            handle.write(text)
-            handle.flush()
-        tmp_path.replace(path)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
+def _write_text(path: Path, text: str) -> None:
+    system.put(path.parent, lambda file: file.write(text.encode()), path.name)
 
 
 def _publish_array(arrays_dir: Path, sha: str, array: NDArray[Any]) -> None:
     dest = arrays_dir / f"{sha}.npy"
-    if _touch(dest):
-        return
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            prefix=f".{sha[:12]}.",
-            suffix=".tmp",
-            dir=arrays_dir,
-            delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            np.save(handle, array)
-            handle.flush()
-        tmp_path.replace(dest)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
+    if not _touch(dest):
+        system.put(arrays_dir, lambda file: np.save(file, array), dest.name)
 
 
-def _copy_blob_atomic(source: Path, dest: Path) -> None:
-    if _touch(dest):
-        return
-    tmp_path: Path | None = None
-    try:
-        with (
-            source.open("rb") as src,
-            tempfile.NamedTemporaryFile(
-                mode="wb",
-                prefix=".blob.",
-                suffix=".tmp",
-                dir=dest.parent,
-                delete=False,
-            ) as dst,
-        ):
-            tmp_path = Path(dst.name)
-            shutil.copyfileobj(src, dst)
-            dst.flush()
-        tmp_path.replace(dest)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
+def _copy_blob(source: Path, dest: Path) -> None:
+    if not _touch(dest):
+        with source.open("rb") as data:
+            system.put(dest.parent, lambda file: shutil.copyfileobj(data, file), dest.name)
 
 
-def _write_blob_atomic(blobs_dir: Path, entry: Entry) -> str:
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            prefix=".blob.",
-            suffix=".tmp",
-            dir=blobs_dir,
-            delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            value.save(handle, entry.outputs, entry.report)
-            handle.flush()
-        blob_sha = value.file_digest(tmp_path)
-        dest = blobs_dir / f"{blob_sha}.npz"
-        try:
-            tmp_path.replace(dest)
-        except PermissionError:
-            if not _touch(dest):
-                raise
-            tmp_path.unlink(missing_ok=True)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
-    return blob_sha
+def _write_blob(blobs_dir: Path, entry: Entry) -> str:
+    def save(file: IO[bytes]) -> None:
+        value.save(file, entry.outputs, entry.report)
+
+    return system.put(blobs_dir, save, lambda written: f"{value.file_digest(written)}.npz").stem
 
 
 def _publish_ref(refs_dir: Path, fingerprint: str, blob_sha: str) -> None:
@@ -270,7 +194,7 @@ def _publish_ref(refs_dir: Path, fingerprint: str, blob_sha: str) -> None:
             return
     except OSError:
         pass
-    _write_atomic_text(dest, blob_sha)
+    _write_text(dest, blob_sha)
 
 
 class _LazyCache(MutableMapping[str, Entry]):
@@ -555,7 +479,7 @@ class DiskCache(MutableMapping[str, Entry]):
             with contextlib.suppress(OSError, TypeError, ValueError):
                 self._blobs_dir.mkdir(parents=True, exist_ok=True)
                 self._refs_dir.mkdir(parents=True, exist_ok=True)
-                blob_sha = _write_blob_atomic(self._blobs_dir, item)
+                blob_sha = _write_blob(self._blobs_dir, item)
         should_prune = False
         with self._lock:
             self._ram[key] = item
@@ -849,7 +773,7 @@ def _write_one_entry(refs_dir: Path, blobs_dir: Path, entries: Mapping[str, Entr
     if source is not None:
         blob_sha, source_path = source
         try:
-            _copy_blob_atomic(source_path, blobs_dir / f"{blob_sha}.npz")
+            _copy_blob(source_path, blobs_dir / f"{blob_sha}.npz")
         except FileNotFoundError:
             return
     else:
@@ -859,7 +783,7 @@ def _write_one_entry(refs_dir: Path, blobs_dir: Path, entries: Mapping[str, Entr
             if isinstance(entries, (_LazyCache, DiskCache, _LayeredCache)):
                 return
             raise
-        blob_sha = _write_blob_atomic(blobs_dir, entry)
+        blob_sha = _write_blob(blobs_dir, entry)
     _publish_ref(refs_dir, fingerprint, blob_sha)
 
 
@@ -909,7 +833,7 @@ def write(folder: Path, recipe: Recipe, store: Store, *, store_dir: Path | None 
     kept = {sha: store.kept[sha] for sha in local_freezes(recipe.entries).values()}
     _write_entries(root / KEPT, blobs_dir, kept)
     _write_entries(root / CACHE / _stamp_hash(), blobs_dir, store.cache)
-    _write_atomic_text(folder / RECIPE, recipe_text)
+    _write_text(folder / RECIPE, recipe_text)
     if store_dir is None and arrays_dir.is_dir():
         for file in arrays_dir.glob("*.npy"):
             if file.stem not in live_arrays:

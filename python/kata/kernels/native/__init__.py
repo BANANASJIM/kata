@@ -1,7 +1,6 @@
 """Kata's own Rust: the one place the native module is called."""
 
 from kata.kernels.native import _abi as _abi
-from kata.kernels.native._runtime import ensure_runtime_dir
 from kata.kernels.native.conversion import CHANNELS, MESH, SKELETON, Mesh
 from kata.kernels.native.curve import (
     curl_noise_3d,
@@ -213,6 +212,7 @@ from kata.kernels.native.volume import (
     tet_moduli_from_pins,
     tet_update,
 )
+from kata.system import ensure_runtime_dir
 
 ensure_runtime_dir()
 
