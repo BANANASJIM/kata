@@ -11,15 +11,22 @@ fn select<'a>(
 ) -> Result<&'a dyn Solver, Error> {
     let pref = preference.map(str::trim).filter(|s| !s.is_empty());
     if pref.is_none_or(|s| s.eq_ignore_ascii_case("auto")) {
+        let mut reasons = vec![];
         for &backend in backends {
-            if backend.capabilities().satisfies(required) && backend.available() {
-                return Ok(backend);
-            }
+            let missing = backend.capabilities().missing(required);
+            let reason = if missing.is_empty() {
+                match backend.available() {
+                    Ok(()) => return Ok(backend),
+                    Err(reason) => reason,
+                }
+            } else {
+                format!("it has no {}", missing.join(", "))
+            };
+            reasons.push(format!("{}: {reason}", backend.name()));
         }
-        let names: Vec<_> = backends.iter().map(|b| b.name()).collect();
         return Err(Error::Unavailable(format!(
-            "no available physics backend supports the required capabilities (checked: {})",
-            names.join(", ")
+            "no physics solver can run this step here. {}",
+            reasons.join(". ")
         )));
     }
 
@@ -43,9 +50,9 @@ fn select<'a>(
             missing.join(", ")
         )));
     }
-    if !backend.available() {
+    if let Err(reason) = backend.available() {
         return Err(Error::Unavailable(format!(
-            "physics backend {:?} was explicitly requested but is not available in this environment",
+            "physics backend {:?} was explicitly requested but is not available: {reason}",
             backend.name()
         )));
     }
@@ -82,8 +89,8 @@ mod tests {
             }
         }
 
-        fn available(&self) -> bool {
-            self.available
+        fn available(&self) -> Result<(), String> {
+            self.available.then_some(()).ok_or_else(|| "it is a mock".into())
         }
 
         fn capabilities(&self) -> Capabilities {
@@ -848,7 +855,7 @@ mod tests {
     }
 
     fn gpu_available() -> bool {
-        let available = kata_uipc::Uipc.available();
+        let available = kata_uipc::Uipc.available().is_ok();
         assert!(available || env::var_os("KATA_REQUIRE_UIPC").is_none(), "CUDA required");
         available
     }

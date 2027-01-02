@@ -2,11 +2,29 @@
 use crate::{COMMIT, codegen};
 use kata_physics::{Config, Error};
 use kata_system::{files, process, programs};
-use std::{env, fs, path::PathBuf, time::Duration};
+use std::{env, ffi::OsString, fs, path::PathBuf, time::Duration};
 
 const TAIL_LINES: usize = 20;
 /// The helper never writes back, so a failed solve leaves the caller's start as it was.
 const UNCHANGED: &str = "The start is unchanged: retry from the same start with a smaller step.";
+
+/// The program to run, or why there is none.
+pub fn helper() -> Result<PathBuf, String> {
+    find(env::var_os("KATA_STARK").or_else(|| option_env!("KATA_STARK_HELPER").map(Into::into)))
+}
+
+fn find(helper: Option<OsString>) -> Result<PathBuf, String> {
+    let helper = helper.ok_or(
+        "this Kata was built without it. Build Kata again with its `stark` feature, which is on unless \
+         --no-default-features is given, on a system where Stark compiles, or set KATA_STARK to a built kata-stark",
+    )?;
+    programs::find(&helper).ok_or_else(|| {
+        format!(
+            "the Stark helper {} is missing; rebuild Kata (pixi run develop) or set KATA_STARK to a built kata-stark",
+            helper.display()
+        )
+    })
+}
 
 pub struct Run {
     helper: PathBuf,
@@ -17,13 +35,7 @@ pub struct Run {
 
 impl Run {
     pub fn prepare() -> Result<Self, Error> {
-        let named = env::var_os("KATA_STARK").map_or_else(|| PathBuf::from(env!("KATA_STARK_HELPER")), PathBuf::from);
-        let helper = programs::find(&named).ok_or_else(|| {
-            Error::Unavailable(format!(
-                "the Stark helper {} is missing; rebuild Kata (pixi run develop) or set KATA_STARK to a built kata-stark",
-                named.display()
-            ))
-        })?;
+        let helper = helper().map_err(Error::Unavailable)?;
         compiler()?;
         let cache = files::cache_dir()
             .ok_or_else(|| Error::Unavailable("no home folder to keep Stark's compiled energy cache in".into()))?
@@ -118,6 +130,12 @@ fn compiler() -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_helper_is_told_from_a_kata_built_without_it() {
+        assert!(find(None).is_err_and(|why| why.contains("built without it") && why.contains("`stark` feature")));
+        assert!(find(Some("/no/kata-stark".into())).is_err_and(|why| why.contains("/no/kata-stark is missing")));
+    }
 
     #[test]
     fn a_time_limit_that_is_not_a_time_is_refused() {

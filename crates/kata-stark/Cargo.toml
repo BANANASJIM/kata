@@ -10,6 +10,11 @@ keywords.workspace = true
 categories.workspace = true
 build = "build.rs"
 
+[features]
+default = ["helper"]
+# Compiles the solver itself. Without it Kata works, and a step that needs the solver says why it cannot run.
+helper = ["dep:cmake"]
+
 [dependencies]
 kata-physics.workspace = true
 kata-system.workspace = true
@@ -21,7 +26,7 @@ tempfile.workspace = true
 serde_json.workspace = true
 
 [build-dependencies]
-cmake = "0.1"
+cmake = { version = "0.1", optional = true }
 sha2.workspace = true
 
 [lints]

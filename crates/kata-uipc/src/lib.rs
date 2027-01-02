@@ -25,8 +25,11 @@ impl Solver for Uipc {
         }
     }
 
-    fn available(&self) -> bool {
-        worker::probe_available()
+    fn available(&self) -> Result<(), String> {
+        if worker::probe_available() {
+            return Ok(());
+        }
+        Err("it needs the optional pixi 'cuda' env with pyuipc==1.0.1 and a CUDA GPU".into())
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -66,12 +69,7 @@ impl Solver for Uipc {
                 missing.join(", ")
             )));
         }
-        if !self.available() {
-            return Err(Error::Unavailable(
-                "uipc CUDA backend is not available (install optional pixi 'cuda' env with pyuipc==1.0.1 on a CUDA GPU)"
-                    .into(),
-            ));
-        }
+        self.available().map_err(Error::Unavailable)?;
         worker::solve_persistent(problem, config, self.meta())
     }
 }
@@ -225,7 +223,7 @@ mod tests {
     }
 
     fn gpu_available() -> bool {
-        let available = Uipc.available();
+        let available = Uipc.available().is_ok();
         assert!(
             available || std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
             "CUDA required"

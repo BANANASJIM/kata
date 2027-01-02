@@ -9,6 +9,10 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+default = ["stark"]
+stark = ["kata-stark/helper"]
+
 [dependencies]
 kata-model.workspace = true
 kata-physics.workspace = true

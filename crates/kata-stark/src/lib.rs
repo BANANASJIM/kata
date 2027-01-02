@@ -29,8 +29,8 @@ impl Solver for Stark {
         }
     }
 
-    fn available(&self) -> bool {
-        true
+    fn available(&self) -> Result<(), String> {
+        process::helper().map(drop)
     }
 
     fn capabilities(&self) -> Capabilities {

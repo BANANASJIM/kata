@@ -674,6 +674,23 @@ def test_audit_requires_faces_before_launch(monkeypatch: pytest.MonkeyPatch, tmp
         )
 
 
+def test_a_step_without_its_solver_says_what_is_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    missing = tmp_path / "missing-helper"
+    monkeypatch.setenv("KATA_STARK", str(missing))
+    pad = simulate.soften(_pad(), material=SOLID)
+    with pytest.raises(
+        ValueError, match=r"\"stark\" .*not available: the Stark helper .*missing-helper.* rebuild Kata"
+    ):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": [0, 1, 2]}},
+            volumes=_pad_volume(pad),
+            pad=pad,
+            iterations=50,
+            tolerance_n=1e-6,
+            backend="stark",
+        )
+
+
 @pytest.mark.solver
 def test_solve_continues_recipe_slots(tmp_path: Path) -> None:
     assert kata.spec("soft_solve")["inputs"]["start"]["type"] == ["Data"]
