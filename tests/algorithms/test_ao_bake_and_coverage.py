@@ -101,7 +101,7 @@ def test_texture_bake_attribute_ao_outline_width_and_rgb() -> None:
         "outline_width",
         width=8,
         height=8,
-        bleed_radius=4,
+        bleed_px=4,
         background=0.0,
         dtype="float32",
     )
@@ -129,13 +129,13 @@ def test_texture_bake_attribute_fills_each_face_with_its_own_value() -> None:
         },
     )
 
-    mask = texture.bake_attribute(geometry, "region/sdf_front", width=8, height=8, bleed_radius=0)
+    mask = texture.bake_attribute(geometry, "region/sdf_front", width=8, height=8, bleed_px=0)
     assert mask.pixels.dtype == np.uint8
     assert (mask.pixels[:, :4] == 255).all()
     assert (mask.pixels[:, 4:] == 0).all()
 
     group = texture.bake_attribute(
-        geometry, "group", width=8, height=8, bleed_radius=0, background=-1.0, dtype="float32"
+        geometry, "group", width=8, height=8, bleed_px=0, background=-1.0, dtype="float32"
     ).pixels
     assert (group[:, :4] == 7.0).all()
     assert group[0, 4] == 23.0

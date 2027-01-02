@@ -781,15 +781,15 @@ def uv_bleed(
     image: Image,
     geometry: Geometry,
     *,
-    pixels: NonNegativeInt = 8,
+    bleed_px: NonNegativeInt = 8,
     stitch_seams: bool = True,
-    uv_set: str = "uv",
+    uv: str = "uv",
 ) -> tuple[Image, dict[str, Any]]:
     """Add padding round the UV islands of a texture, so that no dark or colored lines show at the seams.
 
     Dilate UV island boundaries into empty gutters and optionally sample across 3D welded seams.
 
-    Rasterizes the island mask from `geometry.corner[uv_set]`, dilates island pixels outward by `pixels`
+    Rasterizes the island mask from `geometry.corner[uv]`, dilates island pixels outward by `bleed_px`
     via exact Voronoi copy, and when `stitch_seams=True` samples across corresponding 3D welded seam edges
     into opposing island gutters to prevent seam lines under mipmapping. Preserves `image.colorspace`,
     dtype (`uint8`, `uint16` or `float32`) and channel count.
@@ -801,12 +801,12 @@ def uv_bleed(
     ... )
     >>> px = np.zeros((4, 4, 3), dtype=np.uint8)
     >>> px[1:3, 1:3] = [255, 10, 20]
-    >>> out, report = uv_bleed(Image(px, "srgb"), g, pixels=2)
+    >>> out, report = uv_bleed(Image(px, "srgb"), g, bleed_px=2)
     >>> out.pixels[0, 0].tolist(), out.pixels.dtype.name, report["dilated_pixels"] > 0
     ([255, 10, 20], 'uint8', True)
     """
     _IMAGE_COLORSPACE.check("image colorspace", image.colorspace)
-    _check_uv_set_name(uv_set)
+    _check_uv_name(uv)
     arr = image.pixels
     if arr.ndim not in (_NDIM_2D, _NDIM_3D):
         message = f"image needs shape (H, W) or (H, W, C); got {arr.shape}"
@@ -821,7 +821,7 @@ def uv_bleed(
     if 0 in arr.shape[:2]:
         message = "image must have nonempty pixel dimensions"
         raise ValueError(message)
-    uvs = _uv_array(geometry, uv_set)
+    uvs = _uv_array(geometry, uv)
     tris = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], None)
     bled, report = uv_kernels.uv_bleed_seams(
         arr.astype(np.float32),
@@ -829,10 +829,10 @@ def uv_bleed(
         geometry.face["size"],
         geometry.corner["point"],
         uvs,
-        radius=pixels,
+        radius=bleed_px,
         stitch_seams=stitch_seams,
     )
-    report["uv_set"] = uv_set
+    report["uv"] = uv
     return Image(_restore_bleed_dtype(bled, arr.dtype), image.colorspace), report
 
 
@@ -1121,9 +1121,9 @@ def _geometry_regions(geometry: Geometry) -> dict[str, NDArray[np.bool_]]:
     }
 
 
-def _check_uv_set_name(uv_set: str) -> None:
-    if not uv_set or uv_set == "point":
-        message = f"uv_set must be a non-empty corner column name other than 'point', got {uv_set!r}"
+def _check_uv_name(uv: str) -> None:
+    if not uv or uv == "point":
+        message = f"uv must be a non-empty corner column name other than 'point', got {uv!r}"
         raise ValueError(message)
 
 
@@ -1266,7 +1266,7 @@ def uv_unwrap(  # noqa: PLR0913
     equalize_scale: bool = True,
     iterations: NonNegativeInt = 20,
     grid_size: _GridSize = 512,
-    uv_set: str = "uv",
+    uv: str = "uv",
     fill_holes: bool | str | Sequence[str] = False,
     straighten_seams: bool | str | Sequence[str | Sequence[int]] = False,
     align_axis: Sequence[float] | str | None = None,
@@ -1288,16 +1288,16 @@ def uv_unwrap(  # noqa: PLR0913
     polylines straight with flip-free Symmetric Dirichlet relaxation (compatible with interior extraordinary poles);
     `symmetric=True` enforces bilateral mirror symmetry about `u = 0.5` (`.L` on `u > 0.5`, `.R` mirrored on
     `u < 0.5`). Preserves polygons (quads and ngons) and all upstream columns bit-for-bit, modifying only
-    `corner[uv_set]` (dropping stale `corner["tangent"]` when replacing primary `uv`, and updating `edge["seam"]` when
+    `corner[uv]` (dropping stale `corner["tangent"]` when replacing primary `uv`, and updating `edge["seam"]` when
     explicit `seams` are supplied).
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
     >>> unwrapped, report = uv_unwrap(g)
-    >>> report["islands"], report["flipped_triangles"], report["uv_set"]
+    >>> report["islands"], report["flipped_triangles"], report["uv"]
     (1, 0, 'uv')
     """
-    _check_uv_set_name(uv_set)
+    _check_uv_name(uv)
 
     fill_flag, allowed_hole_edges = _resolve_fill_holes(geometry, fill_holes=fill_holes)
     straighten_all, straighten_edges = _resolve_straighten_seams(geometry, straighten_seams=straighten_seams)
@@ -1332,8 +1332,8 @@ def uv_unwrap(  # noqa: PLR0913
             iterations=iterations,
             grid_size=grid_size,
         )
-        report["uv_set"] = uv_set
-        out = _replace_uv(geometry, {uv_set: uvs}, edge_updates or None)
+        report["uv"] = uv
+        out = _replace_uv(geometry, {uv: uvs}, edge_updates or None)
         return out, report
 
     point_ids = (
@@ -1365,8 +1365,8 @@ def uv_unwrap(  # noqa: PLR0913
         seam_edges=seam_pairs,
         options=options,
     )
-    report["uv_set"] = uv_set
-    out = _replace_uv(geometry, {uv_set: uvs}, edge_updates or None)
+    report["uv"] = uv
+    out = _replace_uv(geometry, {uv: uvs}, edge_updates or None)
     return out, report
 
 
@@ -1383,7 +1383,7 @@ def uv_pack_atlas(  # noqa: PLR0913
     stack: Literal["mirror"] | Sequence[Sequence[str]] | None = None,
     stack_offset_u: _TileOffset = 0.0,
     udim: Mapping[str, int] | None = None,
-    uv_set: str = "uv",
+    uv: str = "uv",
     grid_size: _GridSize = 512,
     **more_parts: Geometry,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
@@ -1415,7 +1415,7 @@ def uv_pack_atlas(  # noqa: PLR0913
     >>> report["overlaps"], report["min_gap"] >= 0.01, sorted(packed)
     (0, True, ['a', 'b'])
     """
-    _check_uv_set_name(uv_set)
+    _check_uv_name(uv)
     stack_mirrors, stack_groups = _normalize_stack_spec(stack)
     norm_stack: str | Sequence[Sequence[str]] | None = "mirror" if stack_mirrors else stack_groups
 
@@ -1445,7 +1445,7 @@ def uv_pack_atlas(  # noqa: PLR0913
         if not isinstance(geom, Geometry):
             message = f"parts[{name!r}] must be a Geometry, got {type(geom).__name__}"
             raise TypeError(message)
-        uvs = _uv_array(geom, uv_set)
+        uvs = _uv_array(geom, uv)
         part_meshes[name] = (
             np.asarray(geom.point["position"], dtype=np.float64),
             np.asarray(geom.face["size"], dtype=np.int64),
@@ -1473,8 +1473,8 @@ def uv_pack_atlas(  # noqa: PLR0913
         udim=norm_udim,
         grid_size=grid_size,
     )
-    report["uv_set"] = uv_set
-    updated = {name: _replace_uv(geom, {uv_set: out_uvs[name]}) for name, geom in combined.items()}
+    report["uv"] = uv
+    updated = {name: _replace_uv(geom, {uv: out_uvs[name]}) for name, geom in combined.items()}
     return updated, report
 
 
@@ -1482,7 +1482,7 @@ def uv_pack_atlas(  # noqa: PLR0913
 def uv_pack(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    uv_set: str = "uv",
+    uv: str = "uv",
     region_weights: Mapping[str, Positive] | None = None,
     margin: _Margin = 0.004,
     rotation: _Rotation = "cardinal",
@@ -1497,7 +1497,7 @@ def uv_pack(  # noqa: PLR0913
 
     Pack existing UV islands using the 64-bit concave `BitCanvas` packer with region weights, UDIM, and stacking.
 
-    Extracts UV-connected islands from `corner[uv_set]`, optionally applies pre-pack alignment (`align`), scales
+    Extracts UV-connected islands from `corner[uv]`, optionally applies pre-pack alignment (`align`), scales
     islands by per-region texel density weights (`region_weights`) and/or `target_texel_density`, and packs exact
     concave footprints into `[0, 1]^2` (or multi-tile UDIM `[0, 1]x[0, 1], [1, 2]x[0, 1], ...` when `udim=True`).
     Pass `stack="mirror"` to pair `.L`/`.R` regions or X=0 mirror islands onto shared UV footprints, or explicit
@@ -1511,9 +1511,9 @@ def uv_pack(  # noqa: PLR0913
     >>> report["islands"], report["flipped_triangles"], report["udim_tiles"]
     (1, 0, 1)
     """
-    _check_uv_set_name(uv_set)
+    _check_uv_name(uv)
     stack_mirrors, stack_groups = _normalize_stack_spec(stack)
-    uvs_in = _uv_array(geometry, uv_set)
+    uvs_in = _uv_array(geometry, uv)
     regions = _geometry_regions(geometry)
     norm_weights = _normalize_region_weights(region_weights, regions)
     uvs_out, report = native.uv_pack(
@@ -1533,8 +1533,8 @@ def uv_pack(  # noqa: PLR0913
         stack_groups=stack_groups,
         stack_offset_u=stack_offset_u,
     )
-    report["uv_set"] = uv_set
-    return _replace_uv(geometry, {uv_set: uvs_out}), report
+    report["uv"] = uv
+    return _replace_uv(geometry, {uv: uvs_out}), report
 
 
 @register(id="uv_rectify")
@@ -1542,7 +1542,7 @@ def uv_rectify(  # noqa: PLR0913
     geometry: Geometry,
     *,
     region: str | None = None,
-    uv_set: str = "uv",
+    uv: str = "uv",
     axis: Literal["longest", "3d_y", "edge_loop"] = "longest",
     spacing: Literal["arc_length", "uniform"] = "arc_length",
     preserve_aspect: bool = True,
@@ -1552,7 +1552,7 @@ def uv_rectify(  # noqa: PLR0913
 
     Straighten curved quad strips or grids into axis-aligned UV rectangles using deterministic BFS arc length.
 
-    Optional `region` restricts rectification to one named face region while preserving existing `corner[uv_set]`
+    Optional `region` restricts rectification to one named face region while preserving existing `corner[uv]`
     values on unselected faces. Explicitly handles tapered triangle tips attached to quad strips when
     `handle_tri_tips=True`.
 
@@ -1566,10 +1566,10 @@ def uv_rectify(  # noqa: PLR0913
     >>> report["rectified_quads"], report["flipped_triangles"]
     (2, 0)
     """
-    _check_uv_set_name(uv_set)
+    _check_uv_name(uv)
 
     face_mask = _region_face_mask(geometry, region)
-    existing_uvs = _uv_array(geometry, uv_set) if uv_set in geometry.corner else None
+    existing_uvs = _uv_array(geometry, uv) if uv in geometry.corner else None
     seam_pairs = _existing_seam_pairs(geometry)
     seam_array = np.asarray(sorted(seam_pairs), dtype=np.uint32) if seam_pairs else None
     uvs_out, report = native.uv_rectify(
@@ -1584,8 +1584,8 @@ def uv_rectify(  # noqa: PLR0913
         preserve_aspect=preserve_aspect,
         handle_tri_tips=handle_tri_tips,
     )
-    report["uv_set"] = uv_set
-    return _replace_uv(geometry, {uv_set: uvs_out}), report
+    report["uv"] = uv
+    return _replace_uv(geometry, {uv: uvs_out}), report
 
 
 def _project_bounds(
@@ -1735,13 +1735,13 @@ def uv_project(
     geometry: Geometry,
     *,
     mode: Literal["frontal_ortho", "cylindrical", "surface_root"] = "frontal_ortho",
-    uv_set: str = "uv1",
+    uv: str = "uv1",
     bounds_from: Geometry | Sequence[Geometry] | None = None,
     source_surface: Geometry | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Make simple UVs by projecting from the front or round a cylinder. For curves: take the UV at each hair root.
 
-    Project deterministic coordinates onto `corner[uv_set]` or sample `point["curve_root_uv"]` from a surface.
+    Project deterministic coordinates onto `corner[uv]` or sample `point["curve_root_uv"]` from a surface.
 
     Modes:
     - `"frontal_ortho"`: seam-free orthographic front projection (`corr(X, U) = +1`, `corr(Y, V) = -1`), optionally
@@ -1754,13 +1754,13 @@ def uv_project(
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 2, 0], [0, 2, 0]], [0, 1, 2, 3], 4)
     >>> proj, report = uv_project(g)
-    >>> report["mode"], report["uv_set"], proj.corner["uv1"].shape
+    >>> report["mode"], report["uv"], proj.corner["uv1"].shape
     ('frontal_ortho', 'uv1', (4, 2))
     """
     if mode == "surface_root":
         return _project_surface_root(geometry, source_surface)
 
-    _check_uv_set_name(uv_set)
+    _check_uv_name(uv)
     if len(geometry.face.get("size", ())) == 0 or len(geometry.corner.get("point", ())) == 0:
         message = f"uv_project(mode={mode!r}) requires polygon geometry with faces and corners"
         raise ValueError(message)
@@ -1776,12 +1776,12 @@ def uv_project(
         corner_uv = np.column_stack([u, v])[corner_pts].astype(np.float32)
         report: dict[str, Any] = {
             "mode": "frontal_ortho",
-            "uv_set": uv_set,
+            "uv": uv,
             "bounds_min": lo.tolist(),
             "bounds_max": hi.tolist(),
             "span_m": span,
         }
-        return _replace_uv(geometry, {uv_set: corner_uv}), report
+        return _replace_uv(geometry, {uv: corner_uv}), report
 
     cx = 0.5 * float(lo[0] + hi[0])
     cz = 0.5 * float(lo[2] + hi[2])
@@ -1794,18 +1794,18 @@ def uv_project(
     )
     report = {
         "mode": "cylindrical",
-        "uv_set": uv_set,
+        "uv": uv,
         "bounds_min": lo.tolist(),
         "bounds_max": hi.tolist(),
     }
-    return _replace_uv(geometry, {uv_set: corner_uv}), report
+    return _replace_uv(geometry, {uv: corner_uv}), report
 
 
 @query(id="uv_inspect")
 def uv_inspect(
     geometry: Geometry,
     *,
-    uv_set: str = "uv",
+    uv: str = "uv",
     region: str | None = None,
     resolution: PositiveInt = 2048,
     check_symmetry: bool = False,
@@ -1830,7 +1830,7 @@ def uv_inspect(
     >>> stats["islands"], stats["flipped_triangles"], round(stats["overlap_fraction"], 3)
     (1, 0, 0.0)
     """
-    uvs = _uv_array(geometry, uv_set)
+    uvs = _uv_array(geometry, uv)
     face_mask = _region_face_mask(geometry, region)
     regions = _geometry_regions(geometry)
     report = uv_kernels.inspect_polygons(
@@ -1949,7 +1949,7 @@ def bake_attribute(  # noqa: PLR0913
     uv: str = "uv",
     level: Literal["auto", "point", "corner", "face"] = "auto",
     region: str | None = None,
-    bleed_radius: NonNegativeInt = 8,
+    bleed_px: NonNegativeInt = 8,
     background: Finite | Sequence[float] = 0.0,
     value_range: Sequence[Finite] | None = None,
     colorspace: _Colorspace = "linear",
@@ -1960,7 +1960,7 @@ def bake_attribute(  # noqa: PLR0913
     Rasterize a scalar or multi-channel point, corner or face attribute onto a UV-space `Image`.
 
     Interpolates `attribute` barycentrically across UV triangles (with optional Voronoi seam dilation via
-    `bleed_radius`). A face attribute such as `face["group"]` or `face["region/<name>"]` fills each face with its own
+    `bleed_px`). A face attribute such as `face["group"]` or `face["region/<name>"]` fills each face with its own
     value. `level="auto"` takes the first of corner, point and face that has the name. Integer `dtype`s store
     `[0, 1]`, so bake IDs as `"float32"` or with `value_range`. Useful for baking `point["ao"]` maps, VRM 1.0
     `outlineWidthMultiplyTexture` from `point["outline_width"]`, or vertex/corner color attributes on CPU.
@@ -1997,7 +1997,7 @@ def bake_attribute(  # noqa: PLR0913
         tris,
         width,
         height,
-        bleed_radius=bleed_radius,
+        bleed_radius=bleed_px,
         background=bg,
     )
     if colorspace == "srgb":
@@ -2070,7 +2070,7 @@ def bake_threshold_map(  # noqa: PLR0913
     cutoff: UnitInterval = 0.5,
     monotonic: _Monotonic = "first_shadow",
     mask: Image | None = None,
-    bleed_radius: NonNegativeInt = 0,
+    bleed_px: NonNegativeInt = 0,
     dtype: _BakeDtype = "float32",
 ) -> tuple[Image, dict[str, Any]]:
     """Merge painted shadow shapes for several light angles into one face shadow map (SDF) that blends between them.
@@ -2083,7 +2083,7 @@ def bake_threshold_map(  # noqa: PLR0913
     and returns `(Image, report)` with monotonicity diagnostics (`non_monotonic_pixels`,
     `flip_count`, `max_flips_per_pixel`). When `mask` is provided, exterior gutter pixels are
     excluded from distance seeds and statistics before optional Voronoi seam dilation via
-    `bleed_radius`. Compatible with `kata_toon.shadow_threshold`, which expects the light to
+    `bleed_px`. Compatible with `kata_toon.shadow_threshold`, which expects the light to
     sweep from the reference frame's front through its right to its back, on a UV chart mirror-symmetric about
     `u = 0.5`.
     See also: `texture.bake_attribute`, `texture.uv_mask`, `texture.uv_bleed`.
@@ -2129,7 +2129,7 @@ def bake_threshold_map(  # noqa: PLR0913
         resolved_thresholds,
         monotonic=monotonic,
         uv_mask=island,
-        bleed_radius=bleed_radius,
+        bleed_radius=bleed_px,
     )
     return Image(_from_unit_float(baked, np.dtype(dtype)), "linear"), report
 
@@ -2279,7 +2279,7 @@ def bake_maps(  # noqa: PLR0913
     (['ao', 'curvature'], (4, 4), 16)
     """
     map_list = _validate_bake_maps_list(maps)
-    _check_uv_set_name(uv)
+    _check_uv_name(uv)
     if "position" not in geometry.point or "point" not in geometry.corner or len(geometry.face.get("size", ())) == 0:
         message = "bake_maps requires a polygonal geometry with at least one face"
         raise ValueError(message)
@@ -2684,7 +2684,7 @@ def bake_shadow_sdf(  # noqa: PLR0913
     if not isinstance(geometry, Geometry):
         message = f"bake_shadow_sdf geometry must be a Geometry, got {type(geometry).__name__}"
         raise TypeError(message)
-    _check_uv_set_name(uv)
+    _check_uv_name(uv)
     if "position" not in geometry.point or "point" not in geometry.corner or len(geometry.face.get("size", ())) == 0:
         message = "bake_shadow_sdf requires a polygonal geometry with at least one face"
         raise ValueError(message)

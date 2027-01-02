@@ -277,7 +277,7 @@ def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
     px_u8 = np.zeros((8, 20, 4), dtype=np.uint8)
     px_u8[:, :8] = [255, 0, 0, 255]
     px_u8[:, 12:] = [0, 0, 255, 255]
-    bled_u8, rep_u8 = texture.uv_bleed(Image(px_u8, "srgb"), mesh, pixels=4)
+    bled_u8, rep_u8 = texture.uv_bleed(Image(px_u8, "srgb"), mesh, bleed_px=4)
     assert bled_u8.colorspace == "srgb"
     assert bled_u8.pixels.dtype == np.uint8
     assert bled_u8.pixels.shape == (8, 20, 4)
@@ -288,7 +288,7 @@ def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
     assert bool(np.all(bled_u8.pixels[:, 10:] == [0, 0, 255, 255]))
 
     # Radius 1 leaves center gap columns 9, 10 untouched.
-    short_u8, _ = texture.uv_bleed(Image(px_u8, "srgb"), mesh, pixels=1)
+    short_u8, _ = texture.uv_bleed(Image(px_u8, "srgb"), mesh, bleed_px=1)
     assert short_u8.pixels[4, 8].tolist() == [255, 0, 0, 255]
     assert short_u8.pixels[4, 9].tolist() == [0, 0, 0, 0]
     assert short_u8.pixels[4, 10].tolist() == [0, 0, 0, 0]
@@ -298,7 +298,7 @@ def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
     px_f32 = np.zeros((8, 20, 3), dtype=np.float32)
     px_f32[:, :8] = [1.0, 0.25, 0.0]
     px_f32[:, 12:] = [0.0, 0.5, 1.0]
-    bled_f32, _ = texture.uv_bleed(Image(px_f32, "linear"), mesh, pixels=4)
+    bled_f32, _ = texture.uv_bleed(Image(px_f32, "linear"), mesh, bleed_px=4)
     assert bled_f32.colorspace == "linear"
     assert bled_f32.pixels.dtype == np.float32
     assert bled_f32.pixels.shape == (8, 20, 3)
@@ -309,16 +309,16 @@ def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
         bled_f32.pixels[:, 11], np.broadcast_to(np.array([0.0, 0.5, 1.0], dtype=np.float32), (8, 3))
     )
 
-    with pytest.raises(ValueError, match=r"pixels.*integer >= 0, got -1"):
-        texture.uv_bleed(Image(px_u8, "srgb"), mesh, pixels=-1)
+    with pytest.raises(ValueError, match=r"bleed_px.*integer >= 0, got -1"):
+        texture.uv_bleed(Image(px_u8, "srgb"), mesh, bleed_px=-1)
     with pytest.raises(ValueError, match="unsupported dtype"):
-        texture.uv_bleed(Image(px_f32.astype(np.float64), "linear"), mesh, pixels=2)
+        texture.uv_bleed(Image(px_f32.astype(np.float64), "linear"), mesh, bleed_px=2)
 
     for bad_val in (np.nan, np.inf, -np.inf):
         bad_px = px_f32.copy()
         bad_px[0, 0, 0] = bad_val
         with pytest.raises(ValueError, match="non-finite"):
-            texture.uv_bleed(Image(bad_px, "linear"), mesh, pixels=2)
+            texture.uv_bleed(Image(bad_px, "linear"), mesh, bleed_px=2)
 
 
 def test_uv_template_query_wireframe_and_fill() -> None:
@@ -357,7 +357,7 @@ def test_character_procedural_svg_bleed_texture_renders_cleanly(tmp_path: Path) 
         .apply(source.load, "panel", id="load_panel", value=panel)
         .apply(shading.assign_material, "panel", id="assign_mat", material="material/panel")
         .apply(texture.image_from_svg, "image/svg", id="draw_svg", svg=svg, width=32, height=32)
-        .apply(texture.uv_bleed, "image/albedo", id="bleed_albedo", image="image/svg", geometry="panel", pixels=4)
+        .apply(texture.uv_bleed, "image/albedo", id="bleed_albedo", image="image/svg", geometry="panel", bleed_px=4)
         .apply(
             shading.material_set,
             "material/panel",
@@ -526,7 +526,7 @@ def test_concave_uv_polygon_ear_clipping_invariant_across_cyclic_permutations() 
             corner={"uv": l_uv[order]},
         )
         mask = texture.uv_mask(geom, width=4, height=4)
-        baked = texture.bake_attribute(geom, "val", width=4, height=4, bleed_radius=0, background=0.0, dtype="float32")
+        baked = texture.bake_attribute(geom, "val", width=4, height=4, bleed_px=0, background=0.0, dtype="float32")
         assert int(np.count_nonzero(mask.pixels)) == 12
         assert int(np.count_nonzero(baked.pixels > 0.5)) == 12
         if ref_mask is None:
@@ -586,7 +586,7 @@ def test_bake_threshold_map_analytical_sweep_monotonicity_and_bleed() -> None:
     bled_u16, bled_rep = texture.bake_threshold_map(
         bad_masks,
         mask=Image(island, "linear"),
-        bleed_radius=4,
+        bleed_px=4,
         dtype="uint16",
     )
     assert bled_u16.pixels.dtype == np.uint16
@@ -637,10 +637,10 @@ def test_bake_threshold_map_rejects_nan_masks_float_bleed_and_1d_images() -> Non
             [0.0, 1.0],
             uv_mask=np.full((4, 4), np.nan, dtype=np.float32),
         )
-    with pytest.raises(TypeError, match=r"bleed_radius.*integer >= 0"):
-        texture.bake_threshold_map([m0, m1], bleed_radius=1.5)
-    with pytest.raises(TypeError, match=r"bleed_radius.*integer >= 0"):
-        texture.bake_threshold_map([m0, m1], bleed_radius=True)
+    with pytest.raises(TypeError, match=r"bleed_px.*integer >= 0"):
+        texture.bake_threshold_map([m0, m1], bleed_px=1.5)
+    with pytest.raises(TypeError, match=r"bleed_px.*integer >= 0"):
+        texture.bake_threshold_map([m0, m1], bleed_px=True)
     bad_1d = Image(np.ones((4,), dtype=np.float32), "linear")
     with pytest.raises(ValueError, match="2D or 3D"):
         texture.bake_threshold_map([bad_1d, bad_1d])

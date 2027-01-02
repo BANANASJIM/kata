@@ -159,9 +159,9 @@ def test_seam_projection_and_filtering_ignore_unrelated_texels(blue_start: int, 
     px[top:96, blue_start:80, 2] = 255
     image = Image(px, "srgb")
     for part in (panel, combined):
-        stitched, _ = texture.uv_bleed(image, part, pixels=8)
+        stitched, _ = texture.uv_bleed(image, part, bleed_px=8)
         np.testing.assert_array_equal(stitched.pixels[64, 20:28], [[0, 255, 0]] * 8)
-        plain, _ = texture.uv_bleed(image, part, pixels=8, stitch_seams=False)
+        plain, _ = texture.uv_bleed(image, part, bleed_px=8, stitch_seams=False)
         np.testing.assert_array_equal(plain.pixels[64, 20:28], [[255, 0, 0]] * 8)
 
 
@@ -171,11 +171,11 @@ def test_atlas_identifies_collapsed_island() -> None:
         texture.uv_pack_atlas({"tri": part})
 
 
-@pytest.mark.parametrize("pixels", [1.9, np.bool_(1)])
-def test_bleed_requires_integer_radius(pixels: object) -> None:
+@pytest.mark.parametrize("bleed_px", [1.9, np.bool_(1)])
+def test_bleed_requires_integer_radius(bleed_px: object) -> None:
     image = Image(np.zeros((8, 8), dtype=np.uint8), "linear")
-    with pytest.raises(TypeError, match=r"pixels.*integer >= 0"):
-        texture.uv_bleed(image, quad(), pixels=pixels)
+    with pytest.raises(TypeError, match=r"bleed_px.*integer >= 0"):
+        texture.uv_bleed(image, quad(), bleed_px=bleed_px)
 
 
 def test_existing_pin_tile_is_preserved_without_explicit_assignment() -> None:
@@ -202,7 +202,7 @@ def test_empty_partner_keeps_local_dilation_instead_of_borrowing_color() -> None
     px = np.zeros((128, 128, 3), dtype=np.uint8)
     px[56:72, 4:20, 0] = 255
     px[56:72, 41:60, 2] = 255
-    result, report = texture.uv_bleed(Image(px, "srgb"), combined, pixels=8)
+    result, report = texture.uv_bleed(Image(px, "srgb"), combined, bleed_px=8)
     np.testing.assert_array_equal(result.pixels[64, 20:28], [[255, 0, 0]] * 8)
     assert report["stitched_pixels"] == 0
 
@@ -219,7 +219,7 @@ def test_concave_seam_matches_triangulation_for_every_start_corner() -> None:
         idx = [i for cell in cells for i in cell]
         uv = np.array([a[k] for k in idx] + b) / 128
         g = Geometry.polygons(positions, [*idx, 1, 6, 7, 2], [*map(len, cells), 4]).replace(corner={"uv": uv})
-        out, report = texture.uv_bleed(image, g, pixels=8)
+        out, report = texture.uv_bleed(image, g, bleed_px=8)
         assert isinstance(out, Image)
         assert report["seam_edges"] == 1
         np.testing.assert_array_equal(out.pixels[50, 24:32], [[0, 255, 0]] * 8)
