@@ -443,6 +443,14 @@ fn infer_single_loop_drape_dir(topo: &MeshTopology, comp: &[usize], parent_pos: 
             return dir;
         }
     }
+    // Cloth that goes round something hangs along the one direction that its normals leave out. The middle of a skirt
+    // that is open behind lies in front of the parent, so the way there would lean.
+    let about = principal_axes(comp.iter().map(|&v| topo.normals[v]), DVec3::ZERO);
+    let axis = about[2].1;
+    let lean = axis.dot(d_parent);
+    if about[2].0 < 0.5 * about[1].0 && lean.abs() > 0.5 {
+        return axis * lean.signum();
+    }
     d_parent
 }
 
@@ -2635,6 +2643,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     fn a_waist_goes_on_over_a_steep_step() {
         // A half skirt whose waist drops steeply by 2 cm between two columns on each side.
         let (cols, rows) = (25_usize, 9_usize);
