@@ -13,7 +13,7 @@ from kata.core.arguments import ABOVE_ZERO, Finite, NonNegative, NonNegativeInt,
 from kata.core.value import Data, Geometry, Skeleton, require_geometry
 from kata.geometry import move
 from kata.kernels import native
-from kata.kernels.geometry import normalize_turn, rotation_quaternion
+from kata.kernels.geometry import normalize_turn, rotation_matrix, rotation_quaternion
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import ordered_grid
 from kata.kernels.native.deform import patch_sculpt_offsets
@@ -67,31 +67,8 @@ def _world_matrices(skeleton: Skeleton) -> NDArray[np.float64]:
 
 
 def _rotation_cols(turn: Mapping[str, Any] | None) -> list[list[float]]:
-    if turn is None:
-        return IDENTITY_MAT
-    axis = np.asarray(turn["axis"], dtype=np.float64)
-    norm = float(np.linalg.norm(axis))
-    if not np.isfinite(axis).all() or norm <= UNIT_EPS:
-        message = "a turn needs a nonzero finite axis, like [0, 0, 1]"
-        raise ValueError(message)
-    degrees = float(turn["degrees"])
-    if not math.isfinite(degrees):
-        message = "turn degrees must be finite"
-        raise ValueError(message)
-    ax, ay, az = axis / norm
-    rad = math.radians(degrees)
-    c, s = math.cos(rad), math.sin(rad)
-    t = 1.0 - c
-    mat = np.array(
-        [
-            [t * ax * ax + c, t * ax * ay - s * az, t * ax * az + s * ay],
-            [t * ax * ay + s * az, t * ay * ay + c, t * ay * az - s * ax],
-            [t * ax * az - s * ay, t * ay * az + s * ax, t * az * az + c],
-        ],
-        dtype=np.float64,
-    )
     # Rust glam::Mat3::from_cols_array_2d expects column vectors.
-    return [[float(v) for v in col] for col in mat.T]
+    return IDENTITY_MAT if turn is None else rotation_matrix("turn", turn).T.tolist()
 
 
 def _geometry_ref(refs: Mapping[str, Geometry | Skeleton], name: str) -> Geometry:
@@ -231,9 +208,7 @@ def _scale_term(term: Mapping[str, Any], value: float) -> dict[str, Any]:
     if "scale" in scaled:
         scaled["scale"] = [float(v) * value for v in scaled["scale"]]
     if scaled.get("turn") is not None:
-        turn = dict(scaled["turn"])
-        turn["degrees"] = float(turn["degrees"]) * value
-        scaled["turn"] = turn
+        scaled["turn"] = {key: part if key == "axis" else float(part) * value for key, part in scaled["turn"].items()}
     return scaled
 
 

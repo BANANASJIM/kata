@@ -13,7 +13,7 @@ use kata_lib::linalg::polar_rotation;
 use kata_model::{Level, Mesh, Values};
 use serde::Serialize;
 
-use crate::clearance::{restore_frozen_vertices, shift_isolated_vertices};
+use crate::clearance::restore_frozen_vertices;
 
 /// Cage evaluation inputs for one binding method.
 pub enum CageBinding<'a> {
@@ -400,7 +400,6 @@ pub fn deform(
     } else {
         place_mesh(&working, &displacements, frames, opts.folds, opts.gap).map_err(|e| e.to_string())?
     };
-    shift_isolated_vertices(&mut out, &working, &displacements, opts.update_rest);
     if working.indices.is_empty()
         && opts.carry
         && let CageBinding::Tet { rest, tet_verts, .. } = binding

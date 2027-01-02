@@ -20,7 +20,7 @@ So Kata stores how the character was made. A character is a recipe of ordered st
 
 This recipe ([script](../tools/dev/recompute_figure.py)) loads a bone and a muscle. Then come four steps: `bind` attaches the muscle to the bone as both are now, `length` stretches the bone, `follow` moves the muscle to where the stretched bone takes it, and `ring` raises a ring on the muscle by hand. On the left `length` does nothing yet.
 
-On the right only one parameter differs: `c.revise("length", matrix=longer)`. `follow` and `ring` ran again and `bind` did not. The ring is still there, because a hand edit is just a later step. The order matters: a change made before `bind` would be part of what the muscle was attached to, and it would stay where it was.
+On the right only one parameter differs: `c.revise("length", scale=[1, 1.3, 1])`. `follow` and `ring` ran again and `bind` did not. The ring is still there, because a hand edit is just a later step. The order matters: a change made before `bind` would be part of what the muscle was attached to, and it would stay where it was.
 
 Several other things come for free. Undo is the older character, since a change returns a new one. Two variants are two variables. Before a slow change, `c.plan(...)` says which steps would run.
 

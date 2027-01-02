@@ -139,7 +139,8 @@ fn build_local<'a>(mesh: &'a Mesh, expanded: &'a [ExpandedTerm]) -> Result<(Loca
         };
         terms.push((&entry.term, distances));
     }
-    Ok((Local { terms, surface }, unreachable))
+    let used = surface.as_ref().map_or_else(Vec::new, |_| referenced(mesh));
+    Ok((Local { terms, surface, used }, unreachable))
 }
 
 fn rigid_vertices(mesh: &Mesh, faces: &[u32]) -> Result<Option<BTreeSet<u32>>, FieldError> {
@@ -162,20 +163,25 @@ fn rigid_vertices(mesh: &Mesh, faces: &[u32]) -> Result<Option<BTreeSet<u32>>, F
 fn fit_rigid(mesh: &Mesh, local: &Local<'_>, subset: Option<&BTreeSet<u32>>) -> Result<Similarity, FieldError> {
     let mut samples = Vec::new();
     let mut seen = BTreeSet::new();
-    for &v in mesh.indices.as_flattened() {
-        if subset.is_some_and(|verts| !verts.contains(&v)) {
-            continue;
-        }
-        let row = mesh.positions[v as usize];
+    let mut sample = |v: usize| {
+        let row = mesh.positions[v];
         if seen.insert(row.map(f32::to_bits)) {
             let p = Vec3::from(row);
-            samples.push((p, local.displace(Some(v as usize), p)));
+            samples.push((p, local.displace(Some(v), p)));
+        }
+    };
+    if mesh.indices.is_empty() {
+        (0..mesh.positions.len()).for_each(&mut sample);
+    }
+    for &v in mesh.indices.as_flattened() {
+        if subset.is_none_or(|verts| verts.contains(&v)) {
+            sample(v as usize);
         }
     }
     Similarity::fit(&samples)
 }
 
-pub fn carry_rest_with(mesh: &mut Mesh, used: &[bool], shift: &dyn Fn(usize, Vec3) -> Vec3) {
+pub fn carry_rest_with(mesh: &mut Mesh, shift: &dyn Fn(usize, Vec3) -> Vec3) {
     let Some(attr) = mesh.column_mut(Level::Point, "rest") else {
         return;
     };
@@ -186,9 +192,6 @@ pub fn carry_rest_with(mesh: &mut Mesh, used: &[bool], shift: &dyn Fn(usize, Vec
         let mut next: Vec<f32> = values.to_vec();
         let mut changed = false;
         for (v, chunk) in next.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            if !used[v] {
-                continue;
-            }
             let p = Vec3::from(*chunk);
             let d = shift(v, p);
             if d != Vec3::ZERO {
@@ -279,9 +282,9 @@ fn build_report(
     })
 }
 
-fn apply_shift(mesh: &Mesh, used: &[bool], centres: Centres, shift: &dyn Fn(usize, Vec3) -> Vec3) -> Mesh {
+fn apply_shift(mesh: &Mesh, centres: Centres, shift: &dyn Fn(usize, Vec3) -> Vec3) -> Mesh {
     let mut out = displace_mesh(mesh, centres, shift).unwrap_or_else(|| mesh.clone());
-    carry_rest_with(&mut out, used, shift);
+    carry_rest_with(&mut out, shift);
     out
 }
 
@@ -309,10 +312,9 @@ pub fn apply_mesh(
         return Ok((mesh.clone(), report));
     }
     let (local, unreachable) = build_local(mesh, &expanded)?;
-    let used = referenced(mesh);
     let (edited, rigid_matrix) = match rigid_faces {
         None => (
-            apply_shift(mesh, &used, Centres::Move, &|v, p| local.displace(Some(v), p)),
+            apply_shift(mesh, Centres::Move, &|v, p| local.displace(Some(v), p)),
             DMat3::IDENTITY,
         ),
         Some(faces) => {
@@ -321,7 +323,7 @@ pub fn apply_mesh(
             subset.map_or_else(
                 || {
                     (
-                        apply_shift(mesh, &used, Centres::Move, &|_, p| motion.shift(p)),
+                        apply_shift(mesh, Centres::Move, &|_, p| motion.shift(p)),
                         motion.matrix(),
                     )
                 },
@@ -334,12 +336,12 @@ pub fn apply_mesh(
                             local.displace(Some(v), p)
                         }
                     };
-                    (apply_shift(mesh, &used, Centres::Move, &shift), DMat3::IDENTITY)
+                    (apply_shift(mesh, Centres::Move, &shift), DMat3::IDENTITY)
                 },
             )
         }
     };
-    let report = build_report(
+    let mut report = build_report(
         mesh,
         &edited,
         Reference::Rigid(rigid_matrix),
@@ -347,17 +349,25 @@ pub fn apply_mesh(
         gap,
         unreachable,
     )?;
+    let loose = referenced(mesh).into_iter().filter(|used| !used).count();
+    // Turned and moved as one, they all go along.
+    let whole = rigid_faces.is_some_and(<[u32]>::is_empty);
+    if loose > 0 && !whole && !report.unreachable.is_empty() {
+        report.warnings.push(format!(
+            "{loose} point(s) belong to no face: no way along the surface leads to them, so geodesic terms leave them \
+             as they are"
+        ));
+    }
     Ok((edited, report))
 }
 
-fn positions_only(mesh: &Mesh, used: &[bool], shifts: &[Vec3]) -> Mesh {
+fn positions_only(mesh: &Mesh, shifts: &[Vec3]) -> Mesh {
     let positions: Column<[f32; 3]> = mesh
         .positions
         .iter()
         .zip(shifts)
-        .enumerate()
-        .map(|(v, (&p, &d))| {
-            if !used[v] || d == Vec3::ZERO {
+        .map(|(&p, &d)| {
+            if d == Vec3::ZERO {
                 p
             } else {
                 (Vec3::from(p) + d).to_array()
@@ -371,7 +381,7 @@ fn positions_only(mesh: &Mesh, used: &[bool], shifts: &[Vec3]) -> Mesh {
             positions,
             ..mesh.clone()
         };
-        carry_rest_with(&mut out, used, &|v, _| shifts[v]);
+        carry_rest_with(&mut out, &|v, _| shifts[v]);
         out
     }
 }
@@ -388,7 +398,7 @@ pub fn displace_mesh_field(
 ) -> Result<(Mesh, MeshReport), FieldError> {
     let shifts: Vec<_> = displacements.iter().copied().map(Vec3::from).collect();
     let mut out = displace_with_field(mesh, &shifts, field, field, frames).unwrap_or_else(|| mesh.clone());
-    carry_rest_with(&mut out, &referenced(mesh), &|v, rest| {
+    carry_rest_with(&mut out, &|v, rest| {
         let arm = rest - Vec3::from(mesh.positions[v]);
         let turned = frames.map_or(arm, |frames| (frames[v] * arm.as_dvec3()).as_vec3());
         shifts[v] + turned - arm
@@ -406,7 +416,7 @@ pub fn place_mesh(
     gap: f32,
 ) -> Result<(Mesh, MeshReport), FieldError> {
     let shifts: Vec<_> = displacements.iter().copied().map(Vec3::from).collect();
-    let out = positions_only(mesh, &referenced(mesh), &shifts);
+    let out = positions_only(mesh, &shifts);
     let report = build_report(mesh, &out, reference(frames), folds_policy, gap, Vec::new())?;
     Ok((out, report))
 }
@@ -434,13 +444,13 @@ pub fn displace_mesh_arrays(
     if shifts.iter().any(|d| !d.is_finite()) {
         return Err(FieldError("non-finite displacement".into()));
     }
-    let used = referenced(mesh);
     let edited = match transport_policy {
-        Transport::Vertex => apply_shift(mesh, &used, Centres::Stay, &|v, _| shifts[v]),
+        Transport::Vertex => apply_shift(mesh, Centres::Stay, &|v, _| shifts[v]),
         Transport::Surface => {
+            let used = referenced(mesh);
             let projector: OnceCell<Result<Projector, String>> = OnceCell::new();
             let shift = |vertex: usize, p: Vec3| {
-                if p == Vec3::from(mesh.positions[vertex]) || mesh.indices.is_empty() {
+                if p == Vec3::from(mesh.positions[vertex]) || mesh.indices.is_empty() || !used[vertex] {
                     return shifts[vertex];
                 }
                 let Ok(surface) = projector.get_or_init(|| Projector::new(mesh, None)) else {
@@ -453,7 +463,7 @@ pub fn displace_mesh_arrays(
                     .map(|(&corner, weight)| shifts[corner as usize] * weight)
                     .sum()
             };
-            let out = apply_shift(mesh, &used, Centres::Stay, &shift);
+            let out = apply_shift(mesh, Centres::Stay, &shift);
             if let Some(Err(error)) = projector.into_inner() {
                 return Err(FieldError(error));
             }
@@ -506,7 +516,6 @@ fn turns_since(now: &Mesh, now_rows: &[[f32; 3]], current: &Mesh, rows: &[[f32; 
 /// What an edit asks of each point beyond what it got, by ID, and how the frame of each point has turned since.
 struct Residual<'a> {
     ids: &'a [u64],
-    used: &'a [bool],
     rotations: &'a BTreeMap<u64, DMat3>,
 }
 
@@ -519,7 +528,7 @@ impl Residual<'_> {
     ) -> impl Iterator<Item = [f32; 3]> {
         rows.iter().enumerate().map(|(v, &row)| {
             let id = self.ids[v];
-            let (true, Some(&now), Some(&wanted)) = (self.used[v], now.get(&id), wanted.get(&id)) else {
+            let (Some(&now), Some(&wanted)) = (now.get(&id), wanted.get(&id)) else {
                 return row;
             };
             let residual = wanted - now;
@@ -629,7 +638,6 @@ pub fn carry_residual(
 
     let residual = Residual {
         ids: &cur_ids,
-        used: &used,
         rotations: &rotations,
     };
     let positions: Column<[f32; 3]> = residual
@@ -708,41 +716,22 @@ pub fn displace_points_mesh(
         let local = Local {
             terms: expanded.iter().map(|e| (&e.term, None)).collect(),
             surface: None,
+            used: Vec::new(),
         };
         return Ok(moved(&|_, p| local.displace(None, p)));
     };
     let (local, _) = build_local(mesh, &expanded)?;
     let same_positions = mesh.positions.as_ref() == points;
-    let used = if same_positions { referenced(mesh) } else { Vec::new() };
     match rigid_faces {
-        None => Ok(moved(&|i, p| {
-            if same_positions {
-                if used[i] {
-                    local.displace(Some(i), p)
-                } else {
-                    Vec3::ZERO
-                }
-            } else {
-                local.displace(None, p)
-            }
-        })),
+        None => Ok(moved(&|i, p| local.displace(same_positions.then_some(i), p))),
         Some(faces) => {
             let subset = rigid_vertices(mesh, faces)?;
             let motion = fit_rigid(mesh, &local, subset.as_ref())?;
             let Some(verts) = subset else {
-                return Ok(moved(&|i, p| {
-                    if same_positions && !used[i] {
-                        Vec3::ZERO
-                    } else {
-                        motion.shift(p)
-                    }
-                }));
+                return Ok(moved(&|_, p| motion.shift(p)));
             };
             if same_positions {
                 return Ok(moved(&|i, p| {
-                    if !used[i] {
-                        return Vec3::ZERO;
-                    }
                     let row = u32::try_from(i).expect("vertex index");
                     if verts.contains(&row) {
                         motion.shift(p)
