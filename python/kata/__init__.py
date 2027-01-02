@@ -1404,40 +1404,51 @@ def posed(  # noqa: PLR0913
     return {slot: move(slot, value) for slot, value in values.items()}
 
 
-_EXPORT_OPTIONS: dict[str, frozenset[str]] = {
-    "gltf": frozenset({"mapping", "drivers", "spring_bones", "shading_normals"}),
-    "vrm1": frozenset(
-        {
-            "meta",
-            "mapping",
-            "drivers",
-            "spring_bones",
-            "normals",
-            "shading_normals",
-            "look_at",
-            "look_at_output_scale",
-            "look_at_ranges",
-            "first_person",
-        }
-    ),
-    "mtlx": frozenset({"image_files"}),
-    "usd": frozenset({"mapping", "drivers", "spring_bones", "image_files", "path", "include_non_deliver"}),
+_EXPORT_HANDLERS: dict[str, Any] = {
+    "gltf": io_export.export_glb,
+    "vrm1": io_export.export_vrm,
+    "mtlx": io_export.export_mtlx,
+    "usd": io_export.export_usd,
 }
+_EXPORT_INTERNAL = frozenset({"values", "origin", "profile", "format"})
 
 
-def _reject_unused_export_options(format_name: str | Path, kind: str, given: Mapping[str, Any]) -> None:
-    allowed = _EXPORT_OPTIONS[kind]
-    if bad := sorted(name for name, val in given.items() if val is not None and name not in allowed):
+def _export_options(handler: Any) -> frozenset[str]:
+    return frozenset(
+        name
+        for name in _inspect.signature(handler).parameters
+        if not name.startswith("_") and name not in _EXPORT_INTERNAL
+    )
+
+
+def _export_dispatch(
+    target: Character | Mapping[str, Value],
+    format_name: str | Path,
+    kind: str,
+    given: Mapping[str, Any],
+    **extra: Any,
+) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
+    options = {fmt: _export_options(fn) for fmt, fn in _EXPORT_HANDLERS.items()}
+    allowed = options[kind]
+    passed = {name: val for name, val in given.items() if val is not None}
+    if bad := sorted(passed.keys() - allowed):
+        accepted = "; ".join(
+            f"{name}: {', '.join(fmt for fmt, names in options.items() if name in names)}" for name in bad
+        )
         if "path" in bad:
-            target = "each XML document in the returned dict" if kind == "mtlx" else "the returned bytes"
-            hint = f" Only USD exports write to path; write {target} directly."
+            target_out = "each XML document in the returned dict" if kind == "mtlx" else "the returned bytes"
+            hint = f" Only USD exports write to path; write {target_out} directly."
         else:
             hint = ""
         message = (
             f"option(s) {', '.join(bad)} are not supported for {format_name!r} export "
-            f"(supported: {', '.join(sorted(allowed))}).{hint}"
+            f"(accepted by: {accepted}; {kind} supports: {', '.join(sorted(allowed))}).{hint}"
         )
         raise ValueError(message)
+    result: tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]] = _EXPORT_HANDLERS[kind](
+        _values(target), origin=_origin(target), **extra, **passed
+    )
+    return result
 
 
 @overload
@@ -1515,9 +1526,8 @@ def export(  # noqa: PLR0913
 
     Dispatches to `export_glb` (`'gltf'`), `export_vrm` (`'vrm1'` or a VRM profile JSON `Path`), `export_mtlx`
     (`'mtlx'`), or `export_usd` (`'usd'`, `'usda'`, `'usdc'`, `'usdz'`). Only options accepted by the chosen format
-    may be passed (`None` uses that format's default: `normals='transform'`, `shading_normals='bake_to_normal'`,
-    `look_at='auto'`, `include_non_deliver=False`). Only USD formats write to `path`; glTF/VRM return bytes and
-    MaterialX returns `{name: xml}`.
+    may be passed (`None` leaves that format's own default). Only USD formats write to `path`; glTF/VRM return bytes
+    and MaterialX returns `{name: xml}`.
     """
     given = {
         "mapping": mapping,
@@ -1535,48 +1545,13 @@ def export(  # noqa: PLR0913
         "include_non_deliver": include_non_deliver,
     }
     if format == "vrm1" or isinstance(format, Path):
-        _reject_unused_export_options(format, "vrm1", given)
-        return io_export.export_vrm(
-            _values(target),
-            origin=_origin(target),
-            meta=meta or {},
-            mapping=mapping,
-            drivers=drivers,
-            spring_bones=spring_bones,
-            profile=format,
-            normals="transform" if normals is None else normals,
-            shading_normals="bake_to_normal" if shading_normals is None else shading_normals,
-            look_at="auto" if look_at is None else look_at,
-            look_at_output_scale=look_at_output_scale,
-            look_at_ranges=look_at_ranges,
-            first_person=first_person,
-        )
+        return _export_dispatch(target, format, "vrm1", given | {"meta": meta or {}}, profile=format)
     if format == "gltf":
-        _reject_unused_export_options(format, "gltf", given)
-        return io_export.export_glb(
-            _values(target),
-            origin=_origin(target),
-            mapping=mapping,
-            drivers=drivers,
-            spring_bones=spring_bones,
-            shading_normals="bake_to_normal" if shading_normals is None else shading_normals,
-        )
+        return _export_dispatch(target, format, "gltf", given)
     if format == "mtlx":
-        _reject_unused_export_options(format, "mtlx", given)
-        return io_export.export_mtlx(_values(target), origin=_origin(target), image_files=image_files)
+        return _export_dispatch(target, format, "mtlx", given)
     if format in ("usd", "usda", "usdc", "usdz"):
-        _reject_unused_export_options(format, "usd", given)
-        return io_export.export_usd(
-            _values(target),
-            origin=_origin(target),
-            path=path,
-            format=format,
-            image_files=image_files,
-            mapping=mapping,
-            drivers=drivers,
-            spring_bones=spring_bones,
-            include_non_deliver=False if include_non_deliver is None else include_non_deliver,
-        )
+        return _export_dispatch(target, format, "usd", given, format=format)
     message = (
         f"unknown export format {format!r}; "
         "expected 'gltf', 'vrm1', 'mtlx', 'usd', 'usda', 'usdc', 'usdz', or a profile Path"

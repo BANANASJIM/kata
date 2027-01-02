@@ -3438,37 +3438,38 @@ def test_pmx_opaque_material_imports_with_depth_write(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("fmt", "kwargs", "expected"),
     [
-        ("gltf", {"path": "out.glb"}, "path"),
-        ("gltf", {"meta": META}, "meta"),
-        ("gltf", {"image_files": {"image/a": "a.png"}}, "image_files"),
-        ("gltf", {"normals": "recompute"}, "normals"),
-        ("gltf", {"normals": "transform"}, "normals"),
-        ("gltf", {"look_at": "bone"}, "look_at"),
-        ("gltf", {"look_at": "auto"}, "look_at"),
-        ("gltf", {"look_at_output_scale": 15.0}, "look_at_output_scale"),
-        ("gltf", {"look_at_ranges": 30.0}, "look_at_ranges"),
-        ("gltf", {"first_person": {"part/a": "both"}}, "first_person"),
-        ("gltf", {"include_non_deliver": True}, "include_non_deliver"),
-        ("gltf", {"include_non_deliver": False}, "include_non_deliver"),
-        ("vrm1", {"meta": META, "path": "out.vrm"}, "path"),
-        ("vrm1", {"meta": META, "image_files": {"image/a": "a.png"}}, "image_files"),
-        ("vrm1", {"meta": META, "include_non_deliver": True}, "include_non_deliver"),
-        ("mtlx", {"path": "out.mtlx"}, "path"),
-        ("mtlx", {"meta": META}, "meta"),
-        ("mtlx", {"mapping": {"bones": {}}}, "mapping"),
-        ("mtlx", {"drivers": {}}, "drivers"),
-        ("mtlx", {"spring_bones": {"springs": []}}, "spring_bones"),
-        ("mtlx", {"shading_normals": "keep"}, "shading_normals"),
-        ("mtlx", {"normals": "recompute"}, "normals"),
-        ("mtlx", {"look_at": "bone"}, "look_at"),
-        ("mtlx", {"include_non_deliver": True}, "include_non_deliver"),
-        ("usd", {"meta": META}, "meta"),
-        ("usda", {"normals": "recompute"}, "normals"),
-        ("usdc", {"shading_normals": "keep"}, "shading_normals"),
-        ("usdz", {"look_at": "bone"}, "look_at"),
-        ("usd", {"look_at_output_scale": 10.0}, "look_at_output_scale"),
-        ("usd", {"look_at_ranges": 20.0}, "look_at_ranges"),
-        ("usd", {"first_person": {"part/a": "both"}}, "first_person"),
+        ("gltf", {"path": "out.glb"}, r"path: usd"),
+        ("gltf", {"meta": META}, r"meta: vrm1"),
+        ("gltf", {"image_files": {"image/a": "a.png"}}, r"image_files: mtlx, usd"),
+        ("gltf", {"normals": "recompute"}, r"normals: vrm1"),
+        ("gltf", {"normals": "transform"}, r"normals: vrm1"),
+        ("gltf", {"look_at": "bone"}, r"look_at: vrm1"),
+        ("gltf", {"look_at": "auto"}, r"look_at: vrm1"),
+        ("gltf", {"look_at_output_scale": 15.0}, r"look_at_output_scale: vrm1"),
+        ("gltf", {"look_at_ranges": 30.0}, r"look_at_ranges: vrm1"),
+        ("gltf", {"first_person": {"part/a": "both"}}, r"first_person: vrm1"),
+        ("gltf", {"include_non_deliver": True}, r"include_non_deliver: usd"),
+        ("gltf", {"include_non_deliver": False}, r"include_non_deliver: usd"),
+        ("gltf", {"look_at": "bone", "path": "out.glb"}, r"look_at: vrm1; path: usd"),
+        ("vrm1", {"meta": META, "path": "out.vrm"}, r"path: usd"),
+        ("vrm1", {"meta": META, "image_files": {"image/a": "a.png"}}, r"image_files: mtlx, usd"),
+        ("vrm1", {"meta": META, "include_non_deliver": True}, r"include_non_deliver: usd"),
+        ("mtlx", {"path": "out.mtlx"}, r"path: usd"),
+        ("mtlx", {"meta": META}, r"meta: vrm1"),
+        ("mtlx", {"mapping": {"bones": {}}}, r"mapping: gltf, vrm1, usd"),
+        ("mtlx", {"drivers": {}}, r"drivers: gltf, vrm1, usd"),
+        ("mtlx", {"spring_bones": {"springs": []}}, r"spring_bones: gltf, vrm1, usd"),
+        ("mtlx", {"shading_normals": "keep"}, r"shading_normals: gltf, vrm1"),
+        ("mtlx", {"normals": "recompute"}, r"normals: vrm1"),
+        ("mtlx", {"look_at": "bone"}, r"look_at: vrm1"),
+        ("mtlx", {"include_non_deliver": True}, r"include_non_deliver: usd"),
+        ("usd", {"meta": META}, r"meta: vrm1"),
+        ("usda", {"normals": "recompute"}, r"normals: vrm1"),
+        ("usdc", {"shading_normals": "keep"}, r"shading_normals: gltf, vrm1"),
+        ("usdz", {"look_at": "bone"}, r"look_at: vrm1"),
+        ("usd", {"look_at_output_scale": 10.0}, r"look_at_output_scale: vrm1"),
+        ("usd", {"look_at_ranges": 20.0}, r"look_at_ranges: vrm1"),
+        ("usd", {"first_person": {"part/a": "both"}}, r"first_person: vrm1"),
     ],
 )
 def test_export_rejects_unsupported_format_options(
@@ -3485,14 +3486,14 @@ def test_export_path_error_explains_writing_returned_output(tmp_path: Path) -> N
     tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     out = tmp_path / "never_created.glb"
     options: dict[str, Any] = {"path": out}
-    with pytest.raises(ValueError, match=r"path.*Only USD.*the returned bytes") as glb_err:
+    with pytest.raises(ValueError, match=r"path: usd.*Only USD.*the returned bytes") as glb_err:
         kata.export({"part/tri": tri}, "gltf", **options)
     assert "XML" not in str(glb_err.value)
     assert not out.exists()
 
     mtlx_out = tmp_path / "never_created.mtlx"
     mtlx_options: dict[str, Any] = {"path": mtlx_out}
-    with pytest.raises(ValueError, match=r"path.*Only USD.*XML document in the returned dict"):
+    with pytest.raises(ValueError, match=r"path: usd.*Only USD.*XML document in the returned dict"):
         kata.export({"part/tri": tri}, "mtlx", **mtlx_options)
     assert not mtlx_out.exists()
 
@@ -3501,11 +3502,11 @@ def test_export_profile_path_rejects_unsupported_options(tmp_path: Path) -> None
     values = _humanoid_values()
     out = tmp_path / "never_created.vrm"
     with_path: dict[str, Any] = {"meta": META, "path": out}
-    with pytest.raises(ValueError, match=r"path.*the returned bytes"):
+    with pytest.raises(ValueError, match=r"path: usd.*the returned bytes"):
         kata.export(values, VRM1_PROFILE, **with_path)
     assert not out.exists()
     with_deliver: dict[str, Any] = {"meta": META, "include_non_deliver": True}
-    with pytest.raises(ValueError, match="include_non_deliver"):
+    with pytest.raises(ValueError, match=r"include_non_deliver: usd"):
         kata.export(values, VRM1_PROFILE, **with_deliver)
 
 
