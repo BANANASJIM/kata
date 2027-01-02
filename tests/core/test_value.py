@@ -2,7 +2,11 @@
 
 import dataclasses
 import gc
+import io
+import json
+import os
 import weakref
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -569,6 +573,30 @@ def test_value_rejects_object_dtype_and_plain_ndarrays_and_roundtrips_pipe_keys(
         np.testing.assert_array_equal(loaded_item.arrays["a|b|c"], piped.arrays["a|b|c"])
 
 
+def test_archive_preserves_json_escapes_when_member_names_collide(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Exercise zipfile's Windows path normalization on Unix CI as well.
+    monkeypatch.setattr(os, "sep", "\\")
+    keys = ("a\nb", "a/nb", "u\\v", "u//v", "\u8868\u60c5", "/u8868/u60c5", '["item", "point/id"]')
+    item = value.Data(arrays={key: np.array([i]) for i, key in enumerate(keys)})
+    archive = tmp_path / "escaped.npz"
+    value.save(archive, {"group": item})
+    buffer = io.BytesIO()
+    value.save(buffer, {"group": item})
+    assert buffer.getvalue() == archive.read_bytes()
+
+    with zipfile.ZipFile(archive) as saved:
+        names = {entry.orig_filename for entry in saved.infolist()}
+        assert names == {"|.npy", *(json.dumps(("group", key)) + ".npy" for key in keys)}
+    assert value.metadata(archive) == {"group": value.pack(item)[0]}
+    loaded, _ = value.load(archive)
+    result = loaded["group"]
+    assert isinstance(result, value.Data)
+    for key in keys:
+        np.testing.assert_array_equal(result.arrays[key], item.arrays[key])
+
+
 def test_polygons_rejects_non_finite_and_freeze_plain_rejects_bytes_sets_and_nan() -> None:
     for bad in (float("nan"), float("inf"), -float("inf")):
         with pytest.raises(ValueError, match="finite"):
@@ -648,8 +676,6 @@ def test_hybrid_face_edge_packing_bool_attributes_and_id_rows() -> None:
 
 
 def test_receipt_bytewise_shortcut_and_compressed_save(tmp_path: Path) -> None:
-    import zipfile  # noqa: PLC0415
-
     from kata.core import receipt  # noqa: PLC0415
 
     # receipt.compare bytewise shortcut handles identical fresh arrays, -0.0/+0.0, NaNs, and real diffs.
