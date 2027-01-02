@@ -14,6 +14,8 @@ pub use fields::{
 pub use flip::{Flip, Flipped, flip_caps, flip_caps_with_ids};
 pub use unwrap::{IslandUnwrap, UnwrapMethod, unwrap_island};
 
+// Links the C++ standard library, by the name it has on this platform.
+use link_cplusplus as _;
 use std::ffi::{CStr, c_char};
 
 pub(crate) fn message(error: &[c_char]) -> String {
