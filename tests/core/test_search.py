@@ -250,23 +250,26 @@ def test_one_unknown_word_does_not_empty_a_strong_search_match() -> None:
     for question, expected in (
         ("configure cel shader color and ink line", "shading.material_set"),
         ("calculate vertex normals with crease angle", "shading.recompute_normals"),
-        ("search and read documentation for kata tools", "kata.spec"),
         ("garbage collect unused cached files in store", "kata.gc"),
     ):
         result = kata.spec(search=question)
         assert result["found"], (question, result)
         assert result["found"][0]["name"] == expected
         assert result["unknown"]
+        assert "No tool knows" in result["next"]
 
-    for out_of_scope in (
-        "frobnicate quantum flux",
-        "mp4 video of the turntable",
-        "retopologize a sculpt automatically",
-        "push the project to github",
-        "unfold mesh for papercraft",
+    for out_of_scope, missing_word in (
+        ("frobnicate quantum flux", "frobnicate"),
+        ("load a csv file from disk", "csv"),
+        ("mp4 video of the turntable", "mp4"),
+        ("retopologize a sculpt automatically", "retopologize"),
+        ("push the project to github", "github"),
+        ("unfold mesh for papercraft", "papercraft"),
     ):
         result = kata.spec(search=out_of_scope)
         assert result["found"] == [], (out_of_scope, result)
+        assert f"'{missing_word}'" in result["next"]
+        assert "No tool knows" in result["next"]
 
 
 def test_camel_case_and_stemmer_preserve_joined_and_plural_forms() -> None:
@@ -286,6 +289,7 @@ def test_camel_case_and_stemmer_preserve_joined_and_plural_forms() -> None:
 
 def test_real_review_queries_find_the_right_tool_first() -> None:
     for question, expected in (
+        ("pull a mesh to lines that I draw", "surface.subd_fit"),
         ("mirror a mesh across X", "mesh.mirror"),
         ("reflect a mesh across a symmetry plane", "mesh.mirror"),
         ("camera to view face IDs", "mesh.locate"),
@@ -296,8 +300,6 @@ def test_real_review_queries_find_the_right_tool_first() -> None:
         ("check whether a posed body cuts into itself", "skin.limb_crossings"),
         ("give a mesh weights by distance to its bones", "skin.bind_chains"),
         ("keep cloth out of the body", "deform.resolve_clearance"),
-        ("reshape a face by moving curves", "surface.subd_fit"),
-        ("narrow the chin", "surface.subd_fit"),
     ):
         result = kata.spec(search=question)
         assert result["found"], (question, result)

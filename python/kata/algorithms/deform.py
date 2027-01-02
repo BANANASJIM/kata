@@ -1347,7 +1347,7 @@ def resolve_clearance(  # noqa: PLR0913
     update_rest: bool = False,
     **more_obstacles: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Keep clothes or hair out of the body and stop clipping skin: push clear of obstacles, report what still crosses.
+    """Keep clothes or hair out of the body and stop them clipping the skin: push them clear and report what crosses.
 
     Push overlapping layers clear of obstacles and report remaining vertex and face crossings.
 

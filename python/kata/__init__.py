@@ -488,6 +488,7 @@ def _spec_search(question: str, *, module: str | None = None, input_type: str | 
         {"name": name, "summary": algorithm.doc_summary(targets[name])} | ({"match": match} if match else {})
         for name, match in found.best.items()
     ]
+    unknown_words = ", ".join(repr(word) for word in found.unknown)
     result: dict[str, Any]
     if found.absent:
         result = {
@@ -498,17 +499,22 @@ def _spec_search(question: str, *, module: str | None = None, input_type: str | 
         }
     elif found.answered:
         name = told[0]["name"]
+        note_unknown = f". No tool knows {unknown_words}" if unknown_words else ""
         result = {
             "found": told,
-            "next": f"kata.spec({name!r}) explains it, kata.spec({name!r}, search='...') finds a part of its text",
+            "next": (
+                f"kata.spec({name!r}) explains it, kata.spec({name!r}, search='...') finds a part of its text"
+                f"{note_unknown}"
+            ),
         }
     else:
+        lead = f"No tool knows {unknown_words}" if unknown_words else "No tool has most of these words"
         result = {
             "found": [],
             "nearest": told,
             "next": (
-                "No tool has most of these words, which does not mean that there is none. Look at `nearest`, search "
-                "again in other words, or see kata.spec() for all modules"
+                f"{lead}, which does not mean that there is none. Look at `nearest`, search again in other words, "
+                "or see kata.spec() for all modules"
             ),
         }
     if found.unknown:
