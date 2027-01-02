@@ -14,13 +14,11 @@ from kata.kernels import cage as cage_kernel
 from kata.kernels import native, tet
 
 _DIM = 3
-_NDIM_2D = 2
 _TET_VERTS = 4
 _MODULI_COLS = 2
 _FIBER_EPS = 1e-12
 _ENCLOSE_MAX_EXPAND_ROUNDS = 6
 _ENCLOSE_PAD_FRACTION = 0.25
-_Moduli = tuple[Positive, Positive]
 _TRANSFER_PAIR_BUDGET = 1_000_000
 
 
@@ -703,141 +701,6 @@ def tet_quality(volume: Data, geometry: Geometry | None = None) -> dict[str, Any
         "position": native.tet_audit(_stack_points(surf_pos, int_pos), cells),
         "rest_surface_matches": rest_matches,
     }
-
-
-def _flatten_ndarray_pin_ids(geometry: Geometry, pins: NDArray[Any]) -> Any:
-    if pins.ndim not in (1, _NDIM_2D):
-        return pins
-    flat_arr = pins.ravel() if pins.ndim == _NDIM_2D else pins
-    if flat_arr.dtype.kind == "U":
-        return selection.point_ids(geometry, flat_arr.tolist(), label="pins", allow_face_regions=True)
-    if flat_arr.dtype.kind == "O":
-        items = flat_arr.tolist()
-        if any(isinstance(item, str) for item in items):
-            return selection.point_ids(geometry, items, label="pins", allow_face_regions=True)
-    return flat_arr
-
-
-def _flatten_nested_pin_groups(pins: Sequence[Any]) -> list[Any]:
-    flat: list[Any] = []
-    for group in pins:
-        if isinstance(group, str):
-            flat.append(group)
-        elif isinstance(group, np.ndarray):
-            if group.ndim != 1:
-                msg = f"pins group must be 1D, got shape {group.shape}"
-                raise ValueError(msg)
-            if group.dtype.kind == "S":
-                msg = "pins groups must be names or sequences of point IDs/names, not bytes"
-                raise TypeError(msg)
-            flat.extend(group.tolist())
-        elif isinstance(group, bytes | bytearray | Mapping) or not isinstance(group, Sequence):
-            msg = "pins groups must be names or sequences of point IDs/names"
-            raise TypeError(msg)
-        else:
-            flat.extend(group)
-    return flat
-
-
-def _flatten_pin_ids(geometry: Geometry, pins: Any) -> Any:
-    if isinstance(pins, str):
-        return selection.point_ids(geometry, pins, label="pins", allow_face_regions=True)
-    if isinstance(pins, bool | np.bool_ | bytes | bytearray | Mapping):
-        msg = "pins must be a non-empty name, sequence of point IDs/names, or groups of point IDs/names"
-        raise TypeError(msg)
-    if isinstance(pins, np.ndarray):
-        return _flatten_ndarray_pin_ids(geometry, pins)
-    if not isinstance(pins, Sequence):
-        msg = "pins must be a non-empty name, sequence of point IDs/names, or groups of point IDs/names"
-        raise TypeError(msg)
-    has_nested = any(
-        isinstance(item, Sequence | np.ndarray) and not isinstance(item, str | bytes | bytearray) for item in pins
-    )
-    items = _flatten_nested_pin_groups(pins) if has_nested else pins
-    return selection.point_ids(geometry, items, label="pins", allow_face_regions=True)
-
-
-@register(id="moduli_from_pins")
-def moduli_from_pins(  # noqa: PLR0913
-    volume: Data,
-    geometry: Geometry,
-    *,
-    pins: Any,
-    pin_moduli_pa: _Moduli,
-    core_moduli_pa: _Moduli,
-    transition_m: Positive,
-) -> tuple[Data, dict[str, Any]]:
-    """Make a soft body stiffer near the points that hold it, and softer away from them.
-
-    Assign spatially varying per-tetrahedron moduli transitioning smoothly from pinned boundary nodes.
-
-    Computes shortest-path distance along tetrahedral mesh edges from `pins` (a flat sequence of surface
-    point IDs or nested groups of surface point IDs), applies a C1 smoothstep ramp over `transition_m`
-    metres, and linearly blends `[mu_pa, kappa_pa]` from `pin_moduli_pa` at pins to `core_moduli_pa` in
-    the interior. Returns a new `Volume` `Data` carrying `cell_moduli_pa` plus summary statistics.
-
-    >>> from kata.algorithms.volume import tet_volume
-    >>> from kata.core.value import Geometry
-    >>> box = Geometry.polygons(
-    ...     [[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]],
-    ...     [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
-    ... )
-    >>> vol, _ = tet_volume(box, cells=[[0, 1, 2, 3]])
-    >>> graded, report = moduli_from_pins(
-    ...     vol,
-    ...     box,
-    ...     pins=[0, 1, 2],
-    ...     pin_moduli_pa=[10000.0, 30000.0],
-    ...     core_moduli_pa=[2000.0, 6000.0],
-    ...     transition_m=0.05,
-    ... )
-    >>> graded.arrays["cell_moduli_pa"].shape, report["pin_count"], report["pinned_tets"]
-    ((1, 2), 3, 1)
-    """
-
-    packed = packing.from_volume(volume, geometry)
-    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
-    pin_rows, _ = selection.lookup_ids(
-        point_ids,
-        _flatten_pin_ids(geometry, pins),
-        name="pins",
-        label="point",
-        allow_empty=False,
-    )
-    unique_pin_rows = np.unique(pin_rows).astype(np.uint32)
-
-    geom_rest = np.ascontiguousarray(geometry.point.get("rest", geometry.point["position"]), dtype=np.float64)
-    geom_pos = np.ascontiguousarray(geometry.point["position"], dtype=np.float64)
-    surf_rest = packed["surface_rest"] if packed["surface_rest"] is not None else geom_rest
-    surf_pos = packed["surface_position"] if packed["surface_position"] is not None else geom_pos
-    cells = packed["cells"]
-    int_rest = packed["interior_rest"]
-    int_pos = packed["interior_position"]
-    all_rest = _stack_points(surf_rest, int_rest)
-
-    cell_moduli, stats = native.tet_moduli_from_pins(
-        all_rest,
-        cells,
-        unique_pin_rows,
-        pin_moduli_pa=pin_moduli_pa,
-        core_moduli_pa=core_moduli_pa,
-        transition_m=transition_m,
-    )
-    tris = np.ascontiguousarray(packing.triangles(geometry), dtype=np.uint32)
-    out = _pack_volume_data(
-        point_ids=point_ids,
-        tris=tris,
-        surface_rest=surf_rest,
-        surface_position=surf_pos,
-        cells=cells,
-        interior_rest=int_rest,
-        interior_position=int_pos,
-        fiber=packed["fiber"],
-        stretch=packed["stretch"],
-        mesher=dict(volume.value.get("mesher", {})),
-        cell_moduli_pa=np.ascontiguousarray(cell_moduli, dtype=np.float64),
-    )
-    return out, stats
 
 
 def _select_by_region(

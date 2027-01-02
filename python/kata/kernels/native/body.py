@@ -34,22 +34,3 @@ def body_proportion(  # noqa: PLR0913
     )
     joint = {} if rig is None else {"translation": rig.translations, "inverse_bind": rig.inverse_binds}
     return {k: _mesh(v) for k, v in moved.items()}, joint, report
-
-
-def body_cuff_check(  # noqa: PLR0913
-    mesh: Mesh,
-    *,
-    cuffs: Mapping[str, Sequence[int]] | None = None,
-    reference: Mesh | None = None,
-    reference_cuffs: Mapping[str, Sequence[int]] | None = None,
-    joints: Mapping[str, Sequence[float]] | None = None,
-    symmetry_axis: int = 0,
-) -> dict[str, Any]:
-    return _kata.kernel_body_cuff_check(
-        _part(mesh),
-        cuffs=cuffs,
-        reference=None if reference is None else _part(reference),
-        reference_cuffs=reference_cuffs,
-        joints=joints,
-        symmetry_axis=symmetry_axis,
-    )

@@ -254,20 +254,6 @@ fn apply_action(p: &mut Plan<'_>, action: Action) -> Result<(), String> {
             |p| bridge::replace(p, &polygons, &positions, &faces, all_quad),
             |p| bridge::replace_mirrored(p, &polygons, &positions, &faces, all_quad),
         ),
-        Action::SurfaceLayer {
-            polygons,
-            offset,
-            region,
-            mirror,
-        } => {
-            p.region = Some(region);
-            dispatch_mirror(
-                p,
-                mirror,
-                |p| bridge::layer(p, &polygons, offset),
-                |p| bridge::layer_mirrored(p, &polygons, offset),
-            )
-        }
         Action::Inset {
             polygons,
             thickness_m,
@@ -366,13 +352,6 @@ enum Action {
         faces: Vec<Vec<u32>>,
         #[serde(default = "default_true")]
         all_quad: bool,
-        #[serde(default)]
-        mirror: bool,
-    },
-    SurfaceLayer {
-        polygons: Vec<usize>,
-        offset: [f32; 3],
-        region: String,
         #[serde(default)]
         mirror: bool,
     },

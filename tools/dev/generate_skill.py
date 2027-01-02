@@ -264,8 +264,8 @@ def render_skill() -> str:
             "For each garment append `(surface.surface_panels, slot, dict(id=cut, **drawing))` and then "
             "`(surface.subd_evaluate, outer, dict(cage=kata.Live(slot), level=1))`, using distinct names. "
             "Later use `c.revise(cut, anchors=anchors)` to edit one cut. Check the finished parts with "
-            "`mesh.intersecting_pairs(parts, detail=True)` and the declared contacts with "
-            "`skin.attachment_gaps(parts, links, tolerance_m=gap)` |"
+            "`mesh.intersecting_pairs(parts, detail=True)` and measure contact gaps with "
+            "`skin.closest_points(support, points)['distance']` |"
         ),
         (
             "| Fit hands, feet and a head already in place | "

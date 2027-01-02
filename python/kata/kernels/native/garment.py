@@ -36,10 +36,6 @@ def garment_align(mesh: Mesh, pairs: Sequence[Any]) -> tuple[dict[str, Any], dic
     return _mesh(part), report
 
 
-def garment_fold(mesh: Mesh, folds: Mapping[str, Any], pinned: Sequence[int]) -> dict[str, Any]:
-    return _mesh(_kata.kernel_garment_fold(_part(mesh), folds, pinned))
-
-
 def garment_shell(mesh: Mesh, thickness_m: float) -> dict[str, Any]:
     return _panels(_kata.kernel_garment_shell(_part(mesh), thickness_m))
 

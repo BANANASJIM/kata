@@ -1,7 +1,6 @@
-//! Tetrahedral geodesic moduli fields and deformation/preflight diagnostics.
+//! Tetrahedral deformation/preflight diagnostics.
 
 use glam::{DMat3, DVec3};
-use kata_lib::paths::nearest;
 use nalgebra::Matrix3;
 use serde::Serialize;
 
@@ -12,19 +11,6 @@ const SAFE_BISECT_ITERS: usize = 60;
 const SAFE_SHRINK_ITERS: usize = 8;
 const SAFE_MARGIN: f64 = 0.9;
 const MAX_CONTINUATION_STEPS: usize = 1_000_000;
-
-/// Summary statistics for [`tet_moduli_from_pins`].
-#[derive(Clone, Debug, Serialize)]
-pub struct TetModuliStats {
-    pub min_mu_pa: f64,
-    pub max_mu_pa: f64,
-    pub min_kappa_pa: f64,
-    pub max_kappa_pa: f64,
-    pub pin_count: usize,
-    pub pinned_tets: usize,
-    pub cell_count: usize,
-    pub max_distance_m: f64,
-}
 
 /// Volume, Jacobian, principal-stretch and continuation-preflight diagnostics for a tetrahedral mesh.
 #[derive(Clone, Debug, Serialize)]
@@ -80,126 +66,6 @@ fn validate_mesh(points: &[[f64; 3]], cells: &[[u32; 4]]) -> Result<(), String> 
         }
     }
     Ok(())
-}
-
-fn validate_moduli_pair(name: &str, pair: [f64; 2]) -> Result<(), String> {
-    if !pair[0].is_finite() || pair[0] <= 0.0 || !pair[1].is_finite() || pair[1] <= 0.0 {
-        return Err(format!(
-            "{name} entries must be positive and finite, got [{}, {}]",
-            pair[0], pair[1]
-        ));
-    }
-    Ok(())
-}
-
-fn build_tet_graph(points: &[[f64; 3]], cells: &[[u32; 4]]) -> Vec<Vec<(usize, f64)>> {
-    let mut raw_edges = Vec::with_capacity(cells.len() * 6);
-    for &cell in cells {
-        let verts = cell.map(|v| v as usize);
-        for i in 0..4 {
-            for j in (i + 1)..4 {
-                let (va, vb) = (verts[i], verts[j]);
-                let (lo, hi) = if va < vb { (va, vb) } else { (vb, va) };
-                raw_edges.push((lo, hi));
-            }
-        }
-    }
-    raw_edges.sort_unstable();
-    raw_edges.dedup();
-    let mut adj = vec![Vec::new(); points.len()];
-    for (u, v) in raw_edges {
-        let len = DVec3::from(points[u]).distance(DVec3::from(points[v]));
-        adj[u].push((v, len));
-        adj[v].push((u, len));
-    }
-    adj
-}
-
-fn smoothstep(t: f64) -> f64 {
-    let x = t.clamp(0.0, 1.0);
-    x * x * (-2.0_f64).mul_add(x, 3.0)
-}
-
-/// Computes smooth per-tetrahedron `[mu_pa, kappa_pa]` moduli transitioning from `pin_moduli_pa` at
-/// pinned vertices to `core_moduli_pa` across `transition_m` metres along the tetrahedral edge graph.
-pub fn tet_moduli_from_pins(
-    points: &[[f64; 3]],
-    cells: &[[u32; 4]],
-    pins: &[u32],
-    pin_moduli_pa: [f64; 2],
-    core_moduli_pa: [f64; 2],
-    transition_m: f64,
-) -> Result<(Vec<[f64; 2]>, TetModuliStats), String> {
-    validate_mesh(points, cells)?;
-    validate_moduli_pair("pin_moduli_pa", pin_moduli_pa)?;
-    validate_moduli_pair("core_moduli_pa", core_moduli_pa)?;
-    if !transition_m.is_finite() || transition_m <= 0.0 {
-        return Err(format!("transition_m must be positive and finite, got {transition_m}"));
-    }
-    if pins.is_empty() {
-        return Err("pins must be non-empty".into());
-    }
-
-    let mut is_pin = vec![false; points.len()];
-    let mut pin_count = 0_usize;
-    for &pin in pins {
-        let idx = pin as usize;
-        if idx >= points.len() {
-            return Err(format!("pin index {pin} out of range for {} points", points.len()));
-        }
-        if !is_pin[idx] {
-            is_pin[idx] = true;
-            pin_count += 1;
-        }
-    }
-
-    let adj = build_tet_graph(points, cells);
-    let seeds = pins.iter().map(|&pin| (pin as usize, 0.0, ()));
-    let reached = nearest(points.len(), seeds, f64::INFINITY, |v| adj[v].iter().copied());
-    let vertex_blend: Vec<f64> = reached
-        .iter()
-        .map(|found| found.map_or(1.0, |(d, ())| smoothstep(d / transition_m)))
-        .collect();
-    let max_distance_m = reached.iter().flatten().map(|&(d, ())| d).fold(0.0_f64, f64::max);
-
-    let d_mu = core_moduli_pa[0] - pin_moduli_pa[0];
-    let d_kappa = core_moduli_pa[1] - pin_moduli_pa[1];
-    let mut moduli = Vec::with_capacity(cells.len());
-    let mut min_mu = f64::INFINITY;
-    let mut max_mu = f64::NEG_INFINITY;
-    let mut min_kappa = f64::INFINITY;
-    let mut max_kappa = f64::NEG_INFINITY;
-    let mut pinned_tets = 0_usize;
-
-    for &cell in cells {
-        let verts = cell.map(|v| v as usize);
-        if verts.iter().any(|&v| is_pin[v]) {
-            pinned_tets += 1;
-        }
-        let s =
-            0.25 * (vertex_blend[verts[0]] + vertex_blend[verts[1]] + vertex_blend[verts[2]] + vertex_blend[verts[3]]);
-        let mu = s.mul_add(d_mu, pin_moduli_pa[0]);
-        let kappa = s.mul_add(d_kappa, pin_moduli_pa[1]);
-        min_mu = min_mu.min(mu);
-        max_mu = max_mu.max(mu);
-        min_kappa = min_kappa.min(kappa);
-        max_kappa = max_kappa.max(kappa);
-        moduli.push([mu, kappa]);
-    }
-
-    Ok((
-        moduli,
-        TetModuliStats {
-            min_mu_pa: min_mu,
-            max_mu_pa: max_mu,
-            min_kappa_pa: min_kappa,
-            max_kappa_pa: max_kappa,
-            pin_count,
-            pinned_tets,
-            cell_count: cells.len(),
-            max_distance_m,
-        },
-    ))
 }
 
 fn percentile_rational(sorted: &[f64], num: usize, den: usize) -> f64 {
@@ -484,65 +350,6 @@ pub fn tet_deformation_diagnostics(
 mod tests {
     use super::*;
 
-    fn chain_of_cubes() -> (Vec<[f64; 3]>, Vec<[u32; 4]>) {
-        // Three cubes stacked along +X: [0, 0.1] x [0, 0.1] x [0, 0.1], [0.1, 0.2], [0.2, 0.3].
-        // Each cube split into 5 positive-volume tetrahedra.
-        let mut pts = Vec::new();
-        for gx in 0..=3 {
-            let x = f64::from(gx) * 0.1;
-            for gy in 0..=1 {
-                let y = f64::from(gy) * 0.1;
-                for gz in 0..=1 {
-                    let z = f64::from(gz) * 0.1;
-                    pts.push([x, y, z]);
-                }
-            }
-        }
-        let idx = |gx: u32, gy: u32, gz: u32| gx * 4 + gy * 2 + gz;
-        let mut cells = Vec::new();
-        for gx in 0..3 {
-            let v000 = idx(gx, 0, 0);
-            let v100 = idx(gx + 1, 0, 0);
-            let v010 = idx(gx, 1, 0);
-            let v110 = idx(gx + 1, 1, 0);
-            let v001 = idx(gx, 0, 1);
-            let v101 = idx(gx + 1, 0, 1);
-            let v011 = idx(gx, 1, 1);
-            let v111 = idx(gx + 1, 1, 1);
-            cells.extend_from_slice(&[
-                [v000, v100, v110, v101],
-                [v000, v110, v010, v011],
-                [v000, v001, v101, v011],
-                [v111, v110, v101, v011],
-                [v000, v110, v101, v011],
-            ]);
-        }
-        (pts, cells)
-    }
-
-    #[test]
-    fn moduli_from_pins_is_monotonic_and_hits_core_beyond_transition() {
-        let (pts, cells) = chain_of_cubes();
-        let pins = [0, 1, 2, 3]; // x = 0 face
-        let pin_m = [20_000.0, 60_000.0];
-        let core_m = [2_000.0, 6_000.0];
-        let (moduli, stats) = tet_moduli_from_pins(&pts, &cells, &pins, pin_m, core_m, 0.15).expect("valid");
-
-        assert_eq!(stats.pin_count, 4);
-        assert_eq!(stats.cell_count, 15);
-        assert!(stats.pinned_tets > 0 && stats.pinned_tets < 15);
-        assert!(stats.max_mu_pa <= pin_m[0] + 1e-9);
-        assert!((stats.min_mu_pa - core_m[0]).abs() < 1e-9);
-
-        // Cube 0 (x in [0, 0.1]) avg mu > Cube 1 ([0.1, 0.2]) > Cube 2 ([0.2, 0.3]) == core_m.
-        let mean_mu = |slice: &[[f64; 2]]| slice.iter().map(|m| m[0]).sum::<f64>() / 5.0;
-        let m0 = mean_mu(&moduli[0..5]);
-        let m1 = mean_mu(&moduli[5..10]);
-        let m2 = mean_mu(&moduli[10..15]);
-        assert!(m0 > m1 && m1 > m2);
-        assert!((m2 - core_m[0]).abs() < 1e-9);
-    }
-
     #[test]
     fn diagnostics_exact_anisotropic_shear_and_inversion_safe_fraction() {
         let rest = [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 0.1]];
@@ -571,20 +378,6 @@ mod tests {
         assert!(inv_diag.safe_fraction > 0.4 && inv_diag.safe_fraction < 0.5);
         assert!(all_cells_positive_at(&rest, &inverted, &cells, inv_diag.safe_fraction));
         assert_eq!(inv_diag.recommended_continuation_steps, Some(3));
-    }
-
-    #[test]
-    fn moduli_from_pins_subnormal_transition_produces_no_nans() {
-        let (pts, cells) = chain_of_cubes();
-        let pins = [0, 1, 2, 3];
-        let pin_m = [20_000.0, 60_000.0];
-        let core_m = [2_000.0, 6_000.0];
-        let (moduli, stats) = tet_moduli_from_pins(&pts, &cells, &pins, pin_m, core_m, 1e-320).expect("valid");
-        assert!(moduli.iter().all(|m| m[0].is_finite() && m[1].is_finite()));
-        assert!(stats.min_mu_pa.is_finite() && stats.max_mu_pa.is_finite());
-        assert!(stats.min_kappa_pa.is_finite() && stats.max_kappa_pa.is_finite());
-        assert!((stats.min_mu_pa - core_m[0]).abs() < 1e-9);
-        assert!(stats.max_mu_pa > core_m[0]);
     }
 
     #[test]

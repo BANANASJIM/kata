@@ -545,41 +545,6 @@ def _quad_tube(
     return Geometry.polygons(np.array(pts, dtype=np.float32), quads, 4)
 
 
-def test_cuff_check_measures_loops_symmetry_and_reference_alignment() -> None:
-    torso = _quad_tube([0.12, 0.08, 0.06], [0.0, 0.5, 1.0], segs=12)
-    wrist_l = _quad_tube([0.04, 0.035], [0.6, 0.8], x_center=0.4, segs=8)
-    wrist_r = _quad_tube([0.04, 0.035], [0.6, 0.8], x_center=-0.4, segs=8)
-    # Use a single combined mesh with symmetric left/right loops and midline neck/base loops.
-    from kata.algorithms import mesh  # noqa: PLC0415
-
-    combined, _ = mesh.combine(torso=torso, wrist_l=wrist_l, wrist_r=wrist_r)
-    report = body.cuff_check(combined)
-    assert report["loop_count"] == 6
-    assert len(report["cuffs"]) == 6
-    # Midline cuffs report near-zero midline symmetry error and uniform edge lengths.
-    neck_cuff = next(c for c in report["cuffs"].values() if abs(c["centroid_m"][1] - 1.0) < 1e-4)
-    assert neck_cuff["vertex_count"] == 12
-    assert neck_cuff["planarity_max_m"] < 1e-5
-    assert neck_cuff["edge_length_m"]["ratio"] == pytest.approx(1.0, abs=1e-4)
-    assert neck_cuff["midline_symmetry_error_m"] < 1e-5
-    assert neck_cuff["adjacent_quad_fraction"] == pytest.approx(1.0)
-    assert neck_cuff["adjacent_pole_count"] == 0
-    # Bilateral pairs match left and right open loops across X=0.
-    assert len(report["pairs"]) >= 2
-    for pair in report["pairs"].values():
-        assert pair["vertex_count_diff"] == 0
-        assert pair["mirror_position_max_m"] < 1e-5
-
-    # Cross-part mating alignment against a shifted head cuff.
-    head = _quad_tube([0.06, 0.09], [1.005, 1.2], segs=12)
-    align = body.cuff_check(torso, reference=head)
-    neck_align = next(v for k, v in align["alignment"].items() if abs(align["cuffs"][k]["centroid_m"][1] - 1.0) < 1e-4)
-    assert neck_align["vertex_count_diff"] == 0
-    assert neck_align["centroid_offset_m"] == pytest.approx(0.005, abs=1e-5)
-    assert neck_align["nearest_vertex_max_m"] == pytest.approx(0.005, abs=1e-5)
-    assert neck_align["perimeter_ratio"] == pytest.approx(1.0, abs=1e-4)
-
-
 def test_body_proportion_coupled_skin_mirror_and_pinned_cuffs(tmp_path: "Path") -> None:
     skin = _quad_tube([0.10, 0.10, 0.08, 0.06, 0.05], [0.0, 0.25, 0.5, 0.75, 1.0], segs=12)
     top_ring = list(range(4 * 12, 5 * 12))
@@ -633,11 +598,14 @@ def test_body_proportion_coupled_skin_mirror_and_pinned_cuffs(tmp_path: "Path") 
     assert "cuff_neck" in report["pinned_cuffs"]
     assert report["pinned_cuffs"]["cuff_neck"]["mode"] == "rigid"
 
-    # Rigid cuff preserves exact original neck cuff perimeter and radius despite profile stretch on upper torso.
-    before_cuff = body.cuff_check(skin, cuffs={"neck": "cuff_neck"})["cuffs"]["neck"]
-    after_cuff = body.cuff_check(moved_skin, cuffs={"neck": "cuff_neck"})["cuffs"]["neck"]
-    assert after_cuff["perimeter_m"] == pytest.approx(before_cuff["perimeter_m"], abs=1e-4)
-    assert after_cuff["centroid_m"][1] > before_cuff["centroid_m"][1] + 0.05
+    before = skin.point["position"][top_ring]
+    after = moved_skin.point["position"][top_ring]
+    np.testing.assert_allclose(
+        np.linalg.norm(after - np.roll(after, 1, axis=0), axis=1),
+        np.linalg.norm(before - np.roll(before, 1, axis=0), axis=1),
+        atol=1e-4,
+    )
+    assert after[:, 1].mean() > before[:, 1].mean() + 0.05
 
     # Fixed cuff mode holds cuff vertices at their exact rest positions.
     fixed_res, _ = body.body_proportion(
@@ -664,41 +632,6 @@ def test_body_proportion_coupled_skin_mirror_and_pinned_cuffs(tmp_path: "Path") 
         mirror=True,
     )
     assert c.trace("skin_out", [0]) == ["load_skin", "body_proportion"]
-
-
-@pytest.mark.parametrize(
-    ("axis", "expected_normal"),
-    [
-        (0, np.array([1.0, 0.0, 0.0])),
-        (1, np.array([0.0, 1.0, 0.0])),
-        (2, np.array([0.0, 0.0, 1.0])),
-    ],
-)
-def test_cuff_check_wavy_circular_cuffs_exact_plane_normal_all_axes(
-    axis: int, expected_normal: "NDArray[np.float64]"
-) -> None:
-    segs = 16
-    angles = np.linspace(0.0, 2.0 * np.pi, segs, endpoint=False)
-    u_ax = (axis + 1) % 3
-    v_ax = (axis + 2) % 3
-    pts = []
-    for s in (0.0, 0.2):
-        for a in angles:
-            p = [0.0, 0.0, 0.0]
-            p[axis] = s + 0.005 * float(np.cos(2.0 * a))
-            p[u_ax] = 0.06 * float(np.cos(a))
-            p[v_ax] = 0.06 * float(np.sin(a))
-            pts.append(p)
-    quads = [[k, (k + 1) % segs, segs + (k + 1) % segs, segs + k] for k in range(segs)]
-    tube = Geometry.polygons(np.array(pts, dtype=np.float32), quads, 4)
-    report = body.cuff_check(tube)
-    assert report["loop_count"] == 2
-    for cuff in report["cuffs"].values():
-        normal = np.asarray(cuff["plane_normal"], dtype=np.float64)
-        angle_deg = float(np.rad2deg(np.arccos(np.clip(abs(np.dot(normal, expected_normal)), 0.0, 1.0))))
-        assert angle_deg < 1.0
-        assert cuff["planarity_max_m"] == pytest.approx(0.005, abs=1e-4)
-        assert cuff["circularity_ratio"] == pytest.approx(1.0, abs=1e-3)
 
 
 def test_body_proportion_uv_seam_mirror_no_tear_and_real_asymmetry() -> None:
@@ -879,56 +812,15 @@ def test_body_proportion_two_sided_profile_mirror_and_oob_skin_joints() -> None:
         )
 
 
-def test_cuff_check_skeleton_midline_distance_and_input_validation() -> None:
-    # Torso-only mesh (y=0.5 bottom loop with +1e-6 X noise, y=1.3 neck loop) with full 5-cuff skeleton.
+def test_pinned_cuffs_reject_invalid_ids_and_bare_strings() -> None:
     torso = _quad_tube([0.12, 0.06], [0.5, 1.3], x_center=1e-6, segs=12)
-    joint_pos = {
-        "neck": [0.0, 1.3, 0.0],
-        "hand.L": [0.5, 0.8, 0.0],
-        "hand.R": [-0.5, 0.8, 0.0],
-        "foot.L": [0.09, 0.1, 0.0],
-        "foot.R": [-0.09, 0.1, 0.0],
-    }
-    names = tuple(joint_pos)
-    skel = Skeleton(
-        names,
-        {
-            "parent": np.full(len(names), -1, dtype=np.int32),
-            "translation": np.array([joint_pos[n] for n in names], dtype=np.float32),
-            "rotation": np.tile(np.array([0, 0, 0, 1], dtype=np.float32), (len(names), 1)),
-            "scale": np.ones((len(names), 3), dtype=np.float32),
-            "inverse_bind": np.broadcast_to(np.eye(4, dtype=np.float32), (len(names), 4, 4)).copy(),
-        },
-    )
-    rep = body.cuff_check(torso, skeleton=skel)
-    assert "neck" in rep["cuffs"]
-    assert "wrist.L" not in rep["cuffs"]
-    assert "wrist.R" not in rep["cuffs"]
-    assert "ankle.L" not in rep["cuffs"]
-    assert "ankle.R" not in rep["cuffs"]
-    assert "loop_0" in rep["cuffs"]
-
-    # Invalid symmetry_axis raises ValueError (never raw KeyError).
-    with pytest.raises(ValueError, match="symmetry_axis"):
-        body.cuff_check(torso, symmetry_axis="w")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="symmetry_axis"):
-        body.cuff_check(torso, symmetry_axis=0)  # type: ignore[arg-type]
-
-    # Boolean point IDs are rejected in both cuff_check and body_proportion.
-    with pytest.raises(TypeError, match="boolean"):
-        body.cuff_check(torso, cuffs={"b": [True, False]})
-    with pytest.raises(TypeError, match="boolean"):
-        body.cuff_check(torso, cuffs={"b": np.array([True, False])})  # type: ignore[dict-item]
     with pytest.raises(TypeError, match="boolean"):
         body.body_proportion(layout=LAYOUT, controls={}, bone=BONE, skin=torso, pinned_cuffs={"bad": [True, False]})
 
-    # Bare str/bytes in pinned_cuffs or cuffs raises TypeError instead of iterating characters.
     with pytest.raises(TypeError, match="pinned_cuffs"):
         body.body_proportion(layout=LAYOUT, controls={}, bone=BONE, skin=torso, pinned_cuffs="cuff_neck")
     with pytest.raises(TypeError, match="pinned_cuffs"):
         body.body_proportion(layout=LAYOUT, controls={}, bone=BONE, skin=torso, pinned_cuffs=b"cuff_neck")
-    with pytest.raises(TypeError, match="cuffs"):
-        body.cuff_check(torso, cuffs="cuff_neck")  # type: ignore[arg-type]
 
 
 def test_body_selectors_and_unknown_cuff_id_errors() -> None:
@@ -976,44 +868,7 @@ def test_body_selectors_and_unknown_cuff_id_errors() -> None:
     shaped_exp, _ = body.muscle_shape(five_row, origin_ids=[10, 11], insertion_ids=[18, 19], shape=shape_cfg)
     np.testing.assert_array_equal(shaped_sel.point["position"], shaped_exp.point["position"])
 
-    # 2. cuff_check with edge Selector on cuffs & reference_cuffs, plus unknown ID -> ValueError (not KeyError).
-    torso = _quad_tube([0.10, 0.06], [0.0, 1.0], segs=8)
-    top_ring = list(range(8, 16))
-    edges = np.array([[top_ring[k], top_ring[(k + 1) % 8]] for k in range(8)], dtype=np.uint32)
-    torso = torso.replace(
-        edge={
-            "point": edges,
-            "region/neck_a": [True] * 4 + [False] * 4,
-            "region/neck_b": [False] * 4 + [True] * 4,
-        }
-    )
-    head = _quad_tube([0.06, 0.08], [1.01, 1.2], segs=8)
-    bot_ring = list(range(8))
-    h_edges = np.array([[bot_ring[k], bot_ring[(k + 1) % 8]] for k in range(8)], dtype=np.uint32)
-    head = head.replace(
-        edge={
-            "point": h_edges,
-            "region/base_a": [True] * 4 + [False] * 4,
-            "region/base_b": [False] * 4 + [True] * 4,
-        }
-    )
-    rep_sel = body.cuff_check(
-        torso,
-        cuffs={"neck": {"union": ["neck_a", "neck_b"]}},
-        reference=head,
-        reference_cuffs={"neck": {"union": ["base_a", "base_b"]}},
-    )
-    assert rep_sel["cuffs"]["neck"]["vertex_count"] == 8
-    assert rep_sel["alignment"]["neck"]["centroid_offset_m"] == pytest.approx(0.01, abs=1e-5)
-
-    with pytest.raises(ValueError, match="unknown cuff point ID"):
-        body.cuff_check(torso, cuffs={"bad": [0, 1, 99999]})
-    with pytest.raises(ValueError, match="not a bare Selector"):
-        body.cuff_check(torso, cuffs={"union": ["neck_a", "neck_b"]})
-    with pytest.raises(ValueError, match="not a bare Selector"):
-        body.cuff_check(torso, reference=head, reference_cuffs={"exclude": ["base_a"]})
-
-    # 3. body_proportion with Selector pinned_cuffs (including mirror=True) and unknown ID -> ValueError.
+    # 2. body_proportion with Selector pinned_cuffs (including mirror=True) and unknown ID -> ValueError.
     arm_l = _quad_tube([0.05, 0.05, 0.05], [0.0, 0.5, 1.0], x_center=0.3, segs=8)
     arm_r = _quad_tube([0.05, 0.05, 0.05], [0.0, 0.5, 1.0], x_center=-0.3, segs=8)
     arms, _ = mesh.combine(arm_l=arm_l, arm_r=arm_r)
@@ -1051,7 +906,7 @@ def test_body_selectors_and_unknown_cuff_id_errors() -> None:
     with pytest.raises(ValueError, match="not a bare Selector"):
         body.body_proportion(layout=arm_layout, controls={}, skin=arms, pinned_cuffs={"exclude": ["wrist_l"]})
 
-    for algo_id in ("body_proportion", "cuff_check", "muscle_profile", "muscle_shape"):
+    for algo_id in ("body_proportion", "muscle_profile", "muscle_shape"):
         assert "Selector" in registered(algo_id).spec["schemas"], algo_id
 
 

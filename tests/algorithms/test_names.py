@@ -54,7 +54,6 @@ def _lines(geometry: Geometry) -> dict[str, tuple[int, bool]]:
         (lambda g: topo.roll_in(g, vertices="rim", offsets=[[[0, 0, -0.3]], [[0, 0, -0.6]]]), 12, 12, 7),
         (lambda g: topo.roll_in(g, vertices="rim", close=True), 12, 12, 7),
         (lambda g: topo.inset(g, "below", thickness_m=0.05), 12, 12, 9),
-        (lambda g: topo.surface_layer(g, faces="below", offset=[0, 0, 0.1], region="coat"), 12, 12, 7),
         (lambda g: topo.ring_insert(g, edge=(_row(3)[0], _row(3)[1])), 13, 13, 7),
         (lambda g: topo.ring_insert(g, edge=(_row(3)[0], _row(4)[0])), 12, 12, 8),
         (lambda g: topo.bevel(g, vertices="ring", width_m=0.1, segments=2), 12, 12, 9),

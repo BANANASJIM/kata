@@ -1,4 +1,4 @@
-"""Tests for SPD screened biharmonic curve fairing, spline resampling, and curvature diagnostics."""
+"""Tests for SPD screened biharmonic curve fairing and spline resampling."""
 
 from __future__ import annotations
 
@@ -144,56 +144,6 @@ def _assert_curve_ir_valid(g: Geometry) -> None:
     assert nrm.shape == (n, 3)
     assert np.isfinite(nrm).all()
     np.testing.assert_allclose(np.linalg.norm(nrm, axis=1), 1.0, atol=1e-4)
-
-
-def test_curve_curvature_analytic_circle_s_curve_kink_and_branches() -> None:
-    # Exact discrete curvature on circles of different radii: kappa == 1 / R.
-    for radius in (0.25, 0.8):
-        n = 33
-        pts = [
-            [radius * math.cos(math.pi * i / (n - 1)), radius * math.sin(math.pi * i / (n - 1)), 0.0] for i in range(n)
-        ]
-        circle = _make_chain(pts)
-        rep = curve.curve_curvature(circle)
-        expected = 1.0 / radius
-        assert rep["chain_count"] == 1
-        assert rep["interior_points"] == n - 2
-        assert rep["max_curvature"] == pytest.approx(expected, rel=1e-4)
-        assert rep["mean_curvature"] == pytest.approx(expected, rel=1e-4)
-        assert rep["curvature_variation"] < 5e-3
-        assert rep["inflection_count"] == 0
-        assert len(rep["chains"]) == 1
-        assert rep["chains"][0]["mean_curvature"] == pytest.approx(expected, rel=1e-4)
-
-    # Straight line has zero curvature and min_turn_cos == 1.0.
-    line = _make_chain([[0.0, 1.0 - 0.1 * i, 0.0] for i in range(11)])
-    line_rep = curve.curve_curvature(line)
-    assert line_rep["max_curvature"] == pytest.approx(0.0, abs=1e-6)
-    assert line_rep["min_turn_cos"] == pytest.approx(1.0, abs=1e-6)
-    assert line_rep["inflection_count"] == 0
-    assert line_rep["worst_kink_deg"] == pytest.approx(0.0, abs=1e-5)
-
-    # Planar S-curve has exactly 1 inflection.
-    s_pts = [[0.15 * math.sin(2.0 * math.pi * i / 40), 1.0 - i / 40.0, 0.0] for i in range(41)]
-    s_rep = curve.curve_curvature(_make_chain(s_pts))
-    assert s_rep["inflection_count"] == 1
-
-    # Single 90-degree kink reports exact worst_point_id (stable ID) and worst_kink_deg with zero mutation.
-    kink_pts = [[0.0, 1.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]]
-    kink = _make_chain(kink_pts, point_ids=[100, 200, 300, 400, 500])
-    before_pos = kink.point["position"].copy()
-    kink_rep = curve.curve_curvature(kink)
-    np.testing.assert_array_equal(kink.point["position"], before_pos)
-    assert kink_rep["worst_point_id"] == 300
-    assert kink_rep["worst_kink_deg"] == pytest.approx(90.0, abs=1e-2)
-    assert kink_rep["min_turn_cos"] == pytest.approx(0.0, abs=1e-4)
-
-    # Branched tree decomposes cleanly into 3 chains, ignoring the degree != 2 junction.
-    tree = _branched_kinked_tree()
-    tree_rep = curve.curve_curvature(tree)
-    assert tree_rep["chain_count"] == 3
-    assert len(tree_rep["chains"]) == 3
-    assert sum(c["point_count"] - 2 for c in tree_rep["chains"]) == tree_rep["interior_points"]
 
 
 def test_curve_fair_removes_kinks_preserves_length_and_transports_normals() -> None:
@@ -432,12 +382,16 @@ def test_curve_resample_spline_interpolation_catmull_rom_and_cubic_bspline() -> 
         assert min_dist < 1e-3
 
     # Monotonic smoothness improvement: cubic_bspline < catmull_rom < linear in curvature variation.
-    curv_lin = curve.curve_curvature(lin)
-    curv_cr = curve.curve_curvature(cr)
-    curv_bs = curve.curve_curvature(bs)
-    assert curv_bs["curvature_variation"] < curv_cr["curvature_variation"] < curv_lin["curvature_variation"]
-    assert curv_cr["min_turn_cos"] > curv_lin["min_turn_cos"]
-    assert curv_bs["min_turn_cos"] > curv_lin["min_turn_cos"]
+    curv_lin = curve.curve_fair(lin)[1]
+    curv_cr = curve.curve_fair(cr)[1]
+    curv_bs = curve.curve_fair(bs)[1]
+    assert (
+        curv_bs["curvature_variation_before"]
+        < curv_cr["curvature_variation_before"]
+        < curv_lin["curvature_variation_before"]
+    )
+    assert curv_cr["min_turn_cos_before"] > curv_lin["min_turn_cos_before"]
+    assert curv_bs["min_turn_cos_before"] > curv_lin["min_turn_cos_before"]
 
     # Branched tree junction preservation and zero-length segment safety under both spline modes.
     tree = _branched_kinked_tree()

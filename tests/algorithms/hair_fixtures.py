@@ -1,4 +1,4 @@
-"""Forked guides; `crates/kata-hair/tests/fixtures.rs` builds the same ones."""
+"""Hair guides for tests and their largest turn."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.algorithms import hair
+from kata.algorithms import curve, hair
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -73,3 +73,8 @@ def sweep(name: str) -> tuple[Geometry, Geometry, dict[str, Any]]:
     """Return `(guides, swept hair, report)` of one fixture."""
     guides = _GUIDES[name]()
     return guides, *hair.hair_cards(guides)
+
+
+def max_turn_deg(guides: Geometry) -> float:
+    _, report = curve.curve_fair(guides)
+    return math.degrees(math.acos(report["min_turn_cos_before"]))

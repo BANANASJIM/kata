@@ -10,6 +10,7 @@ import pytest
 
 from kata.algorithms import curve, hair, surface
 from kata.core.value import Geometry
+from tests.algorithms.hair_fixtures import max_turn_deg
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -938,14 +939,12 @@ def test_p0_a4_curve_gather_zero_bundle_twist_and_p0_a3_smooth_sub_strands() -> 
         da = math.atan2(math.sin(a1 - a0), math.cos(a1 - a0))
         ang_deltas.append(abs(math.degrees(da)))
     assert max(ang_deltas) < 1.0, f"curve_gather twisted bundle by up to {max(ang_deltas):.1f} deg"
-    assert curve.curve_curvature(gathered)["worst_kink_deg"] == pytest.approx(
-        curve.curve_curvature(gathered_zero)["worst_kink_deg"], abs=0.5
-    )
+    assert max_turn_deg(gathered) == pytest.approx(max_turn_deg(gathered_zero), abs=0.5)
 
     # A3: default curve_sub_strands produces smooth curves with displacement matching jitter_amplitude_m (not 4x!).
     parent = _straight_curve(n=25, width=0.04, thickness=0.008)
     sub, _ = curve.curve_sub_strands(parent, count=12, jitter_amplitude_m=0.008, seed=7)
-    assert curve.curve_curvature(sub)["worst_kink_deg"] < 25.0
+    assert max_turn_deg(sub) < 25.0
 
 
 def test_p1_a6_zero_displacement_preserves_custom_normals_and_p2_1_indent_exit_cap() -> None:
@@ -1140,8 +1139,8 @@ def test_curve_indent_by_collider_respects_open_rim_without_hairpin_folds() -> N
     )
     assert rep["indented_vertices"] > 0
     assert rep["min_surface_clearance_m"] >= 0.0015 - 1e-4
-    curv = curve.curve_curvature(indented)
-    assert curv["worst_kink_deg"] < 45.0, f"open-rim hairpin fold detected: {curv['worst_kink_deg']:.1f} deg"
+    turn = max_turn_deg(indented)
+    assert turn < 45.0, f"open-rim hairpin fold detected: {turn:.1f} deg"
     # Hanging tips well below the open rim (y < -0.12) must remain hanging below y = -0.10, never teleported to rim.
     orig_pos = strands.point["position"]
     new_pos = indented.point["position"]
@@ -1189,7 +1188,7 @@ def test_curve_resolve_overlap_pinched_rigid_layer_yields_without_deadlock() -> 
     assert rep["converged"] is True
     assert rep["overlaps_after"] == 0
     assert rep["min_surface_clearance_m"] >= 0.002 - 1e-4
-    assert curve.curve_curvature(resolved)["worst_kink_deg"] < 45.0
+    assert max_turn_deg(resolved) < 45.0
     # Outer strand must have yielded outward (+Z) above inner strand.
     out_z = resolved.point["position"][n:, 2]
     in_z = resolved.point["position"][:n, 2]
@@ -1285,7 +1284,7 @@ def test_align_normal_multi_strand_closed_hair_preserves_corridor_roots_and_smoo
     # Every vertex stays inside the corridor between head (r=0.10) and T1 inner wall (r=0.115).
     cyl_r = np.hypot(pos[:, 0], pos[:, 2])
     assert float(cyl_r.max()) < 0.113
-    assert curve.curve_curvature(out)["worst_kink_deg"] < 15.0
+    assert max_turn_deg(out) < 15.0
 
     # A genuine closed enclosing canopy hull (R=0.14 enclosing head R=0.10) still clamps piercing non-root vertices.
     canopy = _sphere_mesh((0.0, 0.0, 0.0), radius=0.14)
@@ -1521,8 +1520,8 @@ def test_curve_resample_max_turn_deg_u_turn_and_straight_run_budget() -> None:
     for mode in ("catmull_rom", "cubic_bspline"):
         out, rep = curve.curve_resample(hook, max_turn_deg=12.0, interpolation=mode)
         _assert_curve_ir_valid(out)
-        curv = curve.curve_curvature(out)
-        assert curv["worst_kink_deg"] <= 12.05, f"{mode} exceeded max_turn_deg: {curv}"
+        turn = max_turn_deg(out)
+        assert turn <= 12.05, f"{mode} exceeded max_turn_deg: {turn}"
         y = out.point["position"][:, 1]
         assert int((y > 0.15).sum()) <= 6, f"{mode} over-sampled straight shaft"
         assert int((y < 0.05).sum()) >= 12, f"{mode} under-sampled 180-deg U-turn"
@@ -1531,11 +1530,11 @@ def test_curve_resample_max_turn_deg_u_turn_and_straight_run_budget() -> None:
     # Combining count + max_turn_deg enforces at least `count` samples AND bounds turn angle.
     combined, rep_c = curve.curve_resample(hook, count=10, max_turn_deg=15.0, interpolation="catmull_rom")
     assert rep_c["output_points"] >= 10
-    assert curve.curve_curvature(combined)["worst_kink_deg"] <= 15.05
+    assert max_turn_deg(combined) <= 15.05
 
     # Combining step_m + max_turn_deg enforces both spatial spacing and turn-angle bound.
     stepped, _ = curve.curve_resample(hook, step_m=0.10, max_turn_deg=15.0, interpolation="catmull_rom")
-    assert curve.curve_curvature(stepped)["worst_kink_deg"] <= 15.05
+    assert max_turn_deg(stepped) <= 15.05
     e = stepped.edge["point"]
     seg_lens = np.linalg.norm(stepped.point["position"][e[:, 1]] - stepped.point["position"][e[:, 0]], axis=1)
     assert float(seg_lens.max()) <= 0.11

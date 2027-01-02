@@ -9,6 +9,7 @@ import pytest
 
 from kata.algorithms import curve
 from kata.core.value import Geometry
+from tests.algorithms.hair_fixtures import max_turn_deg
 
 
 def _straight_curve(  # noqa: PLR0913
@@ -631,11 +632,11 @@ def test_p0_a1_and_c1_multi_tier_wavy_scalp_overlap_zero_piercing_and_low_kink()
         edge={"point": np.array([[i, i + 1] for i in range(50)], dtype=np.uint32)},
         whole={"deliver": False},
     )
-    kink_before = curve.curve_curvature(dense_bent)["worst_kink_deg"]
+    kink_before = max_turn_deg(dense_bent)
     resolved_single, rep_s = curve.curve_resolve_overlap(dense_bent, min_clearance_m=0.001, radius_mode="anisotropic")
     assert rep_s["overlaps_before"] == 0
     assert rep_s["converged"] is True
-    assert curve.curve_curvature(resolved_single)["worst_kink_deg"] == pytest.approx(kink_before, abs=1e-4)
+    assert max_turn_deg(resolved_single) == pytest.approx(kink_before, abs=1e-4)
 
     # Multi-tier 24-strand wavy cascade over a scalp sphere (R=0.10m) with deliberate inner-tip piercing
     # through outer bellies: must converge with 0 mid/tip piercings, 0 scalp penetrations, and low kink angle.
@@ -713,7 +714,7 @@ def test_p0_a1_and_c1_multi_tier_wavy_scalp_overlap_zero_piercing_and_low_kink()
         dists_to_scalp = np.linalg.norm(in_body, axis=1)
         assert float(dists_to_scalp.min()) >= scalp_r + 0.003
 
-    assert curve.curve_curvature(resolved)["worst_kink_deg"] < 25.0
+    assert max_turn_deg(resolved) < 25.0
 
 
 def test_curve_resolve_overlap_converged_false_when_surface_penetration_remains() -> None:
@@ -826,7 +827,7 @@ def test_curve_resolve_overlap_flyaways_push_outward_on_closed_crescent_and_wavy
     pos_s = resolved_single.point["position"].astype(np.float64)
     # Every vertex must be pushed cleanly OUTSIDE the +Z outer crest, never snapped inward to z < 0.
     assert float(pos_s[:, 2].min()) > 0.008
-    assert curve.curve_curvature(resolved_single)["worst_kink_deg"] < 35.0
+    assert max_turn_deg(resolved_single) < 35.0
 
     # 2. 6-strand wavy closed T1 mesh with non-convex overhangs and 6 T4 flyaways piercing crests.
     xs = [-0.075, -0.045, -0.015, 0.015, 0.045, 0.075]
@@ -866,4 +867,4 @@ def test_curve_resolve_overlap_flyaways_push_outward_on_closed_crescent_and_wavy
         assert pos_w[idx, 2] >= crest_z + 0.0005, (
             f"T4 vertex {idx} snapped inward behind wavy T1 crest: z={pos_w[idx, 2]:.4f} vs crest={crest_z:.4f}"
         )
-    assert curve.curve_curvature(resolved_wavy)["worst_kink_deg"] < 40.0
+    assert max_turn_deg(resolved_wavy) < 40.0

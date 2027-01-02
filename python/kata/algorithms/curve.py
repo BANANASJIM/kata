@@ -968,29 +968,6 @@ def curve_fair(  # noqa: PLR0913
     return packing.to_geometry(mesh, _curve_whole(curves)), report
 
 
-@query(id="curve_curvature")
-def curve_curvature(curves: Geometry) -> dict[str, Any]:
-    """Find kinks and sharp bends in hair guides and other curves.
-
-    Measure read-only discrete arc-length curvature diagnostics across every directed-tree curve chain.
-
-    Evaluates `kappa_i = 2 * sin(theta_i / 2) / s_bar_i` at every interior (`degree == 2`) vertex while
-    cleanly ignoring roots, tips, and branch junctions. Returns global and per-chain `max_curvature`,
-    `mean_curvature`, `curvature_variation`, `min_turn_cos`, `inflection_count`, `worst_point_id`, and
-    `worst_kink_deg`.
-
-    >>> import math
-    >>> from kata import Geometry
-    >>> pts = [[0.5 * math.cos(math.pi * i / 8), 0.5 * math.sin(math.pi * i / 8), 0.0] for i in range(9)]
-    >>> g = Geometry(point={"id": list(range(9)), "position": pts},
-    ...              edge={"point": [[i, i + 1] for i in range(8)]}, whole={"deliver": False})
-    >>> report = curve_curvature(g)
-    >>> round(report["mean_curvature"], 2), report["inflection_count"]
-    (2.0, 0)
-    """
-    return native.curve_curvature(packing.lines(curves))
-
-
 @register(id="curve_indent_by_collider", point_sources=points_from("curves"))
 def curve_indent_by_collider(  # noqa: PLR0913
     curves: Geometry,
