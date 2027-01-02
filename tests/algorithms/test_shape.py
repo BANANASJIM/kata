@@ -1541,3 +1541,23 @@ def test_capture_offset_auto_rejects_mismatched_topology_with_overlapping_ids() 
     np.testing.assert_allclose(captured["world"][0], [0.0, 0.0, 0.05], atol=1e-6)
 
     # Explicit match="id" still allows partial overlapping IDs across different topologies.
+    assert shape.capture_offset(quad_custom, tri_default, match="id")["ids"].tolist() == [2]
+
+
+def test_symmetrize_warns_when_points_are_unmatched() -> None:
+    pts = np.array([[x, y, 0.0] for y in (0.0, 0.1, 0.2) for x in (-0.1, 0.0, 0.1)], dtype=np.float32)
+    quads = [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]]
+    patch = kata.Geometry.polygons(pts, quads, 4)
+
+    asym_pos = pts.copy()
+    asym_pos[2, 2] += 0.001
+    _, asym_rep = shape.symmetrize(patch.replace(point={"position": asym_pos}))
+    assert asym_rep["unmatched"] == 2
+    assert asym_rep["moved"] == 0
+    assert any("unmatched" in w and "tolerance_m" in w for w in asym_rep["warnings"])
+
+    off_origin = patch.replace(point={"position": pts + np.array([0.35, 0.0, 0.0], dtype=np.float32)})
+    _, off_rep = shape.symmetrize(off_origin)
+    assert off_rep["unmatched"] == 9
+    assert off_rep["moved"] == 0
+    assert any("unmatched" in w and "center" in w for w in off_rep["warnings"])

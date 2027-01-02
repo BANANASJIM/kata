@@ -1088,9 +1088,22 @@ def symmetrize(  # noqa: PLR0913
     pair_rows, midline_rows = _resolve_symmetry_rows(geometry, pairs, (axis, col, center, tolerance_m))
     n_pts = len(geometry.point["id"])
     unmatched_count = n_pts - _PAIR_COLS * len(pair_rows) - len(midline_rows)
+    warnings: list[str] = []
+    if unmatched_count > 0:
+        if pairs is None:
+            warnings.append(
+                f"{unmatched_count} of {n_pts} point(s) were unmatched within tolerance_m={tolerance_m:g} "
+                f"about {axis}={center:g}; raise tolerance_m, set center, or pass pairs from mesh.symmetry_map"
+            )
+        else:
+            warnings.append(
+                f"{unmatched_count} of {n_pts} point(s) were left unmatched (not in pairs or midline within "
+                f"tolerance_m={tolerance_m:g}); pass pairs from mesh.symmetry_map or raise tolerance_m"
+            )
     eff_weights = blend * dense_w
     old_pos = geometry.point["position"]
     has_targets = len(pair_rows) > 0 or len(midline_rows) > 0
+    warn_entry: dict[str, Any] = {"warnings": warnings} if warnings else {}
 
     if n_pts == 0 or blend == 0.0 or not has_targets or not bool((eff_weights > 0.0).any()):
         residual = symmetry_kernel.symmetry_residual(old_pos, pair_rows, midline_rows, col=col, center=center)
@@ -1101,7 +1114,7 @@ def symmetrize(  # noqa: PLR0913
             "moved": 0,
             "max_delta_m": 0.0,
             "residual_error_m": residual,
-        }
+        } | warn_entry
 
     spec = symmetry_kernel.SymmetrySpec(pair_rows, midline_rows, eff_weights, col, center, source)
     out, new_pos = _symmetrize_attributes(geometry, spec, update_rest=bool(update_rest))
@@ -1115,7 +1128,7 @@ def symmetrize(  # noqa: PLR0913
         "moved": moved,
         "max_delta_m": float(deltas.max()),
         "residual_error_m": residual,
-    }
+    } | warn_entry
 
 
 _RELIEF_KIND = "relief"
