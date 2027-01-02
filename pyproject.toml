@@ -18,7 +18,7 @@ usd = ["usd-core>=26.11,<27"]
 manifest-path = "crates/kata-py/Cargo.toml"
 python-source = "python"
 module-name = "kata._kata"
-include = ["assets/search_words.json", "assets/hair.json", "assets/row_defaults.json"]
+include = ["assets/search_words.json", "assets/hair.json", "assets/row_defaults.json", "assets/strip.json"]
 
 [tool.ruff]
 line-length = 120

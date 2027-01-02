@@ -33,7 +33,7 @@ from kata.core.arguments import (
 from kata.core.value import Data, Geometry, Skeleton, public_report
 from kata.geometry import curve_schema
 from kata.kernels import lift as lift_kernel
-from kata.kernels import native, strands
+from kata.kernels import measure_rows, native, row_coverage, strands
 from kata.kernels import normals as normals_kernel
 from kata.kernels import rows as row_kernel
 from kata.kernels.garment import borders
@@ -3066,6 +3066,15 @@ _ORDERS = ("next", "previous")
 Boundary = str | Sequence[float] | Sequence[Sequence[float]] | NDArray[Any] | CurveSpec
 
 
+class StripProfile(TypedDict):
+    """Width, crest height, lateral offset as a fraction of width, and directions across each section."""
+
+    width_m: Sequence[NonNegative]
+    crest_m: Sequence[NonNegative]
+    bias: Annotated[Sequence[float], Range(gt=-0.5, lt=0.5)]
+    across: Sequence[Vec3]
+
+
 class RowSpec(TypedDict, total=False):
     """Crosswise start and end lines, in matching order. Distances in metres, fractions from root to tip."""
 
@@ -3078,6 +3087,9 @@ class RowSpec(TypedDict, total=False):
     lift_profile: Sequence[NonNegative]
     detach_u: Annotated[float, Range(gt=0, le=1)]
     through: Sequence[Boundary]
+    profiles: Sequence[StripProfile]
+    tip_turn_deg: Annotated[float, Range(gt=-90, lt=90)]
+    bias: Annotated[float, Range(gt=-0.5, lt=0.5)]
     asymmetry: UnitInterval
     width_overlap: Positive
     accents: bool
@@ -3184,7 +3196,11 @@ def surface_trace_guides(  # noqa: PLR0913
     their length and width from the lines. Choose `accents=False` to turn off automatic relief variation.
     On overlapping strips `split_u=1` keeps the full width without joining the sides. For a cut hem, use
     `tip="blunt_cap"` on the loft. It restores the width and thickness before narrowing.
-    The report gives `end_error_m` by strip name.
+    For fitted rows, `profiles` supplies a section history for each strip,
+    and every crosswise line gives one centre per strip. The end line gives each tip its own destination.
+    `bias` shifts the crest toward B by this fraction of the width. Without a drawn taper, independent tips
+    use measured width and height profiles. `tip_turn_deg` bends the last free part of a detached path
+    outwards while keeping its destination. Zero gives a straight fall. The report gives `end_error_m` by strip name.
 
     Trace directed surface-hugging guide curves with lift profile and obstacle clearance.
 
@@ -3581,10 +3597,21 @@ def extract_strands(  # noqa: PLR0913
     persistence_ratio: UnitInterval = 0.15,
     fallback_thickness_m: Positive = 0.005,
     min_component_triangles: NonNegativeInt = 2,
+    rows: bool = False,
+    row_spacing_m: Positive | None = None,
+    root_direction: Vec3 | None = None,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """Get hair curves from an existing hair mesh: the center line of each strand, to rebuild or restyle it.
 
-    Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh.
+    With `rows=True`, fit crosswise lines and width, crest and tilt profiles to independent mesh strips.
+    Use the fitted parameters directly with `surface_trace_guides(support, rows=report["rows"])`.
+    The optional aligned `surface` orients the strips. `root_direction` points toward the start, e.g. (0,1,0)
+    when the strips hang down. Where both ends of a field lie well below the top, trace from the top instead.
+    `samples` sets the number of fitted stations. `row_spacing_m` adds stations to long rows according to span.
+    The only geometry output in this mode is a drawing of the fitted centre lines under `curves`.
+    Review `unresolved` for skipped pieces and `inferred` for ambiguous cuts before keeping the rows.
+
+    Otherwise extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh.
 
     Splits `geometry` into welded connected components (preserving UV seams), then runs a two-tier pipeline:
     - Tier 1 (monotonic UV): slices clean monotonic-UV strips or tubes along their longitudinal UV axis.
@@ -3603,6 +3630,25 @@ def extract_strands(  # noqa: PLR0913
     >>> report["curves"], out["curves"].whole["deliver"]
     (1, False)
     """
+    if rows:
+        xyz = geometry.point["position"]
+        support = surface.point["position"] if surface is not None else xyz
+        origin = (support.min(axis=0) + support.max(axis=0)) / 2
+        report = measure_rows.read(
+            xyz,
+            packing.triangles(geometry),
+            origin,
+            count=samples,
+            minimum=min_length_m,
+            faces=min_component_triangles,
+            direction=np.array(root_direction) if root_direction is not None else None,
+            persistence=persistence_ratio,
+            spacing=row_spacing_m,
+        )
+        if not report["rows"]:
+            return {"curves": _empty_curve_ir()}, report
+        points, edges = row_kernel.drawing(report["rows"])
+        return {"curves": Geometry(point=points, edge=edges, whole={"deliver": False})}, report
     spec: dict[str, Any] = {
         "samples": samples,
         "min_length_m": min_length_m,
@@ -3687,16 +3733,25 @@ def curvature(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
 
 
 @query(id="coverage_raycast")
-def coverage_raycast(
+def coverage_raycast(  # noqa: PLR0913
     base: Geometry,
     cover_parts: Geometry | Sequence[Geometry] | Mapping[str, Geometry],
     *,
     region: str | None = None,
+    reference: Geometry | None = None,
+    read: Mapping[str, Any] | None = None,
+    loft: Mapping[str, Any] | None = None,
     max_distance_m: NonNegative = 0.05,
 ) -> dict[str, Any]:
     """Check whether hair or clothes cover the skin: find a bald spot on the scalp or skin that shows through a gap.
 
     Cast outward surface rays from `base` (or one named `region`) against `cover_parts` to measure coverage.
+
+    To audit a fitted row assembly, pass the original `reference`, the `read` report from
+    `extract_strands(rows=True)` and the named `loft` report with one reconstructed mesh. The added
+    `fit` result lists `exposed_roots`, `exposed_skin` where the original covered the support, and
+    `breakthroughs` where a lower source strip now comes to the surface. Inspect these candidates in
+    oblique views. A fold or a change in visibility at a silhouette can also change the ray order.
 
     For skin that shows where hair or cloth should hide it, such as a bald spot on a scalp.
     Pure read-only diagnostic returning `total_count`, `covered_count`, `uncovered_count`, `uncovered_ratio`,
@@ -3726,7 +3781,7 @@ def coverage_raycast(
     base_positions = np.asarray(base.point["position"], dtype=np.float32)
     base_triangles = np.asarray(packing.triangles(base), dtype=np.uint32)
     cover_positions, cover_triangles = _merge_cover_geometries(cover_parts)
-    return native.coverage_raycast(
+    report = native.coverage_raycast(
         base_positions,
         base_triangles,
         cover_positions,
@@ -3734,3 +3789,20 @@ def coverage_raycast(
         sample_vertices=sample_vertices,
         max_distance_m=max_distance_m,
     )
+    if reference is not None or read is not None or loft is not None:
+        if reference is None or read is None or loft is None or not isinstance(cover_parts, Geometry):
+            message = "For a row audit give one mesh, reference, read and loft"
+            raise ValueError(message)
+        audit_faces = base_triangles
+        if region is not None:
+            audit_faces = audit_faces[np.repeat(face_mask, sizes - 2)]
+        report["fit"] = row_coverage.compare(
+            (base_positions, audit_faces),
+            (reference.point["position"], packing.triangles(reference)),
+            (cover_positions, cover_triangles),
+            owner=np.repeat(cover_parts.face["curve_index"], cover_parts.face["size"] - 2),
+            read=read,
+            loft=loft,
+            limit=max_distance_m,
+        )
+    return report

@@ -170,3 +170,22 @@ c = c.revise("trace", rows={"back.L": dict(rows["back.L"], count=9)})
   strands. Keep changes on the named guides so the live loft follows them.
 - Edit a shared edge once with `shape.offset` on the lines slot before lofting. For example,
   `shape.offset(rails, ids="back/edge/3", delta=[0, 0, .001], frame="world")` moves both neighbours.
+
+## Read a drawing from finished strips
+
+Work on the selected, aligned material in its original seams. Only at authoring time, call
+`_, report = surface.extract_strands(reference, surface=skin, rows=True, root_direction=(0, 1, 0))`
+for a style that hangs down. Inspect the fitted paths, the missed pieces under `unresolved` and
+the ambiguous paths under `inferred`. A double wall can be counted twice if the two sides do not
+share enough border. A fork can be read as several runs. Look at the ends from behind and below.
+
+Pass `rows=report["rows"]` to the trace step above without mirroring a second time. Each crosswise line
+now holds the centres of the strips in order. The last one gives each strip its own tip. Each
+`profiles` entry gives the width, crest rise, direction across and offset of the crest along one strip.
+Only these fitted parameters belong in the recipe. Check by reopening it without the reference.
+
+Change `count` to redistribute a row. To sweep one loose strip aside, move the same column in
+`through` and `end` and leave `start` in place. Keep the width and height profiles unless the
+lock itself should get broader or flatter. On a drawn row, the defaults for an independent strip
+come from measurements on three styles, evenly sampled along the length. `bias` moves the ridge
+and `tip_turn_deg` sets the final turn after detachment when there are no intermediate lines.
