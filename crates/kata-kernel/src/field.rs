@@ -149,6 +149,8 @@ type Distances = Vec<Option<f32>>;
 struct Local<'a> {
     terms: Vec<(&'a Term, Option<Distances>)>,
     surface: Option<(&'a Mesh, Projector)>,
+    /// Which vertices belong to a face, where a term goes along the surface.
+    used: Vec<bool>,
 }
 
 impl Local<'_> {
@@ -156,8 +158,9 @@ impl Local<'_> {
         let mut anchor = None;
         let detour = |distances: &Distances, anchor: &mut Option<Anchor>| -> Option<f32> {
             let (mesh, projector) = self.surface.as_ref()?;
+            // No way leads to a vertex of no face, nor to where its morphs take it.
             if let Some(v) = vertex
-                && p == Vec3::from(mesh.positions[v])
+                && (p == Vec3::from(mesh.positions[v]) || !self.used[v])
             {
                 return distances[v];
             }

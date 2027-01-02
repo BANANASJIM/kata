@@ -739,7 +739,11 @@ def _resolve_point_name_with_faces(
         message = f"{label}: {item!r} is both a landmark and a face region; 'region/{item}' is the face region"
         raise ValueError(message)
     if in_line and in_face:
-        message = f"{label}: {item!r} is both a line (edge region) and a face region; pass explicit point IDs"
+        message = (
+            f"{label}: {item!r} is both a line (edge region) and a face region; give its points by ID. "
+            f'Those of the line: {{"union": topology.trace_loop(part, {item!r})["point_ids"]}}. Those of the faces: '
+            f'{{"union": mesh.extract_faces(part, faces={item!r})[0].point["id"].tolist()}}'
+        )
         raise ValueError(message)
     if in_mark:
         return _landmark_ids(geometry, item, label=label, support=landmark_support)
@@ -851,6 +855,36 @@ def single_point_id(
         return int(resolved[0])
     message = f"{label} requires integer IDs (a single ID), a name, or a selector, got {type(point).__name__}"
     raise TypeError(message)
+
+
+def place_of(geometry: Geometry, where: Any, *, label: str) -> NDArray[np.float64]:
+    """A place in the model: `[x, y, z]`, a landmark, or the middle of the points of a name, selector or row."""
+    if not isinstance(where, str | Mapping):
+        place = np.asarray(where)
+        if place.shape == (_POS_COLS,) and place.dtype.kind in "iu" and len(set(place.tolist())) == _POS_COLS:
+            _, found = match_ids(geometry.point["id"], np.abs(place))
+            if found.all() and (place >= 0).all():
+                ids = place.tolist()
+                message = (
+                    f"{label}: {ids} can be a place or three point IDs of this mesh. Give {[float(v) for v in ids]} "
+                    f'for the place, or {{"union": {ids}}} for the middle of the points'
+                )
+                raise ValueError(message)
+        if place.shape != (_POS_COLS,) or place.dtype.kind not in "iuf" or not np.isfinite(place).all():
+            message = (
+                f'{label} takes a place [x, y, z], a name, a selector such as {{"union": [12, 15]}} for point IDs, '
+                f"or a row, got {where!r}"
+            )
+            raise ValueError(message)
+        return place.astype(np.float64)
+    places = geometry.point["position"].astype(np.float64)
+    marks = geometry.whole.get("landmarks", {})
+    if isinstance(where, str) and where in marks and not {REGION_PREFIX + where} & {*geometry.edge, *geometry.face}:
+        (anchor,) = packing.anchor_rows(geometry, [marks[where]])
+        corners = packing.triangles(geometry)[anchor["face"]]
+        return np.asarray(np.asarray(anchor["barycentric"], dtype=np.float64) @ places[corners])
+    ids = point_ids(geometry, where, label=label, allow_face_regions=True)
+    return np.asarray(places[lookup_ids(geometry.point["id"], ids)[0]].mean(axis=0))
 
 
 def point_ids_of(

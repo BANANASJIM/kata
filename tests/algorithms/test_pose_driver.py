@@ -6,6 +6,7 @@ import pytest
 
 import kata
 from kata.algorithms import rig, skin, source
+from kata.core.arguments import EulerTurn, Turn
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import pose_driver
 
@@ -497,7 +498,7 @@ def test_pose_driver_edge_modes_composition_and_refusals() -> None:
 @pytest.mark.parametrize("turn", [{"axis": "x", "degrees": 48}, {"z": -22, "x": 48, "y": 14}])
 def test_driver_replays_turns_and_helper_offsets_on_scaled_rest_frames(
     space: Literal["model", "local"],
-    turn: rig.Turn | rig.EulerTurn,
+    turn: Turn | EulerTurn,
 ) -> None:
     chain = rig.append_chains(
         chains=[[("root", [0, 0, 0]), ("hinge", [1, 0, 0]), ("helper", [1, 0.4, 0]), ("tip", [1, 0.7, 0])]]
@@ -505,7 +506,7 @@ def test_driver_replays_turns_and_helper_offsets_on_scaled_rest_frames(
     tilted = rig.pose_skeleton(chain, turns={"root": {"z": 37}, "helper": {"y": -37}, "hinge": {"x": 19}})
     scales = [[1, 2, 1], [2, 1, 1], [1, 1, 1], [1, 1, 1]]
     rest = rig.pose_skeleton(Skeleton(chain.names, dict(tilted.joint) | {"scale": scales}), bake=True)
-    turns: dict[str, rig.Turn | rig.EulerTurn] = {"hinge": turn, "root": {"x": 14}}
+    turns: dict[str, Turn | EulerTurn] = {"hinge": turn, "root": {"x": 14}}
     primary = rig.pose_skeleton(rest, turns=turns, space=space)
     target = rig.pose_skeleton(primary, turns={"helper": {"z": 60}}, space="local")
     offsets = rest.joint["translation"].copy()
