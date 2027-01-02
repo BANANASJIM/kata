@@ -4178,3 +4178,37 @@ def test_boundary_loops_splits_bowtie_vertices() -> None:
         [[0, 1, 2], [1, 0, 3], [0, 1, 4]],
     )
     assert mesh.boundary_loops(nonmanifold) == []
+
+
+def test_flip_caps_handles_empty_and_rejects_unreferenced_or_nonmanifold() -> None:
+    empty = kata.Geometry.polygons(np.empty((0, 3), dtype=np.float32), [])
+    out, rep = mesh.flip_caps(empty)
+    assert out is empty
+    assert rep == {
+        "caps": [],
+        "flips": [],
+        "kept": [],
+        "finished": True,
+        "faces": [],
+        "hinge_faults": 0,
+        "warnings": [],
+    }
+
+    unref = kata.Geometry.polygons([[0, 0, 0], [9, 9, 9], [1, 0, 0], [0, 1, 0]], [[0, 2, 3]])
+    with pytest.raises(ValueError, match="unreferenced"):
+        mesh.flip_caps(unref)
+
+    nonmanifold_edge = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1]],
+        [[0, 1, 2], [1, 0, 3], [0, 1, 4]],
+    )
+    with pytest.raises(ValueError, match="non-manifold edge"):
+        mesh.flip_caps(nonmanifold_edge)
+
+    bad_winding = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0]], [[0, 1, 2], [0, 1, 3]])
+    with pytest.raises(ValueError, match="inconsistent winding"):
+        mesh.flip_caps(bad_winding)
+
+    bowtie = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]], [[0, 1, 2], [0, 3, 4]])
+    with pytest.raises(ValueError, match="non-manifold vertex"):
+        mesh.flip_caps(bowtie)
