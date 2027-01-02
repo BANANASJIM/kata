@@ -688,7 +688,7 @@ def test_endfield_playbook_chained_curve_bundle_overlap_braid_gather_wrap_cards(
     wrap_cards, _ = hair.hair_cards(wrapped, section="crescent", tip="welded_point")
     assert float(np.linalg.norm(wrap_cards.point["position"], axis=1).min()) >= 0.08 - 1e-4
 
-    # 2. Chained canopy guides -> spline resample -> bundle -> overlap(surface=scalp) -> cards with intact attrs.
+    # 2. Chained guides -> spline resample -> bundle -> overlap(surface=scalp) -> cards with intact attrs.
     guide_specs: dict[str, dict[str, object]] = {}
     for idx in range(6):
         ang = -0.7 + 0.28 * idx
@@ -1069,35 +1069,6 @@ def test_y_split_asymmetric_steps_zero_uv_flips_and_bounded_stretch(branches: in
             assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
 
 
-def _open_fan_guides() -> Geometry:
-    fan_specs: dict[str, dict[str, object]] = {}
-    for idx in range(5):
-        x = (idx - 2) * 0.035
-        fan_specs[f"lock_{idx}"] = {
-            "points": [
-                [x * 0.6, 0.40, 0.0],
-                [x * 0.85, 0.28, 0.015],
-                [x * 1.0, 0.14, 0.02],
-                [x * 1.1, 0.0, 0.01],
-            ],
-            "width": [0.028, 0.030, 0.026, 0.012],
-            "thickness": [0.012, 0.011, 0.009, 0.004],
-            "normal": [0.0, 0.0, 1.0],
-        }
-    fan_guides = hair.hair_guides(guides=fan_specs)
-    n_pts = len(fan_guides.point["position"])
-    result = fan_guides.replace(
-        point={
-            "curve_group": np.repeat(np.arange(5, dtype=np.int32), 4),
-            "curve_root_uv": np.tile(np.array([0.25, 0.75], dtype=np.float32), (n_pts, 1)),
-            "morph/wind": np.tile(np.array([0.01, 0.0, 0.02], dtype=np.float32), (n_pts, 1)),
-        },
-        whole={"deliver": False, "materials": {"canopy_mat": {"color": [0.2, 0.1, 0.3]}}},
-    )
-    assert isinstance(result, Geometry)
-    return result
-
-
 def _assert_clean_uvs(mesh: Geometry, label: str, *, max_stretch_l2: float = 20.0) -> None:
     for uv_set in ("uv", "uv1"):
         stats = texture.uv_inspect(mesh, uv=uv_set, resolution=1024)
@@ -1106,186 +1077,6 @@ def _assert_clean_uvs(mesh: Geometry, label: str, *, max_stretch_l2: float = 20.
         assert stats["stretch_l2"] < max_stretch_l2, f"{label} {uv_set}: stretch_l2={stats['stretch_l2']}"
         if uv_set == "uv1":
             assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
-
-
-@pytest.mark.parametrize("sec", ["flat", "crescent", "diamond", "grooved", "grooved twice"])
-@pytest.mark.parametrize("tip", ["welded_point", "quad_chisel", "blunt_cap"])
-def test_hair_canopy_open_fan_all_sections_and_tips(sec: str, tip: str) -> None:
-    fan_guides = _open_fan_guides()
-    canopy, rep = hair.hair_canopy(fan_guides, split_u=0.32, wrap=False, flute_depth=0.25, **SECTIONS[sec], tip=tip)
-    _assert_shading_and_dual_uv(canopy)
-    assert rep["strands"] == 5
-    assert rep["seams_welded"] == 4
-    assert rep["wrap"] is False
-    if sec == "flat":
-        _, non_manifold, _ = _manifold_audit(canopy)
-        assert non_manifold == 0
-    else:
-        assert _manifold_audit(canopy) == (0, 0, 0), f"canopy {sec}/{tip} not watertight manifold"
-        assert _signed_volume(canopy) > 0.0
-    _assert_clean_uvs(canopy, f"canopy {sec}/{tip}")
-
-
-def test_hair_canopy_shared_seams_independent_locks_and_staggered_split() -> None:
-    fan_guides = _open_fan_guides()
-    cres, _ = hair.hair_canopy(fan_guides, split_u=0.32, wrap=False, flute_depth=0.25, section="crescent")
-    assert cres.whole.get("materials") == fan_guides.whole.get("materials")
-    assert "deliver" not in cres.whole
-    assert set(np.unique(cres.face["curve_index"]).tolist()) == {0, 1, 2, 3, 4}
-    assert set(np.unique(cres.face["curve_group"]).tolist()) == {0, 1, 2, 3, 4}
-    assert "curve_root_uv" in cres.point
-    assert "morph/wind" in cres.point
-    np.testing.assert_allclose(
-        cres.point["morph/wind"],
-        np.broadcast_to([0.01, 0.0, 0.02], cres.point["morph/wind"].shape),
-        atol=1e-6,
-    )
-    outer_faces = cres.face["region/outer"]
-    sizes = cres.face["size"]
-    corner_outer = np.repeat(outer_faces, sizes)
-    assert float(cres.corner["uv1"][corner_outer, 0].max()) < 0.5 - 1e-3
-    assert float(cres.corner["uv1"][~corner_outer, 0].min()) > 0.5 + 1e-3
-
-    # Shared topological point IDs and smooth normals for u <= split_u vs independent locks for u > split_u.
-    pids = cres.point["id"][cres.corner["point"]]
-    c_u = cres.point["curve_u"][cres.corner["point"]]
-    c_nrm = cres.corner["normal"]
-    f_starts = np.cumsum(np.concatenate(([0], sizes[:-1])))
-    strand_ids = cres.face["curve_index"]
-
-    def _strand_pids_in_u(si: int, u_lo: float, u_hi: float) -> set[int]:
-        out: set[int] = set()
-        for fi in np.flatnonzero((strand_ids == si) & outer_faces):
-            sl = slice(f_starts[fi], f_starts[fi] + sizes[fi])
-            if float(c_u[sl].min()) >= u_lo and float(c_u[sl].max()) <= u_hi:
-                out.update(int(p) for p in pids[sl])
-        return out
-
-    shared_upper = _strand_pids_in_u(1, 0.0, 0.33) & _strand_pids_in_u(2, 0.0, 0.33)
-    assert len(shared_upper) >= 2, "adjacent canopy strands must share welded outer seam vertices for u <= split_u"
-    for pid in shared_upper:
-        nrms = c_nrm[(pids == pid) & corner_outer]
-        if len(nrms) >= 2:
-            assert float(np.min(nrms @ nrms[0])) > 0.999
-    shared_lower = _strand_pids_in_u(1, 0.50, 1.01) & _strand_pids_in_u(2, 0.50, 1.01)
-    assert len(shared_lower) == 0, "detached locks must be independent closed tubes for u > split_u"
-
-    # flute_depth modulates outer seam relief; staggered split_u and reversed input stay watertight.
-    flat_shell, _ = hair.hair_canopy(fan_guides, split_u=0.32, flute_depth=0.0, section="crescent")
-    deep_flute, _ = hair.hair_canopy(fan_guides, split_u=0.32, flute_depth=0.6, section="crescent")
-    assert not np.allclose(flat_shell.point["position"], deep_flute.point["position"])
-
-    staggered, _ = hair.hair_canopy(fan_guides, split_u=[0.22, 0.36, 0.42, 0.36, 0.22], grooves=2)
-    assert _manifold_audit(staggered) == (0, 0, 0)
-    assert _signed_volume(staggered) > 0.0
-    _assert_clean_uvs(staggered, "staggered canopy")
-
-    rev_specs = {
-        f"r{4 - i}": {
-            "points": [
-                [((i - 2) * 0.035) * 0.6, 0.40, 0.0],
-                [((i - 2) * 0.035) * 0.85, 0.28, 0.015],
-                [((i - 2) * 0.035) * 1.1, 0.0, 0.01],
-            ],
-            "width": 0.028,
-            "thickness": 0.010,
-            "normal": [0.0, 0.0, 1.0],
-        }
-        for i in range(4, -1, -1)
-    }
-    rev_canopy, _ = hair.hair_canopy(hair.hair_guides(guides=rev_specs), split_u=0.32, section="crescent")
-    assert _manifold_audit(rev_canopy) == (0, 0, 0)
-    assert _signed_volume(rev_canopy) > 0.0
-
-
-def test_hair_canopy_wrapped_360_dome_and_late_y_splits() -> None:
-    # Closed 360-degree crown dome (wrap=True) with 12 radial guides on a hemisphere.
-    dome_specs: dict[str, dict[str, object]] = {}
-    n_ring = 12
-    for idx in range(n_ring):
-        phi = 2.0 * math.pi * idx / n_ring
-        cp, sp = math.cos(phi), math.sin(phi)
-        pts = []
-        nrms = []
-        for step, theta in enumerate([0.15, 0.45, 0.85, 1.25, 1.55]):
-            rad = 0.11 + 0.005 * step
-            x, y, z = rad * math.sin(theta) * cp, rad * math.cos(theta), rad * math.sin(theta) * sp
-            pts.append([x, y, z])
-            nrms.append([math.sin(theta) * cp, math.cos(theta), math.sin(theta) * sp])
-        dome_specs[f"ray_{idx:02d}"] = {
-            "points": pts,
-            "width": [0.020, 0.032, 0.036, 0.028, 0.012],
-            "thickness": [0.010, 0.010, 0.009, 0.007, 0.004],
-            "normal": nrms,
-        }
-    wrapped, wrap_rep = hair.hair_canopy(
-        hair.hair_guides(guides=dome_specs), split_u=0.35, wrap=True, flute_depth=0.25, section="crescent"
-    )
-    _assert_shading_and_dual_uv(wrapped)
-    assert wrap_rep["strands"] == n_ring
-    assert wrap_rep["seams_welded"] == n_ring
-    assert wrap_rep["wrap"] is True
-    assert _manifold_audit(wrapped) == (0, 0, 0)
-    assert _signed_volume(wrapped) > 0.0
-    _assert_clean_uvs(wrapped, "wrap=True dome")
-
-    # Late-u forked Y-splits (2-way and asymmetric 3-way) below split_u.
-    fork_specs: dict[str, dict[str, object]] = {
-        "g0": {
-            "points": [[-0.04, 1.0, 0.0], [-0.04, 0.72, 0.01], [-0.04, 0.45, 0.01]],
-            "width": 0.045,
-            "thickness": 0.012,
-        },
-        "g0_a": {
-            "parent": "g0",
-            "branch_at": 2,
-            "points": [[-0.06, 0.25, 0.02], [-0.07, 0.0, 0.02]],
-            "width": 0.02,
-            "thickness": 0.008,
-        },
-        "g0_b": {
-            "parent": "g0",
-            "branch_at": 2,
-            "points": [[-0.02, 0.18, 0.02], [-0.015, 0.0, 0.02]],
-            "width": 0.022,
-            "thickness": 0.008,
-        },
-        "g1": {
-            "points": [[0.04, 1.0, 0.0], [0.04, 0.72, 0.01], [0.04, 0.45, 0.01]],
-            "width": 0.05,
-            "thickness": 0.014,
-        },
-        "g1_l": {
-            "parent": "g1",
-            "branch_at": 2,
-            "points": [[0.015, 0.35, 0.015], [0.01, 0.0, 0.02]],
-            "width": 0.014,
-            "thickness": 0.008,
-        },
-        "g1_m": {
-            "parent": "g1",
-            "branch_at": 2,
-            "points": [[0.04, 0.15, 0.015], [0.04, 0.0, 0.02]],
-            "width": 0.024,
-            "thickness": 0.009,
-        },
-        "g1_r": {
-            "parent": "g1",
-            "branch_at": 2,
-            "points": [[0.065, 0.28, 0.015], [0.075, 0.0, 0.02]],
-            "width": 0.014,
-            "thickness": 0.008,
-        },
-    }
-    fork_canopy, fork_rep = hair.hair_canopy(
-        hair.hair_guides(guides=fork_specs), split_u=0.28, grooves=2, tip="welded_point"
-    )
-    assert fork_rep["strands"] == 2
-    assert fork_rep["seams_welded"] == 1
-    assert fork_rep["splits"] == 2
-    assert _manifold_audit(fork_canopy) == (0, 0, 0)
-    assert _signed_volume(fork_canopy) > 0.0
-    _assert_clean_uvs(fork_canopy, "fork canopy", max_stretch_l2=15.0)
 
 
 def test_unequal_width_fork_uv1_no_inversion_and_ccw_custom_section() -> None:
@@ -1346,11 +1137,10 @@ def test_unequal_width_fork_uv1_no_inversion_and_ccw_custom_section() -> None:
                 assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
 
 
-def test_review_edge_cases_custom_section_validation_and_canopy_sliver_scaling_numpy() -> None:
+def test_a_custom_section_with_repeated_points_or_crossing_sides_is_refused() -> None:
     guides = hair.hair_guides(
         guides={"s": {"points": [[0.0, 1.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.0]], "width": 0.04, "thickness": 0.012}}
     )
-    # 1. Duplicate adjacent vertices and self-intersecting closed polygons must be rejected.
     with pytest.raises(ValueError, match="duplicate or zero-length"):
         hair.hair_cards(guides, custom_section=[[-1.0, 0.0], [-1.0, 0.0], [1.0, 0.0]], custom_closed=False)
     with pytest.raises(ValueError, match="duplicate or zero-length"):
@@ -1364,47 +1154,6 @@ def test_review_edge_cases_custom_section_validation_and_canopy_sliver_scaling_n
     for bad_poly in (bowtie, figure8):
         with pytest.raises(ValueError, match="self-intersecting"):
             hair.hair_cards(guides, custom_section=bad_poly, custom_closed=True)
-
-    # 2. Curve vertex at u = split_u + 1.2e-6 must not create a micro-sliver or stretch_l2 explosion.
-    sliver_guides = hair.hair_guides(
-        guides={
-            f"g{i}": {
-                "points": [
-                    [(i - 1) * 0.04, 1.0, 0.0],
-                    [(i - 1) * 0.04, 1.0 - (0.30 + 1.2e-6), 0.0],
-                    [(i - 1) * 0.04, 0.5, 0.0],
-                    [(i - 1) * 0.04, 0.0, 0.0],
-                ],
-                "width": 0.03,
-                "thickness": 0.01,
-            }
-            for i in range(3)
-        }
-    )
-    canopy_sliver, _ = hair.hair_canopy(sliver_guides, split_u=0.30, section="crescent")
-    assert _manifold_audit(canopy_sliver) == (0, 0, 0)
-    _assert_clean_uvs(canopy_sliver, "canopy near-split vertex", max_stretch_l2=10.0)
-
-    # 3. custom_section with |x| > 1 (e.g. [-2, 2]) must normalize x in canopy without folding outer canopy faces.
-    wide_custom = [[-2.0, 0.0], [-0.9, 0.85], [0.9, 0.85], [2.0, 0.0], [0.8, -0.35], [-0.8, -0.35]]
-    wide_canopy, _ = hair.hair_canopy(_open_fan_guides(), split_u=0.32, custom_section=wide_custom, custom_closed=True)
-    assert _manifold_audit(wide_canopy) == (0, 0, 0)
-    assert _signed_volume(wide_canopy) > 0.0
-    _assert_clean_uvs(wide_canopy, "canopy wide custom_section", max_stretch_l2=15.0)
-    # Every welded canopy outer face (u <= split_u) on the front fan must point forward (+Z), confirming zero fold.
-    c_u = wide_canopy.point["curve_u"][wide_canopy.corner["point"]]
-    c_nrm = wide_canopy.corner["normal"]
-    c_outer = np.repeat(wide_canopy.face["region/outer"], wide_canopy.face["size"])
-    canopy_outer_nrms = c_nrm[c_outer & (c_u <= 0.321)]
-    assert len(canopy_outer_nrms) > 0
-    assert float(canopy_outer_nrms[:, 2].min()) > 0.5
-
-    # 4. NumPy scalar split_u works cleanly, while bool is explicitly rejected.
-    np_canopy, np_rep = hair.hair_canopy(_open_fan_guides(), split_u=np.float32(0.35), section="crescent")
-    assert np_rep["strands"] == 5
-    assert _manifold_audit(np_canopy) == (0, 0, 0)
-    with pytest.raises(TypeError, match="bool"):
-        hair.hair_canopy(_open_fan_guides(), split_u=True)
 
 
 def test_hair_guides_stable_hash_point_ids_survive_guide_addition() -> None:
@@ -1481,173 +1230,6 @@ def test_hair_cards_local_edge_region_fidelity_does_not_smear_tip_region() -> No
             assert float(face_y.max()) <= 0.26
         elif float(face_y.min()) >= 0.50:
             assert not is_tip
-
-
-def _parted_crown_fixtures(n_right: int = 4, n_left: int = 4, seam_samples: int = 6) -> tuple[Geometry, Geometry]:
-    """Curved parting line on a scalp dome with opposing right/left guide banks."""
-    seam_pts = [
-        [0.015 * math.sin(math.pi * t), 0.12 - 0.02 * (t - 0.5) ** 2, 0.08 - 0.16 * t]
-        for t in np.linspace(0.0, 1.0, seam_samples)
-    ]
-    root_seam = hair.hair_guides(guides={"part": {"points": seam_pts, "normal": [0.0, 1.0, 0.0]}})
-
-    specs: dict[str, dict[str, object]] = {}
-    r_ts = [0.5] if n_right == 1 else np.linspace(0.08, 0.92, n_right).tolist()
-    l_ts = [0.5] if n_left == 1 else np.linspace(0.08, 0.92, n_left).tolist()
-    for idx, t in enumerate(r_ts):
-        sx = 0.015 * math.sin(math.pi * t)
-        sy = 0.12 - 0.02 * (t - 0.5) ** 2
-        sz = 0.08 - 0.16 * t
-        specs[f"r_{idx}"] = {
-            "points": [
-                [sx + 0.018, sy + 0.002, sz],
-                [sx + 0.065, sy - 0.015, sz],
-                [sx + 0.105, sy - 0.075, sz],
-                [sx + 0.115, sy - 0.165, sz],
-            ],
-            "width": [0.032, 0.034, 0.028, 0.012],
-            "thickness": [0.012, 0.011, 0.009, 0.004],
-            "normal": [[0.2, 0.98, 0.0], [0.7, 0.71, 0.0], [0.95, 0.31, 0.0], [1.0, 0.0, 0.0]],
-        }
-    for idx, t in enumerate(l_ts):
-        sx = 0.015 * math.sin(math.pi * t)
-        sy = 0.12 - 0.02 * (t - 0.5) ** 2
-        sz = 0.08 - 0.16 * t
-        specs[f"l_{idx}"] = {
-            "points": [
-                [sx - 0.018, sy + 0.002, sz],
-                [sx - 0.065, sy - 0.015, sz],
-                [sx - 0.105, sy - 0.075, sz],
-                [sx - 0.115, sy - 0.165, sz],
-            ],
-            "width": [0.032, 0.034, 0.028, 0.012],
-            "thickness": [0.012, 0.011, 0.009, 0.004],
-            "normal": [[-0.2, 0.98, 0.0], [-0.7, 0.71, 0.0], [-0.95, 0.31, 0.0], [-1.0, 0.0, 0.0]],
-        }
-    guides = hair.hair_guides(guides=specs)
-    return guides, root_seam
-
-
-def test_hair_canopy_parting_seam_crown_and_per_seam_longitudinal_flute_depth() -> None:
-    # 1. Parted crown with wrap=True/False across equal, unequal, single-strand, and dense-seam cases.
-    for n_r, n_l, wrap, seam_n in (
-        (4, 4, True, 6),
-        (4, 4, False, 6),
-        (4, 3, True, 6),
-        (3, 2, False, 6),
-        (5, 3, True, 6),
-        (1, 3, True, 6),
-        (1, 1, True, 6),
-        (4, 4, True, 25),
-    ):
-        guides, root_seam = _parted_crown_fixtures(n_r, n_l, seam_samples=seam_n)
-        canopy, rep = hair.hair_canopy(
-            guides,
-            split_u=0.35,
-            wrap=wrap,
-            root_seam=root_seam,
-            seam_depth_m=0.004,
-            section="crescent",
-            tip="welded_point",
-        )
-        _assert_shading_and_dual_uv(canopy)
-        assert rep["parted"] is True
-        assert rep["warnings"] == []
-        assert rep["wrap"] is wrap
-        assert rep["strands"] == n_r + n_l
-        assert _manifold_audit(canopy) == (0, 0, 0), f"parted ({n_r},{n_l},wrap={wrap},seam={seam_n}) not watertight"
-        assert _signed_volume(canopy) > 0.0
-        _assert_clean_uvs(canopy, f"parted ({n_r},{n_l},wrap={wrap},seam={seam_n})", max_stretch_l2=35.0)
-
-        # Verify recessed parting valley sits lower than the raised shoulder rings on both banks,
-        # and shared outer parting vertices keep smooth continuous normals across both banks.
-        pos = canopy.point["position"]
-        c_u = canopy.point["curve_u"]
-        c_outer = np.repeat(canopy.face["region/outer"], canopy.face["size"])
-        c_pts = canopy.corner["point"]
-        c_nrm = canopy.corner["normal"]
-        part_pids = np.unique(c_pts[c_outer & (c_u[c_pts] == 0.0) & (np.abs(pos[c_pts, 0]) < 0.017)])
-        assert len(part_pids) >= 4
-        for pid in part_pids:
-            nrms = c_nrm[(c_pts == pid) & c_outer]
-            if len(nrms) >= 2:
-                assert float(np.min(nrms @ nrms[0])) > 0.999
-
-    # Explicit bank sequence and curve_group attribute name both work identically.
-    guides_eq, seam_eq = _parted_crown_fixtures(3, 3)
-    bank_seq = [0, 0, 0, 1, 1, 1]
-    tagged_guides = guides_eq.replace(point={"curve_group": np.repeat(np.array(bank_seq, dtype=np.int32), 4)})
-    c_explicit, _ = hair.hair_canopy(guides_eq, split_u=0.35, wrap=True, root_seam=seam_eq, bank=bank_seq)
-    c_attr, _ = hair.hair_canopy(tagged_guides, split_u=0.35, wrap=True, root_seam=seam_eq, bank="curve_group")
-    np.testing.assert_allclose(c_explicit.point["position"], c_attr.point["position"], atol=1e-6)
-
-    # seam_depth_m modulates valley recess depth relative to shallow parting.
-    shallow, _ = hair.hair_canopy(guides_eq, split_u=0.35, wrap=True, root_seam=seam_eq, seam_depth_m=0.0)
-    deep, _ = hair.hair_canopy(guides_eq, split_u=0.35, wrap=True, root_seam=seam_eq, seam_depth_m=0.005)
-    assert float(deep.point["position"][:, 1].min()) <= float(shallow.point["position"][:, 1].min()) + 1e-6
-    assert not np.allclose(shallow.point["position"], deep.point["position"])
-
-
-def test_hair_canopy_per_seam_and_longitudinal_flute_depth() -> None:
-    # 1. Per-seam and longitudinal flute_depth modes on an open fan canopy.
-    fan = _open_fan_guides()  # 5 strands -> 4 seams
-    c_per_seam, _ = hair.hair_canopy(fan, split_u=0.35, flute_depth=[0.0, 0.55, 0.55, 0.0])
-    c_ramp, _ = hair.hair_canopy(fan, split_u=0.35, flute_depth=(0.0, 0.5))
-    c_map_ramp, _ = hair.hair_canopy(fan, split_u=0.35, flute_depth={"root": 0.0, "mid": 0.15, "split": 0.5})
-    c_tuples, _ = hair.hair_canopy(
-        fan,
-        split_u=0.35,
-        flute_depth=[(0.0, 0.0, 0.0), (0.0, 0.25, 0.6), (0.0, 0.25, 0.6), (0.0, 0.0, 0.1)],
-    )
-    c_sparse, _ = hair.hair_canopy(fan, split_u=0.35, flute_depth={1: (0.0, 0.6), 2: 0.4, "default": 0.0})
-    for label, mesh in (
-        ("per_seam", c_per_seam),
-        ("ramp", c_ramp),
-        ("map_ramp", c_map_ramp),
-        ("tuples", c_tuples),
-        ("sparse", c_sparse),
-    ):
-        assert _manifold_audit(mesh) == (0, 0, 0), f"flute {label} not watertight"
-        assert _signed_volume(mesh) > 0.0
-        _assert_clean_uvs(mesh, f"flute {label}")
-
-    c_zero, _ = hair.hair_canopy(fan, split_u=0.35, flute_depth=0.0)
-    assert not np.allclose(c_per_seam.point["position"], c_zero.point["position"])
-    assert not np.allclose(c_ramp.point["position"], c_zero.point["position"])
-    assert not np.allclose(c_tuples.point["position"], c_zero.point["position"])
-    assert not np.allclose(c_sparse.point["position"], c_zero.point["position"])
-
-    # 3. Tuple vs list disambiguation when len(profile) == n_seams (4 strands -> 3 seams) + bool rejection.
-    four_specs = {
-        f"s{i}": {
-            "points": [
-                [(i - 1.5) * 0.04, 0.40, 0.0],
-                [(i - 1.5) * 0.04, 0.28, 0.015],
-                [(i - 1.5) * 0.04, 0.14, 0.02],
-                [(i - 1.5) * 0.04, 0.0, 0.01],
-            ],
-            "width": 0.03,
-            "thickness": 0.012,
-            "normal": [0.0, 0.0, 1.0],
-        }
-        for i in range(4)
-    }
-    four_guides = hair.hair_guides(guides=four_specs)
-    c_tuple_3, _ = hair.hair_canopy(four_guides, split_u=0.45, flute_depth=(0.0, 0.3, 0.9))
-    c_map_3, _ = hair.hair_canopy(four_guides, split_u=0.45, flute_depth={"root": 0.0, "mid": 0.3, "split": 0.9})
-    c_list_3, _ = hair.hair_canopy(four_guides, split_u=0.45, flute_depth=[0.0, 0.3, 0.9])
-    c_override_3, _ = hair.hair_canopy(four_guides, split_u=0.45, flute_depth={0: 0.0, 1: 0.3, 2: 0.9})
-    np.testing.assert_allclose(c_tuple_3.point["position"], c_map_3.point["position"], atol=1e-6)
-    np.testing.assert_allclose(c_list_3.point["position"], c_override_3.point["position"], atol=1e-6)
-    assert not np.allclose(c_tuple_3.point["position"], c_list_3.point["position"])
-
-    for bad_map in (
-        {"root": True, "split": 0.4},
-        {"root": 0.0, "mid": False, "split": 0.4},
-        {"root": 0.0, "split": True},
-    ):
-        with pytest.raises(TypeError, match="real number"):
-            hair.hair_canopy(four_guides, split_u=0.45, flute_depth=bad_map)
 
 
 @pytest.mark.gpu
@@ -1826,127 +1408,6 @@ def _outer_normal_splits_and_max_dihedral(mesh: Geometry) -> tuple[int, float]:
     return splits, max_dih
 
 
-def test_hair_canopy_warns_when_bank_roots_sit_on_the_parting_seam() -> None:
-    seam_z = np.linspace(-0.045, 0.045, 7)
-    root_seam = hair.hair_guides(
-        guides={"part": {"points": [[0.0, 0.1, z] for z in seam_z], "normal": [0.0, 1.0, 0.0]}}
-    )
-
-    def parted(right_m: float, left_m: float, seam_depth_m: float | None, lift_m: float = 0.0) -> list[str]:
-        specs = {
-            f"{name}{idx}": {
-                "points": [
-                    [sign * offset, 0.1 + lift_m, z],
-                    [sign * (offset + 0.05), 0.085, z],
-                    [sign * (offset + 0.08), 0.0, z],
-                ],
-                "width": 0.026,
-                "thickness": 0.007,
-                "normal": [[0.0, 1.0, 0.0], [sign * 0.7, 0.7, 0.0], [sign, 0.0, 0.0]],
-            }
-            for name, sign, offset in (("a_right", 1.0, right_m), ("b_left", -1.0, left_m))
-            for idx, z in enumerate((-0.03, 0.0, 0.03))
-        }
-        _, report = hair.hair_canopy(
-            hair.hair_guides(guides=specs), root_seam=root_seam, bank=[0, 0, 0, 1, 1, 1], seam_depth_m=seam_depth_m
-        )
-        warnings = report["warnings"]
-        assert isinstance(warnings, list)
-        return warnings
-
-    (both,) = parted(0.0, 0.0, 0.004)
-    assert "strands [0, 1, 2, 3, 4, 5]" in both
-    assert "root_seam" in both
-    # Height above the seam is not sideways clearance.
-    assert len(parted(0.0, 0.0, 0.004, lift_m=0.003)) == 1
-    (one_bank,) = parted(0.014, 0.0005, 0.004)
-    assert "strands [3, 4, 5]" in one_bank
-    # The needed width grows with the seam depth, from a 1 mm floor.
-    assert parted(0.0015, 0.0015, 0.004) == []
-    assert len(parted(0.0015, 0.0015, 0.008)) == 1
-    assert parted(0.014, 0.014, 0.004) == []
-    # Without a recess there is no slot to collapse into.
-    assert parted(0.0, 0.0, 0.0) == []
-    assert parted(0.0, 0.0, None) == []
-
-
-def _radial_parted_crown_fixtures() -> tuple[Geometry, Geometry]:
-    """360-degree parted dome crown whose two banks fan smoothly around front and back of `root_seam`."""
-    seam_pts = [[0.0, 0.12 - 0.004 * (2.0 * t - 1.0) ** 2, 0.032 - 0.064 * t] for t in np.linspace(0.0, 1.0, 6)]
-    root_seam = hair.hair_guides(guides={"part": {"points": seam_pts, "normal": [0.0, 1.0, 0.0]}})
-    specs: dict[str, dict[str, object]] = {}
-    angles_deg = [-70.0, -42.0, -14.0, 14.0, 42.0, 70.0]
-    for side_name, sign in (("r", 1.0), ("l", -1.0)):
-        for idx, deg in enumerate(angles_deg):
-            ang = math.radians(deg)
-            ca, sa = math.cos(ang), math.sin(ang)
-            pts = []
-            nrms = []
-            for theta_deg in (8.0, 36.0, 68.0, 96.0):
-                th = math.radians(theta_deg)
-                rad = 0.115
-                x = sign * (0.012 * math.cos(th) + rad * math.sin(th) * ca)
-                y = 0.12 - rad * (1.0 - math.cos(th))
-                z = -((0.028 * math.cos(th) + rad * math.sin(th)) * sa)
-                pts.append([x, y, z])
-                nrms.append([sign * math.sin(th) * ca, math.cos(th), -math.sin(th) * sa])
-            specs[f"{side_name}_{idx}"] = {
-                "points": pts,
-                "width": [0.024, 0.032, 0.030, 0.012],
-                "thickness": [0.010, 0.010, 0.008, 0.004],
-                "normal": nrms,
-            }
-    return hair.hair_guides(guides=specs), root_seam
-
-
-def test_hair_canopy_smooth_flutes_parted_shoulders_detachment_and_glb_continuity() -> None:
-    guides, root_seam = _radial_parted_crown_fixtures()
-    for sec in ("crescent", "diamond", "grooved twice"):
-        canopy, rep = hair.hair_canopy(
-            guides,
-            split_u=0.35,
-            wrap=True,
-            root_seam=root_seam,
-            seam_depth_m=0.003,
-            flute_depth=(0.2, 0.55, 0.8),
-            **SECTIONS[sec],
-            tip="welded_point",
-        )
-        assert rep["parted"] is True
-        assert _manifold_audit(canopy) == (0, 0, 0)
-        assert _signed_volume(canopy) > 0.0
-        _assert_clean_uvs(canopy, f"smooth parted {sec}", max_stretch_l2=35.0)
-        outer_splits, max_dih = _outer_normal_splits_and_max_dihedral(canopy)
-        if sec == "crescent":
-            assert outer_splits == 0, f"{sec} canopy had {outer_splits} outer normal splits across crown/detachment"
-            assert max_dih < 72.0, f"{sec} canopy had sharp outer dihedral spike {max_dih:.1f} deg"
-        else:
-            assert outer_splits > 0, f"{sec} canopy should preserve creased dorsal/groove normal splits"
-
-    # Overlapping wide locks must detach cleanly without crotch inversion and export cleanly to GLB.
-    wide_canopy, _ = hair.hair_canopy(
-        guides.replace(point={"curve_width": guides.point["curve_width"] * np.float32(1.6)}),
-        split_u=0.35,
-        wrap=True,
-        root_seam=root_seam,
-        seam_depth_m=0.003,
-        flute_depth=0.5,
-        section="crescent",
-    )
-    assert _manifold_audit(wide_canopy) == (0, 0, 0)
-    assert _signed_volume(wide_canopy) > 0.0
-    w_splits, w_dih = _outer_normal_splits_and_max_dihedral(wide_canopy)
-    assert w_splits == 0
-    assert w_dih < 70.0, f"overlapping wide lock detachment inverted crotch: {w_dih:.1f} deg"
-
-    glb_bytes, _ = export_glb({"crown": wide_canopy})
-    assert len(glb_bytes) > 0
-    # Smooth crescent outer arch must not double GLB vertices down the lock spine.
-    packed = packing.from_geometry(wide_canopy)
-    n_pos = len(wide_canopy.point["position"])
-    assert len(packed["positions"]) < int(1.75 * n_pos)
-
-
 def test_hair_cards_y_split_smooth_outer_normals_without_pinch() -> None:
     specs: dict[str, dict[str, object]] = {
         "trunk": {
@@ -1984,50 +1445,13 @@ def test_hair_cards_y_split_smooth_outer_normals_without_pinch() -> None:
         assert max_dih < dih_limit, f"{sec} Y-split produced sharp pinched knee dihedral {max_dih:.1f} deg"
 
 
-def test_hair_canopy_parted_flat_wrap_guard_and_staggered_offcenter_detach() -> None:
-    # P1 #6: 2-strand parted wrap=True with 2-vertex section='flat' is a degenerate 2-gon digon -> rejected cleanly,
-    # whereas >=3 strands with flat wrap=True, 2-strand flat wrap=False, and 2-strand closed wrap=True are manifold.
-    g2, seam2 = _parted_crown_fixtures(1, 1, seam_samples=4)
-    with pytest.raises(ValueError, match="requires at least 3"):
-        hair.hair_canopy(g2, root_seam=seam2, section="flat", wrap=True, split_u=0.4)
-
-    flat_open, _ = hair.hair_canopy(g2, root_seam=seam2, section="flat", wrap=False, split_u=0.4)
-    bnd_open, nm_open, bad_open = _manifold_audit(flat_open)
-    assert nm_open == 0
-    assert bad_open == bnd_open
-
-    g3, seam3 = _parted_crown_fixtures(2, 1, seam_samples=4)
-    flat_3, _ = hair.hair_canopy(g3, root_seam=seam3, section="flat", wrap=True, split_u=0.4)
-    bnd_3, nm_3, bad_3 = _manifold_audit(flat_3)
-    assert nm_3 == 0
-    assert bad_3 == bnd_3
-
-    g2_closed, _ = hair.hair_canopy(g2, root_seam=seam2, section="diamond", wrap=True, split_u=0.4)
-    assert _manifold_audit(g2_closed) == (0, 0, 0)
-
-    # P2 #9: staggered split_u on an off-center custom section eases smoothly without non-manifold edges.
-    guides, root_seam = _radial_parted_crown_fixtures()
-    staggered = [0.22 if i % 2 == 0 else 0.44 for i in range(12)]
-    off_center = [[-0.5, 0.0], [0.1, 0.9], [1.3, 0.0], [0.2, -0.45]]
-    stag_canopy, _ = hair.hair_canopy(
-        guides,
-        root_seam=root_seam,
-        wrap=True,
-        split_u=staggered,
-        custom_section=off_center,
-        custom_closed=True,
-    )
-    assert _manifold_audit(stag_canopy) == (0, 0, 0)
-    assert _signed_volume(stag_canopy) > 0.0
-
-
 def test_hair_shared_slots_mirror_pairing_and_uv_slot_attr() -> None:
     def _region_u0_span(mesh: Geometry, region_name: str) -> tuple[float, float]:
         mask = np.repeat(mesh.face[f"region/{region_name}"], mesh.face["size"])
         u = mesh.corner["uv"][mask, 0]
         return float(u.min()), float(u.max())
 
-    # 1. Automatic .L/.R mirror pairing in hair_cards and hair_canopy under uv_layout="shared_slots".
+    # 1. Automatic .L/.R mirror pairing in hair_cards under uv_layout="shared_slots".
     mirrored = hair.hair_guides(
         guides={
             "bang.L": {"points": [[0.03, 0.30, 0.02], [0.035, 0.15, 0.025], [0.03, 0.0, 0.02]], "width": 0.028},
@@ -2054,23 +1478,7 @@ def test_hair_shared_slots_mirror_pairing_and_uv_slot_attr() -> None:
     assert flat_uv0["stacked_overlap_fraction"] > 0.2
     assert flat_uv0["unintended_overlap_fraction"] == 0.0
 
-    # hair_canopy preserves .L/.R shared UV0 slot assignment even after spatial strand reordering.
-    canopy_guides = hair.hair_guides(
-        guides={
-            "bang.L": {"points": [[0.025, 0.30, 0.03], [0.025, 0.15, 0.035], [0.025, 0.0, 0.03]], "width": 0.025},
-            "side.L": {"points": [[0.055, 0.30, 0.02], [0.055, 0.15, 0.025], [0.055, 0.0, 0.02]], "width": 0.025},
-        },
-        mirror=True,
-    )
-    canopy_mesh, _ = hair.hair_canopy(canopy_guides, split_u=0.35, uv_layout="shared_slots", uv_slots=8)
-    assert _region_u0_span(canopy_mesh, "bang.L") == pytest.approx(_region_u0_span(canopy_mesh, "bang.R"), abs=1e-5)
-    assert _region_u0_span(canopy_mesh, "side.L") == pytest.approx(_region_u0_span(canopy_mesh, "side.R"), abs=1e-5)
-    assert abs(_region_u0_span(canopy_mesh, "bang.L")[0] - _region_u0_span(canopy_mesh, "side.L")[0]) > 0.2
-    assert texture.uv_inspect(canopy_mesh, uv="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(
-        0.0, abs=1e-3
-    )
-
-    # 2. Explicit uv_slot_attr groups arbitrary strands across hair_cards, hair_canopy, and hair_sheet.
+    # 2. Explicit uv_slot_attr groups arbitrary strands across hair_cards and hair_sheet.
     n_pts = len(mirrored.point["position"])
     # 5 strands x 3 points each: group strands 0 & 2 into group 10, strands 1 & 3 into group 20, strand 4 into group 10.
     groups = np.zeros(n_pts, dtype=np.int32)
@@ -2135,7 +1543,5 @@ def test_hair_shared_slots_uv_slot_attr_error_parity() -> None:
     for bad_attr in ("missing_col", "id", "curve_index", "region/bang.L"):
         with pytest.raises(ValueError, match="uv_slot_attr"):
             hair.hair_cards(guides_ci, uv_layout="shared_slots", uv_slot_attr=bad_attr)
-        with pytest.raises(ValueError, match="uv_slot_attr"):
-            hair.hair_canopy(guides_ci, split_u=0.35, uv_layout="shared_slots", uv_slot_attr=bad_attr)
         with pytest.raises(ValueError, match="uv_slot_attr"):
             hair.hair_sheet(rails_ci, uv_layout="shared_slots", uv_slot_attr=bad_attr)

@@ -1,10 +1,9 @@
 //! The ring of one lobe between its welded and its free shape, and the faces between two such rings.
 
 use glam::DVec3;
-use kata_lib::curve::to_f32;
 
 use super::cleft::{RimRow, side_wall};
-use super::row::{RowGroups, WallRow, WallSpan};
+use super::row::{WallRow, WallSpan};
 use crate::builder::{CardBuilder, map_v0};
 use crate::section::{SectionProfile, Wall};
 use crate::station::SampledStation;
@@ -37,19 +36,18 @@ fn rim<T: Copy>(outer: &[T], inner: &[T], side: usize) -> [T; 2] {
     [out, if inner.is_empty() { out } else { ends(inner)[1 - side] }]
 }
 
-/// `P = (1 - omega) * W + omega * N` for every section vertex; `opening` is `omega` at the left and right rim.
+/// `P = (1 - omega) * W + omega * N` for every section vertex; `opening` is `omega`.
 pub fn lobe_points(
     section: &SectionProfile,
     welded: &impl WeldedShape,
     native: &SampledStation,
-    opening: [f64; 2],
+    opening: f64,
 ) -> LobePoints {
     let wall = |wall: Wall| -> Vec<DVec3> {
         (0..=section.wall_strips(wall))
             .map(|k| {
                 let j = section.wall_vertex(wall, k);
-                let omega = (opening[1] - opening[0]).mul_add(f64::midpoint(section.lateral(j), 1.0), opening[0]);
-                welded.point(j, wall) * (1.0 - omega) + native.section_point(section.vertices[j]) * omega
+                welded.point(j, wall) * (1.0 - opening) + native.section_point(section.vertices[j]) * opening
             })
             .collect()
     };
@@ -70,36 +68,7 @@ pub enum RimState {
     Merged,
 }
 
-/// Morph deltas and `curve_root_uv` of a point.
-#[derive(Clone)]
-pub struct Carry {
-    pub morphs: Vec<[f32; 3]>,
-    pub root_uv: [f32; 2],
-}
-
-impl Carry {
-    pub fn weighted(weights: &[(usize, f64)], carry_of: impl Fn(usize) -> Self) -> Self {
-        let parts: Vec<(f64, Self)> = weights.iter().map(|&(i, w)| (w, carry_of(i))).collect();
-        let sum =
-            |value: &dyn Fn(&Self) -> f32| to_f32(parts.iter().map(|(w, c)| w * f64::from(value(c))).sum::<f64>());
-        let count = parts.first().map_or(0, |(_, carry)| carry.morphs.len());
-        Self {
-            morphs: (0..count)
-                .map(|m| [0, 1, 2].map(|axis| sum(&|carry| carry.morphs[m][axis])))
-                .collect(),
-            root_uv: [0, 1].map(|axis| sum(&|carry| carry.root_uv[axis])),
-        }
-    }
-
-    pub fn lerp(&self, other: &Self, t: f64) -> Self {
-        Self::weighted(&[(0, 1.0 - t), (1, t)], |i| {
-            if i == 0 { self.clone() } else { other.clone() }
-        })
-    }
-}
-
 /// Emitted ring of one lobe.
-#[derive(Clone)]
 pub struct LobeRing {
     pub u: f64,
     /// `R + 1` points from the left to the right rim.
@@ -122,11 +91,6 @@ impl LobeRing {
         builder.point(self.rim(0)[0]).distance(builder.point(self.rim(1)[0]))
     }
 
-    /// Whether the ring is the lobe's own section on both sides.
-    pub fn is_free(&self) -> bool {
-        self.rims == [RimState::Merged; 2]
-    }
-
     /// The points once around the section, for a ring whose rims are merged.
     pub fn closed_loop(&self) -> Vec<u64> {
         let inner = self
@@ -137,19 +101,18 @@ impl LobeRing {
     }
 }
 
-/// Emits a lobe's ring; `rim_carry` belongs to the left and right rim, the station's own values to the rest.
+/// Emits a lobe's ring.
 pub fn lobe_ring(
     builder: &mut CardBuilder,
     points: &LobePoints,
     native: &SampledStation,
     u: f64,
     rims: [RimState; 2],
-    rim_carry: [&Carry; 2],
 ) -> LobeRing {
+    builder.set_active_root_uv(native.root_uv);
     let [left, right] = [0, 1].map(|side| {
         let [out, inn] = points.rim(side);
-        builder.set_active_root_uv(rim_carry[side].root_uv);
-        let mut alloc = |pos| builder.alloc_point(pos, u, &rim_carry[side].morphs);
+        let mut alloc = |pos| builder.alloc_point(pos, u, &native.morphs);
         match rims[side] {
             RimState::Shared(ids) => ids,
             RimState::Pair => {
@@ -159,7 +122,6 @@ pub fn lobe_ring(
             RimState::Merged => [alloc(out); 2],
         }
     });
-    builder.set_active_root_uv(native.root_uv);
     let mut wall = |from: u64, points: &[DVec3], to: u64| -> Vec<u64> {
         let mut ids = vec![from];
         ids.extend(
@@ -200,7 +162,7 @@ pub struct LobeUv {
 pub struct LobeEnd<'a> {
     pub ring: &'a LobeRing,
     pub uv: LobeUv,
-    pub groups: [RowGroups<'a>; 2],
+    pub groups: [&'a [u32]; 2],
 }
 
 impl LobeEnd<'_> {
@@ -298,8 +260,8 @@ mod tests {
             let st = station();
             let mut builder = CardBuilder::new(Vec::new(), Vec::new(), Vec::new());
             let native = builder.emit_ring(&section, st.pos, st.s, st.r, st.hw, st.hth, 0.5, &[]);
-            let welded = lobe_points(&section, &Slab, &st, [0.0; 2]);
-            let free = lobe_points(&section, &Slab, &st, [1.0; 2]);
+            let welded = lobe_points(&section, &Slab, &st, 0.0);
+            let free = lobe_points(&section, &Slab, &st, 1.0);
             for (wall, welded, free) in [
                 (Wall::Outer, &welded.outer, &free.outer),
                 (Wall::Inner, &welded.inner, &free.inner),
@@ -318,7 +280,7 @@ mod tests {
         let section = SectionProfile::resolve("crescent", None, true, None, 0, 0.5, 0.5).expect("section");
         let gaps: Vec<f64> = (0..=20)
             .map(|i| {
-                let points = lobe_points(&section, &Slab, &station(), [f64::from(i) / 20.0; 2]);
+                let points = lobe_points(&section, &Slab, &station(), f64::from(i) / 20.0);
                 let [out, inn] = points.rim(1);
                 out.distance(inn)
             })

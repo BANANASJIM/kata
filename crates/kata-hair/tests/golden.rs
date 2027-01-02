@@ -9,45 +9,9 @@ use blake2::{Blake2b, Digest};
 use kata_model::{Mesh, Values};
 
 /// `[points, corners, faces, attributes]` digests of each fixture.
-const GOLDEN: [(&str, [&str; 4]); 8] = [
+const GOLDEN: [(&str, [&str; 4]); 2] = [
     (
-        "f1",
-        [
-            "9d0ddc6b7bcb782643d9ac3e7802ab4d",
-            "5f720b3aa77909308c01f22bf4e01309",
-            "c0cc79187b2d6c9487e8e5080195349e",
-            "c8337f96b9b6f194748eb0ae0906b6ec",
-        ],
-    ),
-    (
-        "f2",
-        [
-            "dc5eea76f3fde84c01dcaaca126c3abb",
-            "996f737a8145c74bd24edacd9c4c4509",
-            "e42fc6f97b6c8a645092f7453cbea8a7",
-            "39322d29a9c058c093ed6554d415dea2",
-        ],
-    ),
-    (
-        "f3",
-        [
-            "464ccdea4ee3c27188c515bb55075192",
-            "36042a2ef4d572926a6522b9d2bf4552",
-            "9e564dd1d274d0c8c2700c54fd2a3a7a",
-            "b427440b5a110e5e9e5f09672adb05b1",
-        ],
-    ),
-    (
-        "f4",
-        [
-            "f095ff4f2b34af17666b662141513a4a",
-            "280509e81f30dc9fed7cffcf3ed77b03",
-            "36f7970fdd1a840e7839a4fda5b3b9bf",
-            "5cfb9c115ce0b74a4a37e0e0538c5814",
-        ],
-    ),
-    (
-        "f5",
+        "fork",
         [
             "754a644bbbe97da8533ded44fa032106",
             "b7a7e5871c9855cdc27514af241cb7de",
@@ -56,30 +20,12 @@ const GOLDEN: [(&str, [&str; 4]); 8] = [
         ],
     ),
     (
-        "f6",
+        "threefold",
         [
             "19eaf81af8665832c36fa8437ac3220a",
             "697cfb80dcfff10e1c4582678ab8793e",
             "e7c3bd811ca8e4afbe800b8b715b60cc",
             "7d9dd0e49af440ea2488b96858eb96dd",
-        ],
-    ),
-    (
-        "f7",
-        [
-            "9dc75fe79e3351f4d305c10836cf6956",
-            "5e90e819160180a289bb6df1c981d3c6",
-            "c0cc79187b2d6c9487e8e5080195349e",
-            "6b51c748db200ba46a766d28567c3902",
-        ],
-    ),
-    (
-        "f1_arched",
-        [
-            "cc9b40061c3a56e84f5b5d1cd9bbfbc8",
-            "064893a980a1d4d27ebc829e47dbb10b",
-            "5b939dd18c4abb1af5edfb9f5e143fc7",
-            "1367e01ca0f185f4147c693bfae8a770",
         ],
     ),
 ];
