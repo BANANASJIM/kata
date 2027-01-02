@@ -316,7 +316,13 @@ def render_skill() -> str:
             "with `mesh.set_deliver`, look at `kata.render(kata.map_for_export(c, 'vrm1')[0], camera)` |"
         ),
         (
-            "| Hair, pleats or ribbons on a shape | named lines from root to tip -> `surface.surface_loft` -> "
+            "| Hair | three lines for each lock, two edges and a crest -> `hair.hair_guides` -> "
+            "`hair.hair_sheet(rails, pairs=[(left, right, crest), ...])`, large parts first as locks "
+            "that share an edge, then single locks on top. Do not cut locks out of a cap or a sheet. "
+            "[The hair skill](../kata-hair/SKILL.md) draws and changes them |"
+        ),
+        (
+            "| Pleats or ribbons on a shape | named lines from root to tip -> `surface.surface_loft` -> "
             "`surface.surface_grid_curves` with `strips` (which lines each covers, where its tip lands) and `body` -> "
             "`hair.hair_cards`, with the layer above as `cover`; write one side (`lock.L`) and give `mirror=True`; see "
             "which lock is which with `look={'names': slot}`; to change the shape later, `revise` a line |"

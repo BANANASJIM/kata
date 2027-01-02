@@ -1,11 +1,16 @@
 ---
 name: kata-garment
-description: Make static clothes with Kata from panels of named curves, drafted by hand and brought near a reference. Use for skirts, tops and sleeves with pleats, slits, sewn edges, thickness and rolled hems, and to refit them to another body.
+description: Make static clothes with Kata from panels of named curves, by recreating a finished garment or from your own draft. Use for skirts, tops and sleeves with pleats, slits, sewn edges, thickness and rolled hems, and to refit them to another body.
 ---
 
 # Make clothes
 
-Draft the panels by hand, sew them, bring them near your reference in small steps, and read them back as curves. Then change one line at a time. No cloth simulation is needed for a garment that stands still.
+| You have | Do |
+| --- | --- |
+| A finished garment as a model | This page: draft panels after it, sew them, bring them onto its surface and read them back as curves. No cloth simulation is needed for a garment that stands still |
+| Only a picture or an idea | A pattern: `kata.spec(search="sew clothes from a pattern")`, let the cloth fall with `kata.spec(search="drape a garment")`, and read the panels back with `garment.panel_curves` |
+
+Either way you end with panels of named curves, and change one line at a time.
 
 ## Run this first
 
@@ -22,7 +27,7 @@ pixi run --manifest-path "$KATA/pixi.toml" python "$KATA/.agents/skills/kata-gar
 Copy [cloth_demo.py](scripts/cloth_demo.py) into your project, import [cloth.py](scripts/cloth.py), and go through these steps.
 
 1. **Look.** One garment at a time, only its outside, from the front, 45°, the side, behind and below. Note the openings, the hem and the strongest folds.
-2. **Draft.** Write down the numbers you read off a picture with `look={"grid": True}`: at the waist, the hip, the root of the folds and the hem, how wide and how deep it is, and where folds stand out and go in. Make rows of points from them, top to bottom, with a column on each fold and each valley. `half` in the example does this. **It has to be a garment already without the reference.** Do not sample the triangles of the reference, and do not take over its points, edges, cuts or UVs.
+2. **Draft.** Write down the numbers you read off a picture with `look={"grid": True}`: at the waist, the hip, the root of the folds and the hem, how wide and how deep it is, and where folds stand out and go in. Make rows of points from them, top to bottom, with a column on each fold and each valley. `half` in the example does this. You may also compute the places on the surface of the reference: cut it with planes, or cast rays at it, along each fold and each valley, as densely as the form needs. Lay out the panels yourself, and do not take over its points, edges, cuts or UVs. **The draft has to be a garment without the reference**, which never goes into the recipe.
 3. **Sew.** `g, ids = panels(rows, rules)`. Two edges become one. What you leave unsewn is a [slit](#leave-a-slit).
 4. **Approach.** `g = approach(g, ref)` moves your own sheet a little at a time, neighbours together. Hold the points where the nearest surface is the wrong one: `approach(g, ref, hold=ids["front"][-1])` for a hem, an opening, or folds that lie close together. Move those by hand.
 5. **Read back.** `encode(g, ids, rules)` turns the columns of your sheet into curves. From here on the recipe is enough.

@@ -1,6 +1,6 @@
 """Draw a lock of hair as three lines: its two edges and the crest between them. Millimetres and degrees.
 
-The three lines, the order of the layers and the narrow roots follow three-line-hair by YILING0013,
+The three lines and the narrow roots follow three-line-hair by YILING0013,
 https://github.com/YILING0013/three-line-hair (MIT, © 2026 three-line-hair contributors). No code of it is used.
 """
 
@@ -24,6 +24,7 @@ Array = np.ndarray
 Lock = tuple[Array, Array, Array]  # edge A, edge B and crest T, each (n, 3) from root to tip
 Layer = Mapping[str, Lock]
 Values = float | Sequence[float]  # one number, or some spread evenly from root to tip
+Direction = tuple[float, float]  # azimuth and elevation, in degrees
 TAPER = ([0.28, 0.48, 0.66, 0.82, 0.93, 1], [0.82, 1, 0.94, 0.68, 0.31, 0])  # share of the length, share of the width
 
 
@@ -218,6 +219,19 @@ class Scalp:
             message = f"No head at azimuth {azimuth}, elevation {elevation}"
             raise ValueError(message)
         return np.asarray(self.center + (r + lift) * radial(azimuth, elevation))
+
+    def along(self, start: Direction, end: Direction, lifts: Values, count: int = 12) -> Array:
+        """A line over the head, the shortest way from one direction to another.
+
+        `lifts`: how high above the head, one number or some spread evenly. Below 0 it runs inside.
+        """
+        u = np.linspace(0, 1, count)
+        one, other = radial(*start), radial(*end)
+        angle = np.arccos(np.clip(one @ other, -1, 1))
+        ways = unit(np.sin((1 - u) * angle)[:, None] * one + np.sin(u * angle)[:, None] * other)
+        azimuth, elevation = np.degrees(np.arctan2(ways[:, 0], ways[:, 2])), np.degrees(np.arcsin(ways[:, 1]))
+        heights = _spread(lifts, u)
+        return np.array([self.on(a, e, h) for a, e, h in zip(azimuth, elevation, heights, strict=True)])
 
     def fall(self, azimuth: float, y: float, lift: float = 0) -> Array:
         """Straight down from the widest place in this direction, to the height `y`."""
