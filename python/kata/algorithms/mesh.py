@@ -36,6 +36,7 @@ from kata.kernels.mesh import queries as mesh_queries
 from kata.kernels.mesh import seam as mesh_seam
 from kata.kernels.mesh import seam_stitch as mesh_seam_stitch
 from kata.kernels.mesh import seam_sync as mesh_seam_sync
+from kata.kernels.mesh import seam_topology as mesh_seam_topology
 from kata.kernels.mesh import topology as mesh_topology
 
 TRIANGLE = mesh_topology.TRIANGLE
@@ -64,10 +65,15 @@ def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
 
 
 def _eval_subd_boundary(geometry: Geometry, level: int) -> tuple[NDArray[Any], list[list[int]]]:
-    subd = inspection.limit(geometry, level, regions=False)
-    return subd.point["position"], mesh_topology.polygon_boundary_loops(
-        mesh_topology.polygon_faces(subd.corner, subd.face)
-    )
+    tables = transfer.tables(geometry)
+    topo = mesh_seam_topology.build_seam_topology(tables)
+    cage = geometry
+    if topo.has_seams:
+        changes, _, _ = mesh_topology.weld_tables(tables, topo.first)
+        cage = geometry.replace(**changes)
+    subd = inspection.limit(cage, level, regions=False)
+    subd_topo = mesh_seam_topology.build_seam_topology(transfer.tables(subd))
+    return subd.point["position"], mesh_topology.polygon_boundary_loops(subd_topo.faces)
 
 
 @register(id="weld")
@@ -700,6 +706,7 @@ def stitch_seam(  # noqa: PLR0913
     )
     raw, report = mesh_seam_stitch.stitch_seam_tables(_seam_mesh(host), _seam_mesh(part), options)
     rows_h, rows_p = report.pop("_seam_rows")
+    report.pop("_seam_pairs", None)
     synced_host = host.replace(**raw["changes_host"]) if raw["changes_host"] else host
     synced_part = part.replace(**raw["changes_part"]) if raw["changes_part"] else part
     if check_subd:
@@ -719,7 +726,7 @@ def stitch_seam(  # noqa: PLR0913
     count = len(host.point["id"])
     report["parts"] = ["host", "part"]
     report["vertices"] = [count + len(part.point["id"]), len(raw["welded_tables"]["point"]["id"])]
-    report["welded_rows"] = [[count + int(p), int(h)] for h, p in zip(rows_h, rows_p, strict=True)]
+    report["welded_rows"] = raw["welded_rows"]
     return {"geometry": Geometry(**raw["welded_tables"])}, report
 
 

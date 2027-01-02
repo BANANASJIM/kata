@@ -3834,3 +3834,134 @@ def test_find_lines_tells_which_lines_go_round_a_place() -> None:
     assert mesh.find_lines(g, near="ring1.L")[0]["name"] == "ring1.L"
     assert [line["name"] for line in mesh.find_lines(g, closed=False)] == ["seam"]
     assert [line["name"] for line in mesh.find_lines(g, names="*.L")] == [f"ring{y}.L" for y in range(4)]
+
+
+def _uv_seamed_tube(
+    y0: float,
+    y1: float,
+    *,
+    sides: int = 4,
+    capped: bool = False,
+    split_seam: bool = True,
+) -> kata.Geometry:
+    ang = np.linspace(0, 2 * np.pi, sides, endpoint=False)
+    r0 = np.column_stack([np.cos(ang), np.full(sides, y0), np.sin(ang)])
+    r1 = np.column_stack([np.cos(ang), np.full(sides, y1), np.sin(ang)])
+    if split_seam:
+        stride = sides + 1
+        pts = np.vstack([r0, r0[0:1], r1, r1[0:1]]).astype(np.float32)
+        quads = [[i, i + stride, i + stride + 1, i + 1] for i in range(sides)]
+    else:
+        pts = np.vstack([r0, r1]).astype(np.float32)
+        quads = [[i, i + sides, (i + 1) % sides + sides, (i + 1) % sides] for i in range(sides)]
+    uv = [
+        [u, v]
+        for i in range(sides)
+        for u, v in (
+            (i / sides, 0.0),
+            (i / sides, 1.0),
+            ((i + 1) / sides, 1.0),
+            ((i + 1) / sides, 0.0),
+        )
+    ]
+    if capped:
+        top_start = sides + 1 if split_seam else sides
+        quads = [*quads, list(range(sides)), [top_start + (sides - 1 - k) for k in range(sides)]]
+        uv.extend([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] * 2)
+    return kata.Geometry.polygons(pts, quads, 4).replace(corner={"uv": np.asarray(uv, dtype=np.float32)})
+
+
+def test_uv_seamed_cap_sync_and_check() -> None:
+    closed_cyl = _uv_seamed_tube(0.0, 1.0, capped=True)
+    assert mesh.boundary_loops(closed_cyl) == []
+    unchanged, closed_rep = mesh.cap_holes(closed_cyl)
+    assert (closed_rep["loops"], closed_rep["added_faces"]) == (0, 0)
+    assert unchanged is closed_cyl
+
+    open_cyl = _uv_seamed_tube(0.0, 1.0)
+    capped, open_rep = mesh.cap_holes(open_cyl)
+    assert (open_rep["loops"], open_rep["added_points"], open_rep["added_faces"]) == (2, 2, 8)
+    assert mesh.boundary_loops(capped) == []
+    assert mesh.cap_holes(capped)[1]["loops"] == 0
+
+    tube_a = _uv_seamed_tube(0.0, 1.0).replace(
+        point={
+            "rest": _uv_seamed_tube(0.0, 1.0).point["position"] + np.array([0.0, 0.0, 0.5], dtype=np.float32),
+            "outline_normal": np.tile([0.0, 1.0, 0.0], (10, 1)).astype(np.float32),
+            "skin_joint": np.zeros((10, 2), dtype=np.uint16),
+            "skin_weight": np.tile([1.0, 0.0], (10, 1)).astype(np.float32),
+            "corner_sharpness": np.array([0, 0, 0, 0, 0, 2.0, 0, 0, 0, 2.0], dtype=np.float32),
+        },
+        whole={"joints": ("root", "upper")},
+    )
+    tube_b = _uv_seamed_tube(1.005, 2.005).replace(
+        point={
+            "rest": _uv_seamed_tube(1.005, 2.005).point["position"] + np.array([0.0, 0.0, 0.5], dtype=np.float32),
+            "morph/pull": np.full((10, 3), 0.1, dtype=np.float32),
+            "outline_normal": np.tile([1.0, 0.0, 0.0], (10, 1)).astype(np.float32),
+            "skin_joint": np.tile([1, 0], (10, 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0], (10, 1)).astype(np.float32),
+        },
+        whole={"joints": ("root", "upper")},
+    )
+    la, lb = mesh.boundary_loops(tube_a)[1], mesh.boundary_loops(tube_b)[0]
+    for synced, srep in (
+        mesh.seam_sync(tube_a, tube_b, transition_rings=1),
+        mesh.seam_sync(tube_a, tube_b, source_loop=la, target_loop=lb, transition_rings=1),
+    ):
+        assert srep["max_gap_after_m"] == pytest.approx(0.0, abs=1e-6)
+        assert srep["warnings"] == []
+        for u, v in ((0, 4), (5, 9)):
+            for col in ("position", "rest", "morph/pull", "outline_normal", "skin_weight"):
+                np.testing.assert_array_equal(synced.point[col][u], synced.point[col][v])
+        assert synced.point["corner_sharpness"][0] == pytest.approx(2.0)
+        assert synced.point["corner_sharpness"][4] == pytest.approx(2.0)
+        c0 = synced.corner["normal"][synced.corner["point"] == 0]
+        c4 = synced.corner["normal"][synced.corner["point"] == 4]
+        np.testing.assert_allclose(c0[0], c4[0], atol=1e-6)
+
+    synced_b, _ = mesh.seam_sync(tube_a, tube_b, transition_rings=1)
+    for chk in (
+        mesh.seam_check(tube_a, synced_b, check_subd=True),
+        mesh.seam_check(tube_a, synced_b, loop_a=la, loop_b=lb, check_subd=True),
+        mesh.seam_check(tube_a, synced_b, partial=True),
+    ):
+        assert chk["compatible"] is True, chk["issues"]
+        assert chk["issues"] == []
+
+
+def test_uv_seamed_stitch_and_combine() -> None:
+    base_a = _uv_seamed_tube(0.0, 1.0)
+    base_b = _uv_seamed_tube(1.005, 2.005)
+    plain_a = _uv_seamed_tube(0.0, 1.0, split_seam=False)
+    plain_b = _uv_seamed_tube(1.005, 2.005, split_seam=False)
+    la, lb = mesh.boundary_loops(base_a)[1], mesh.boundary_loops(base_b)[0]
+    for host_m, part_m, explicit in (
+        (base_a, base_b, False),
+        (base_a, base_b, True),
+        (plain_a, base_b, False),
+        (base_a, plain_b, False),
+    ):
+        kwargs: dict[str, Any] = {"align": "none"}
+        if explicit:
+            kwargs["host_loop"] = la
+            kwargs["part_loop"] = lb
+        out_map, st_rep = mesh.stitch_seam(host_m, part_m, **kwargs)
+        assert st_rep["warnings"] == []
+        assert st_rep["max_gap_after_m"] == pytest.approx(0.0, abs=1e-6)
+        assert len(mesh.boundary_loops(out_map["geometry"])) == 2
+
+    combined, comb_rep = mesh.combine(a=base_a, b=base_b, stitch="a")
+    assert comb_rep["warnings"] == []
+    assert comb_rep["unmatched_boundary"] == {"a": 4, "b": 4}
+    assert comb_rep["seams"][0]["issues"] == []
+    assert len(mesh.boundary_loops(combined)) == 2
+    rec_a, _ = mesh.extract_faces(combined, part="a")
+    np.testing.assert_array_equal(rec_a.point["id"], base_a.point["id"])
+    np.testing.assert_array_equal(rec_a.face["id"], base_a.face["id"])
+
+    welded, w_rep = mesh.combine(a=base_a, b=_uv_seamed_tube(1.0, 2.0), weld_tolerance_m=1e-4)
+    assert w_rep["warnings"] == []
+    assert w_rep["seams"][0]["issues"] == []
+    assert w_rep["unmatched_boundary"] == {"a": 4, "b": 4}
+    assert len(mesh.boundary_loops(welded)) == 2
