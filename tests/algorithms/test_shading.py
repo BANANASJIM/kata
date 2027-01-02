@@ -1022,7 +1022,7 @@ def test_transfer_proxy_normals_distance_falloff_and_radial_dome() -> None:
     assert np.isfinite(rsn).all()
     np.testing.assert_allclose(np.linalg.norm(rsn, axis=1), 1.0, atol=1e-6)
 
-    with pytest.raises(ValueError, match="not both"):
+    with pytest.raises(ValueError, match="at most one"):
         shading.transfer_proxy_normals(dome, proxy, radial_center=[0.0, 0.0, 0.0])
     with pytest.raises(ValueError, match="radial_center"):
         shading.transfer_proxy_normals(dome, radial_axes=[1.0, 1.0, 1.0])
@@ -1751,3 +1751,275 @@ def test_recompute_normals_reflex_corner_weights_270_degrees() -> None:
     assert len(reflex_corners) == 2
     for idx in reflex_corners:
         np.testing.assert_allclose(out.corner["normal"][idx], expected, atol=1e-5)
+
+
+def _hemisphere_grid(nx: int, ny: int, *, bump: float = 0.025, point_id_offset: int = 0) -> Geometry:
+    """Smooth dome with a central nose-like bump and named upper/lower/cavity face regions."""
+    u = np.linspace(-0.75, 0.75, nx, dtype=np.float64)
+    v = np.linspace(-0.75, 0.75, ny, dtype=np.float64)
+    uu, vv = np.meshgrid(u, v)
+    r = 0.10
+    x = r * np.sin(uu) * np.cos(vv * 0.6)
+    y = 0.08 + r * np.sin(vv)
+    z = r * np.cos(uu) * np.cos(vv * 0.6) + bump * np.exp(-((uu / 0.18) ** 2 + ((vv - 0.05) / 0.18) ** 2))
+    positions = np.stack([x, y, z], axis=-1).reshape(-1, 3).astype(np.float32)
+    quads = [
+        [j * nx + i, j * nx + i + 1, (j + 1) * nx + i + 1, (j + 1) * nx + i]
+        for j in range(ny - 1)
+        for i in range(nx - 1)
+    ]
+    n_faces = len(quads)
+    centers_y = np.array([positions[q, 1].mean() for q in quads])
+    centers_x = np.array([positions[q, 0].mean() for q in quads])
+    lower = centers_y < 0.045
+    cavity = (np.abs(centers_x) < 0.015) & (centers_y >= 0.055) & (centers_y < 0.072)
+    upper = ~(lower | cavity)
+    g = Geometry.polygons(
+        positions,
+        quads,
+        4,
+        point_ids=np.arange(point_id_offset, point_id_offset + len(positions), dtype=np.uint64),
+        face_ids=np.arange(point_id_offset, point_id_offset + n_faces, dtype=np.uint64),
+    ).replace(face={"region/upper": upper, "region/lower": lower, "region/cavity": cavity})
+    out = shading.recompute_normals(g)
+    assert isinstance(out, Geometry)
+    return out
+
+
+def test_fit_normal_field_replays_across_subdivision_and_regions(tmp_path: Path) -> None:
+    fine = _hemisphere_grid(25, 25, point_id_offset=1000)
+    coarse = _hemisphere_grid(13, 13, point_id_offset=50000)
+
+    # Composite two-dome shading target that a single ellipsoid cannot represent.
+    h, _ = shading.transfer_proxy_normals(fine, radial_center=(0.0, 0.08, 0.0))
+    proxy, _ = shading.transfer_proxy_normals(h, radial_center=(0.0, 0.06, -0.02), blend=0.6)
+
+    fitted = shading.fit_normal_field(
+        fine,
+        proxy,
+        faces={"exclude": ["cavity"]},
+        mirror=True,
+        holdout_fraction=0.15,
+        seed=7,
+    )
+    field = fitted["field"]
+    # Compact JSON-serializable spatial basis: no source mesh, vertex IDs, or per-vertex directions.
+    roundtripped = json.loads(json.dumps(field))
+    assert set(roundtripped) == {"origin", "scale", "centers", "coefficients", "bias", "linear", "mirror"}
+    assert roundtripped["mirror"] is True
+    assert len(roundtripped["centers"]) < len(fine.point["id"]) // 4
+    assert fitted["error_deg"]["p95"] < 1.5
+    assert fitted["holdout_error_deg"] is not None
+    assert fitted["holdout_error_deg"]["p95"] < 2.0
+    assert set(fitted["region_errors_deg"]) == {"upper", "lower"}
+    assert fitted["region_errors_deg"]["upper"]["p95"] < 1.5
+
+    # Replay on a different subdivision level (different vertex count and IDs) with region fading and hard exclusion.
+    out, rep = shading.transfer_proxy_normals(
+        coarse,
+        field=roundtripped,
+        fade_m={"lower": 0.035, "cavity": 0.0},
+    )
+    assert rep["updated_corners"] > 0
+    assert rep["warnings"] == []
+    # Geometric normals stay untouched bit-for-bit.
+    np.testing.assert_array_equal(out.corner["normal"], coarse.corner["normal"])
+
+    # Compare replayed normals on interior `upper` against the true composite target evaluated on `coarse`.
+    h_c, _ = shading.transfer_proxy_normals(coarse, radial_center=(0.0, 0.08, 0.0))
+    target_c, _ = shading.transfer_proxy_normals(h_c, radial_center=(0.0, 0.06, -0.02), blend=0.6)
+    face_of = np.repeat(np.arange(len(coarse.face["size"])), coarse.face["size"])
+    c_pos = coarse.point["position"][coarse.corner["point"]]
+    np.testing.assert_array_equal(
+        out.corner["shading_normal"][coarse.face["region/lower"][face_of]],
+        coarse.corner["normal"][coarse.face["region/lower"][face_of]],
+    )
+    np.testing.assert_array_equal(
+        out.corner["shading_normal"][coarse.face["region/cavity"][face_of]],
+        coarse.corner["normal"][coarse.face["region/cavity"][face_of]],
+    )
+    deep_upper = coarse.face["region/upper"][face_of] & (c_pos[:, 1] > 0.095)
+    dots = np.clip(
+        np.einsum("ij,ij->i", out.corner["shading_normal"][deep_upper], target_c.corner["shading_normal"][deep_upper]),
+        -1.0,
+        1.0,
+    )
+    assert float(np.percentile(np.degrees(np.arccos(dots)), 95)) < 2.0
+
+    # Cold recipe replay without `proxy` works both inline and via a `Data` slot.
+    lib = kata.Library(tmp_path / "lib")
+    mesh_asset = lib.add("part/coarse", coarse, kind="geometry", source="test", author="test", license="MIT")
+    field_asset = lib.add(
+        "data/field", kata.Data(roundtripped), kind="data", source="test", author="test", license="MIT"
+    )
+    c = (
+        kata.Character(lib)
+        .apply(source.load, "part/coarse", id="load", value=mesh_asset)
+        .apply(
+            shading.transfer_proxy_normals,
+            "part/coarse",
+            id="inline",
+            field=roundtripped,
+            fade_m={"lower": 0.035, "cavity": 0.0},
+        )
+        .apply(source.load, "data/field", id="load_field", value=field_asset)
+        .apply(
+            shading.transfer_proxy_normals,
+            "part/slot_out",
+            id="from_slot",
+            geometry=kata.At("part/coarse", "load"),
+            field="data/field",
+            fade_m={"lower": 0.035, "cavity": 0.0},
+        )
+    )
+    kata.save(c, tmp_path / "saved", cache="none")
+    reopened = kata.open(tmp_path / "saved", lib, cache=False)
+    live_g = c["part/coarse"]
+    cold_g = reopened["part/coarse"]
+    slot_g = reopened["part/slot_out"]
+    assert isinstance(live_g, Geometry)
+    assert isinstance(cold_g, Geometry)
+    assert isinstance(slot_g, Geometry)
+    np.testing.assert_array_equal(cold_g.corner["shading_normal"], live_g.corner["shading_normal"])
+    np.testing.assert_array_equal(slot_g.corner["shading_normal"], live_g.corner["shading_normal"])
+
+
+def test_fit_normal_field_asymmetric_thin_walls_and_uv_seams() -> None:
+    # 1. Off-center asymmetric normal field fits accurately with mirror=False (self-fit without separate proxy).
+    u = np.linspace(0.2, 0.5, 11, dtype=np.float64)
+    v = np.linspace(0.1, 0.4, 11, dtype=np.float64)
+    uu, vv = np.meshgrid(u, v)
+    pts = np.stack([uu, vv, np.zeros_like(uu)], axis=-1).reshape(-1, 3).astype(np.float32)
+    quads = [[j * 11 + i, j * 11 + i + 1, (j + 1) * 11 + i + 1, (j + 1) * 11 + i] for j in range(10) for i in range(10)]
+    sheet = shading.recompute_normals(Geometry.polygons(pts, quads, 4))
+    cpos = sheet.point["position"][sheet.corner["point"]].astype(np.float64)
+    asym = np.column_stack([0.6 * (cpos[:, 0] - 0.25), -0.4 * (cpos[:, 1] - 0.2), np.ones(len(cpos))])
+    asym /= np.linalg.norm(asym, axis=1, keepdims=True)
+    sheet_shaded = sheet.replace(corner={"shading_normal": asym.astype(np.float32)})
+    fit_asym = shading.fit_normal_field(sheet_shaded, mirror=False, holdout_fraction=0.2, seed=3)
+    assert fit_asym["error_deg"]["p95"] < 1.0
+    assert fit_asym["holdout_error_deg"] is not None
+    assert fit_asym["holdout_error_deg"]["p95"] < 1.0
+
+    # 2. Split UV seam: duplicate vertices along x = 0.35 receive bit-identical field normals.
+    left_pts = [[0.2, 0.0, 0.0], [0.35, 0.0, 0.0], [0.35, 0.2, 0.0], [0.2, 0.2, 0.0]]
+    right_pts = [[0.35, 0.0, 0.0], [0.5, 0.0, 0.0], [0.5, 0.2, 0.0], [0.35, 0.2, 0.0]]
+    seamed = Geometry.polygons(left_pts + right_pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4)
+    seamed_out, _ = shading.transfer_proxy_normals(seamed, field=fit_asym["field"])
+    seamed_sn = seamed_out.corner["shading_normal"]
+    np.testing.assert_allclose(seamed_sn[1], seamed_sn[4], atol=1e-6)
+    np.testing.assert_allclose(seamed_sn[2], seamed_sn[7], atol=1e-6)
+
+    # 3. Thin double-sided wall (front & back 2 mm apart with opposing normals): min_dot protects back wall,
+    # and fitting both walls together surfaces a high-residual warning instead of staying silent.
+    front = [[0.0, 0.0, 0.002], [0.1, 0.0, 0.002], [0.1, 0.1, 0.002], [0.0, 0.1, 0.002]]
+    back = [[0.0, 0.0, 0.0], [0.0, 0.1, 0.0], [0.1, 0.1, 0.0], [0.1, 0.0, 0.0]]
+    thin = shading.recompute_normals(
+        Geometry.polygons(front + back, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(
+            face={"region/front": [True, False], "region/back": [False, True]}
+        )
+    )
+    fit_front = shading.fit_normal_field(thin, faces="front", holdout_fraction=0.0)
+    protected, _ = shading.transfer_proxy_normals(thin, field=fit_front["field"], min_dot=0.0, min_dot_softness=0.1)
+    np.testing.assert_allclose(protected.corner["shading_normal"][:4], [[0.0, 0.0, 1.0]] * 4, atol=1e-5)
+    np.testing.assert_array_equal(protected.corner["shading_normal"][4:], thin.corner["normal"][4:])
+
+    fit_both = shading.fit_normal_field(thin, spacing_m=0.05, holdout_fraction=0.0)
+    assert fit_both["warnings"], "conflicting thin-wall fit must report a warning"
+
+    # 4. Zero regularization with mirror=True (including midline c_x == 0 centers) solves cleanly without fallback.
+    dome = _hemisphere_grid(13, 13)
+    fit_reg0 = shading.fit_normal_field(dome, mirror=True, regularization=0.0, holdout_fraction=0.0)
+    assert fit_reg0["error_deg"]["p95"] < 1.0
+
+
+def test_fit_normal_field_position_midline_and_fit_dict_guards(tmp_path: Path) -> None:
+    mesh_g = _hemisphere_grid(13, 13)
+    proxy, _ = shading.transfer_proxy_normals(mesh_g, radial_center=(0.0, 0.08, 0.0))
+    fit = shading.fit_normal_field(mesh_g, proxy, faces={"exclude": ["cavity"]}, mirror=True, holdout_fraction=0.0)
+
+    # 1. Applying a fitted field after moving the mesh warns about position/rest pose (not min_dot).
+    for dy in (0.05, 1.4):
+        moved = mesh_g.replace(
+            point={"position": mesh_g.point["position"] + np.array([0.0, dy, 0.0], dtype=np.float32)}
+        )
+        _, rep_moved = shading.transfer_proxy_normals(moved, field=fit["field"], fade_m={"cavity": 0.0})
+        assert any("not in the position or rest pose" in w for w in rep_moved["warnings"]), rep_moved["warnings"]
+        assert not any("min_dot" in w for w in rep_moved["warnings"]), rep_moved["warnings"]
+
+    # 2. Passing the whole fit result dict instead of fit["field"] gives a direct hint (direct and Character.apply).
+    with pytest.raises(ValueError, match=r'pass fit\["field"\]'):
+        shading.transfer_proxy_normals(mesh_g, field=fit)
+    lib = kata.Library(tmp_path / "lib")
+    asset = lib.add("part/dome", mesh_g, kind="geometry", source="test", author="test", license="MIT")
+    c = kata.Character(lib).apply(source.load, "part/dome", id="load", value=asset)
+    with pytest.raises(kata.Refused, match=r'pass fit\["field"\]'):
+        c.apply(shading.transfer_proxy_normals, "part/dome", id="bad_field", field=fit)
+
+    # 3. mirror=True on an off-midline mesh warns explicitly about X = 0 midline offset.
+    for dx in (0.02, 0.3):
+        shifted = mesh_g.replace(
+            point={"position": mesh_g.point["position"] + np.array([dx, 0.0, 0.0], dtype=np.float32)}
+        )
+        shifted_px = proxy.replace(
+            point={"position": proxy.point["position"] + np.array([dx, 0.0, 0.0], dtype=np.float32)}
+        )
+        fit_off = shading.fit_normal_field(shifted, shifted_px, mirror=True, holdout_fraction=0.0)
+        assert any("off the midline" in w for w in fit_off["warnings"]), fit_off["warnings"]
+
+
+def test_transfer_proxy_normals_region_continuity_fade_and_validation() -> None:
+    mesh_g = _hemisphere_grid(13, 13)
+    proxy_up = mesh_g.replace(
+        corner={"shading_normal": np.tile([[0.0, 0.0, 1.0]], (len(mesh_g.corner["point"]), 1)).astype(np.float32)}
+    )
+    fit = shading.fit_normal_field(mesh_g, proxy_up, holdout_fraction=0.0)
+
+    # 1. region= stays point-based (no split hard edges on shared boundary vertices).
+    out_reg, _ = shading.transfer_proxy_normals(mesh_g, radial_center=(0.0, 0.08, 0.0), region="upper")
+    pts = mesh_g.corner["point"].astype(np.intp)
+    sn = out_reg.corner["shading_normal"].astype(np.float64)
+    mean_v = np.zeros((len(mesh_g.point["id"]), 3), dtype=np.float64)
+    np.add.at(mean_v, pts, sn)
+    mean_v /= np.maximum(np.linalg.norm(mean_v, axis=1, keepdims=True), 1e-12)
+    split_deg = np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", sn, mean_v[pts]), -1.0, 1.0)))
+    assert float(split_deg.max()) < 1e-4
+
+    # 2. fade_m preserves existing corner["shading_normal"] when called a second time.
+    face_of = np.repeat(np.arange(len(mesh_g.face["size"])), mesh_g.face["size"])
+    first, _ = shading.transfer_proxy_normals(mesh_g, radial_center=(0.0, 0.08, 0.0))
+    second, _ = shading.transfer_proxy_normals(first, field=fit["field"], fade_m={"lower": 0.025})
+    lower_corners = mesh_g.face["region/lower"][face_of]
+    np.testing.assert_array_equal(
+        second.corner["shading_normal"][lower_corners], first.corner["shading_normal"][lower_corners]
+    )
+
+    # 3. Scalar fade_m with faces selector and validation checks.
+    out_fade, _ = shading.transfer_proxy_normals(mesh_g, proxy_up, faces="upper", fade_m=0.04)
+    np.testing.assert_array_equal(
+        out_fade.corner["shading_normal"][~mesh_g.face["region/upper"][face_of]],
+        mesh_g.corner["normal"][~mesh_g.face["region/upper"][face_of]],
+    )
+    cpos = mesh_g.point["position"][mesh_g.corner["point"]]
+    deep = mesh_g.face["region/upper"][face_of] & (cpos[:, 1] > 0.12)
+    np.testing.assert_allclose(out_fade.corner["shading_normal"][deep], [[0.0, 0.0, 1.0]] * int(deep.sum()), atol=1e-5)
+
+    with pytest.raises(ValueError, match="at most one"):
+        shading.transfer_proxy_normals(mesh_g, proxy_up, field=fit["field"])
+    with pytest.raises(ValueError, match="at most one"):
+        shading.transfer_proxy_normals(mesh_g, field=fit["field"], radial_center=(0.0, 0.0, 0.0))
+    with pytest.raises(ValueError, match="at most one"):
+        shading.transfer_proxy_normals(mesh_g, faces="upper", region="upper")
+    with pytest.raises(ValueError, match="fade_m"):
+        shading.transfer_proxy_normals(mesh_g, fade_m=0.02)
+    with pytest.raises(ValueError, match="no region"):
+        shading.transfer_proxy_normals(mesh_g, fade_m={"missing": 0.02})
+    with pytest.raises(ValueError, match="unknown keys"):
+        shading.transfer_proxy_normals(mesh_g, field={**fit["field"], "typo": 1})
+    with pytest.raises(ValueError, match="missing required keys"):
+        shading.transfer_proxy_normals(mesh_g, field={"origin": [0, 0, 0]})
+    with pytest.raises(ValueError, match="max_distance_m requires proxy"):
+        shading.fit_normal_field(mesh_g, max_distance_m=0.01)
+    no_normals = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    with pytest.raises(ValueError, match="shading_normal"):
+        shading.fit_normal_field(no_normals)

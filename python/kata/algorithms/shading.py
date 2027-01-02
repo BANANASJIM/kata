@@ -3,13 +3,13 @@
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, Required, TypedDict
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
-from kata.core.algorithm import points_from, register
+from kata.core.algorithm import points_from, query, register
 from kata.core.arguments import (
     AT_LEAST_ZERO,
     NonNegative,
@@ -44,11 +44,15 @@ from kata.core.material_schema import (
 )
 from kata.core.value import Data, Geometry
 from kata.kernels import materialx, native
+from kata.kernels import normal_field as normal_field_kernel
 from kata.kernels import normals as normals_kernel
 
 _MAX_CREASE_ANGLE_DEG = 180.0
 _CreaseAngle = Annotated[float, Range(ge=0, le=_MAX_CREASE_ANGLE_DEG)]
 _Channels = float | Mapping[str, float] | Sequence[float]
+_FadeWidth = Annotated[float | Mapping[str, float], AT_LEAST_ZERO]
+_Spacing = Positive | tuple[Positive, Positive, Positive]
+_HoldoutFraction = Annotated[float, Range(ge=0, lt=1)]
 _FLOAT_MAX = float(np.finfo(np.float32).max)
 _VEC2_DIM = 2
 _VEC3_DIM = 3
@@ -58,6 +62,30 @@ _TANGENT_EPS = 1e-4
 _ID_EXACT_POS_TOL = 1e-5
 _ID_MATCH_BBOX_RATIO = 0.25
 _ID_MATCH_MIN_NORMAL_DOT = 0.5
+_MIN_HOLDOUT_SAMPLES = 5
+_REGION_RESIDUAL_WARN_DEG = 15.0
+_HOLDOUT_GAP_MULT = 2.0
+_HOLDOUT_GAP_DEG = 5.0
+_BACKFACING_WARN_RATIO = 0.05
+_TRANSFER_BACKFACING_WARN_RATIO = 0.25
+_DIST_SKIP_WARN_RATIO = 0.5
+_MIN_FIELD_MAG_WARN = 0.35
+_MIRROR_OFF_CENTER_FRAC = 0.05
+_MIRROR_OFF_CENTER_MIN_M = 0.005
+_FIELD_FAR_CELL_MULT = 1.25
+_FIELD_FAR_RATIO_WARN = 0.1
+
+
+class NormalFieldSpec(TypedDict, total=False):
+    """Compact topology-independent spatial normal field produced by `shading.fit_normal_field`."""
+
+    origin: Required[Sequence[float]]
+    scale: Required[tuple[float, float, float]]
+    centers: Required[Sequence[Sequence[float]]]
+    coefficients: Required[Sequence[Sequence[float]]]
+    bias: Sequence[float]
+    linear: Sequence[Sequence[float]]
+    mirror: bool
 
 
 def _point_widths(raw: Sequence[float], n_points: int) -> NDArray[np.float32]:
@@ -333,6 +361,7 @@ def _smooth_outline_normals(geometry: Geometry, inverse: NDArray[np.intp]) -> ND
 @dataclass(frozen=True, slots=True)
 class _TransferOptions:
     blend: float
+    field: normal_field_kernel.ParsedNormalField | None
     smooth_iters: int
     max_distance_m: float | None
     falloff_m: float
@@ -537,6 +566,13 @@ def _proxy_normals_and_tangents(
     geom_sizes = np.asarray(geometry.face.get("size", ()), dtype=np.int64)
     base_smooth = normals_kernel.welded_unit_vertex_normals(geom_pos, geom_corners, geom_sizes, geom_inverse)
     need_tangent = opts.transfer_flow or opts.transfer_tangent
+
+    if opts.field is not None:
+        field_n, distances = normal_field_kernel.evaluate_normal_field(geom_pos, opts.field, base_smooth)
+        corner_t = (
+            normals_kernel.analytic_meridian_tangent(field_n[geom_corners], opts.flow_up_axis) if need_tangent else None
+        )
+        return field_n, distances, corner_t
 
     if opts.radial_center is not None:
         axes = np.ones(_VEC3_DIM, dtype=np.float64) if opts.radial_axes is None else opts.radial_axes
@@ -879,13 +915,29 @@ def _geometric_corner_normals(geometry: Geometry, data: normals_kernel.CornerDat
     return normals_kernel.finalize_corner_normals(unit[corner_pts], data).astype(np.float64)
 
 
+def _unwrap_normal_field(field: Data | NormalFieldSpec | None) -> normal_field_kernel.ParsedNormalField | None:
+    if field is None:
+        return None
+    if isinstance(field, Data):
+        raw = field.value
+        if not isinstance(raw, Mapping):
+            message = f"field Data.value must be a mapping, got {type(raw).__name__}"
+            raise TypeError(message)
+        return normal_field_kernel.parse_normal_field(raw)
+    return normal_field_kernel.parse_normal_field(field)
+
+
 def _validate_proxy_source(
     proxy: Geometry | None,
+    field: Data | NormalFieldSpec | None,
     radial_center: Sequence[float] | None,
     radial_axes: Sequence[float] | None,
-) -> None:
-    if proxy is not None and radial_center is not None:
-        message = "give either proxy or radial_center, not both"
+) -> normal_field_kernel.ParsedNormalField | None:
+    given = [
+        name for name, val in (("proxy", proxy), ("field", field), ("radial_center", radial_center)) if val is not None
+    ]
+    if len(given) > 1:
+        message = f"give at most one of proxy, field, or radial_center, got {', '.join(given)}"
         raise ValueError(message)
     if radial_axes is not None and radial_center is None:
         message = "radial_axes requires radial_center"
@@ -897,12 +949,14 @@ def _validate_proxy_source(
         if not packing.has_faces(proxy):
             message = "proxy geometry must have at least one face"
             raise ValueError(message)
+    return _unwrap_normal_field(field)
 
 
 def _validate_transfer_options(  # noqa: PLR0913
     geometry: Geometry,
     proxy: Geometry | None,
     *,
+    field: Data | NormalFieldSpec | None,
     blend: float,
     smooth_iters: int,
     max_distance_m: float | None,
@@ -921,12 +975,13 @@ def _validate_transfer_options(  # noqa: PLR0913
     if float(np.linalg.norm(axis)) <= _NORM_EPS:
         message = "flow_up_axis must be nonzero"
         raise ValueError(message)
-    _validate_proxy_source(proxy, radial_center, radial_axes)
+    parsed_field = _validate_proxy_source(proxy, field, radial_center, radial_axes)
     if bool(transfer_flow) and "uv" not in geometry.corner and len(geometry.corner.get("point", ())) > 0:
         message = "transfer_flow requires corner['uv'] on geometry; pass transfer_tangent=True for 3D tangents"
         raise ValueError(message)
     return _TransferOptions(
         blend=blend,
+        field=parsed_field,
         smooth_iters=smooth_iters,
         max_distance_m=max_distance_m,
         falloff_m=falloff_m,
@@ -943,24 +998,156 @@ def _validate_transfer_options(  # noqa: PLR0913
 
 
 def _transfer_report(
-    updated_corners: int,
-    mean_deg: float,
-    max_deg: float,
-    backfacing_ratio: float,
+    stats: tuple[int, float, float, float],
     opts: _TransferOptions,
+    *,
+    warnings: Sequence[str] = (),
 ) -> dict[str, Any]:
+    updated_corners, mean_deg, max_deg, backfacing_ratio = stats
     report: dict[str, Any] = {
         "updated_corners": updated_corners,
         "mean_angle_deg": mean_deg,
         "max_angle_deg": max_deg,
         "backfacing_ratio": backfacing_ratio,
         "wrote_outline": opts.write_outline,
+        "warnings": list(warnings),
     }
     if opts.transfer_flow:
         report["wrote_flow"] = True
     if opts.transfer_tangent:
         report["wrote_tangent"] = True
     return report
+
+
+def _resolve_face_mask(
+    geometry: Geometry,
+    *,
+    faces: Any,
+    region: str | None,
+) -> NDArray[np.bool_]:
+    n_faces = len(geometry.face.get("size", ()))
+    if region is not None:
+        return selection.region_face_mask(geometry, region)
+    rows, _ = selection.lookup_ids(
+        geometry.face["id"],
+        selection.face_ids(geometry, faces),
+        name="faces",
+        label="face",
+        allow_empty=True,
+    )
+    mask = np.zeros(n_faces, dtype=bool)
+    mask[rows] = True
+    return mask
+
+
+def _surface_fade_ramp(geometry: Geometry, seed_face_mask: NDArray[np.bool_], width_m: float) -> NDArray[np.float64]:
+    """Smooth `[0, 1]` geodesic ramp from `0` on `seed_face_mask` to `1` at distance `width_m`."""
+    tri_faces = packing.triangle_faces(geometry)
+    tri_indices = np.flatnonzero(seed_face_mask[tri_faces]).tolist()
+    if not tri_indices:
+        return np.ones(len(geometry.point["id"]), dtype=np.float64)
+    weights, _ = native.soft_select(
+        packing.selection_mesh(geometry),
+        {"faces": tri_indices, "extent": float(width_m), "falloff": [0.0, 1.0], "geodesic": True},
+    )
+    return np.asarray(1.0 - np.clip(weights.astype(np.float64), 0.0, 1.0), dtype=np.float64)
+
+
+def _validate_empty_transfer_masks(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    ids: Any,
+    region: str | None,
+    faces: Any,
+    weights: Any,
+    fade_m: float | Mapping[str, float],
+) -> None:
+    if faces is not None:
+        _resolve_face_mask(geometry, faces=faces, region=None)
+    elif ids is not None or region is not None or weights is not None:
+        selection.resolve_point_weights(geometry, ids=ids, region=region, weights=weights)
+    if isinstance(fade_m, Mapping):
+        for reg_name in fade_m:
+            selection.region_face_mask(geometry, reg_name)
+
+
+def _apply_region_fade_map(
+    geometry: Geometry,
+    fade_map: Mapping[str, float],
+    corner_w: NDArray[np.float64],
+    vert_w: NDArray[np.float64],
+) -> None:
+    corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
+    sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+    face_of = np.repeat(np.arange(len(sizes), dtype=np.intp), sizes)
+    n_pts = len(geometry.point["id"])
+    for reg_name, width_m in fade_map.items():
+        reg_faces = selection.region_face_mask(geometry, reg_name)
+        reg_corners = reg_faces[face_of]
+        corner_w[reg_corners] = 0.0
+        if width_m > 0.0 and bool(reg_faces.any()) and bool((~reg_faces).any()):
+            ramp = _surface_fade_ramp(geometry, reg_faces, float(width_m))
+            corner_w *= ramp[corner_pts]
+            vert_w *= ramp
+        elif bool(reg_faces.any()):
+            has_outer = np.zeros(n_pts, dtype=bool)
+            has_outer[corner_pts[~reg_corners]] = True
+            vert_w[~has_outer] = 0.0
+
+
+def _resolve_transfer_masks(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    ids: Any,
+    region: str | None,
+    faces: Any,
+    weights: Any,
+    fade_m: float | Mapping[str, float],
+) -> tuple[NDArray[np.float64], NDArray[np.float64], list[str]]:
+    if sum(item is not None for item in (ids, region, faces, weights)) > 1:
+        message = "give at most one of ids, region, faces, or weights"
+        raise ValueError(message)
+    scalar_fade = 0.0 if isinstance(fade_m, Mapping) else float(fade_m)
+    if scalar_fade > 0.0 and region is None and faces is None:
+        message = (
+            "scalar fade_m > 0 requires faces or region to fade from; "
+            "pass weights= from sculpt.soft_select for point IDs, or fade_m={region_name: width_m}"
+        )
+        raise ValueError(message)
+
+    n_pts = len(geometry.point["id"])
+    corner_pts = np.asarray(geometry.corner.get("point", ()), dtype=np.intp)
+    if len(corner_pts) == 0:
+        _validate_empty_transfer_masks(geometry, ids=ids, region=region, faces=faces, weights=weights, fade_m=fade_m)
+        return np.empty(0, dtype=np.float64), np.zeros(n_pts, dtype=np.float64), []
+
+    warnings: list[str] = []
+    if faces is not None:
+        sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+        face_of = np.repeat(np.arange(len(sizes), dtype=np.intp), sizes)
+        face_mask = _resolve_face_mask(geometry, faces=faces, region=None)
+        if not bool(face_mask.any()):
+            warnings.append("faces selection matched 0 faces; shading normals were left unchanged")
+        corner_sel = face_mask[face_of]
+        corner_w = corner_sel.astype(np.float64)
+        vert_w = np.zeros(n_pts, dtype=np.float64)
+        vert_w[corner_pts[corner_sel]] = 1.0
+        if scalar_fade > 0.0 and bool(face_mask.any()) and bool((~face_mask).any()):
+            ramp = _surface_fade_ramp(geometry, ~face_mask, scalar_fade)
+            corner_w *= ramp[corner_pts]
+            vert_w *= ramp
+    else:
+        # Keep region=, ids=, and weights= point-based so shared boundary vertices never gain split hard edges.
+        vert_w, _ = selection.resolve_point_weights(geometry, ids=ids, region=region, weights=weights)
+        if scalar_fade > 0.0 and region is not None:
+            reg_faces = selection.region_face_mask(geometry, region)
+            if bool(reg_faces.any()) and bool((~reg_faces).any()):
+                vert_w = vert_w * _surface_fade_ramp(geometry, ~reg_faces, scalar_fade)
+        corner_w = vert_w[corner_pts].copy()
+
+    if isinstance(fade_m, Mapping):
+        _apply_region_fade_map(geometry, fade_m, corner_w, vert_w)
+    return corner_w, vert_w, warnings
 
 
 def _empty_transfer_result(geometry: Geometry, opts: _TransferOptions) -> tuple[Geometry, dict[str, Any]]:
@@ -976,7 +1163,7 @@ def _empty_transfer_result(geometry: Geometry, opts: _TransferOptions) -> tuple[
             if "outline_normal" in geometry.point
             else np.zeros((len(geometry.point["id"]), _VEC3_DIM), dtype=np.float32)
         )
-    return geometry.replace(point=point_updates, corner=corner_updates), _transfer_report(0, 0.0, 0.0, 0.0, opts)
+    return geometry.replace(point=point_updates, corner=corner_updates), _transfer_report((0, 0.0, 0.0, 0.0), opts)
 
 
 def _apply_corner_modifiers(
@@ -1077,11 +1264,374 @@ def _build_tangent_updates(
     return updates
 
 
+def _fit_target_corners(
+    geometry: Geometry,
+    proxy: Geometry | None,
+    inverse: NDArray[np.intp],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
+    if proxy is not None:
+        opts = _TransferOptions(
+            blend=1.0,
+            field=None,
+            smooth_iters=0,
+            max_distance_m=None,
+            falloff_m=0.0,
+            radial_center=None,
+            radial_axes=None,
+            min_dot=None,
+            min_dot_softness=0.0,
+            crease_angle_deg=None,
+            transfer_flow=False,
+            flow_up_axis=np.array([0.0, 1.0, 0.0], dtype=np.float64),
+            transfer_tangent=False,
+            write_outline=False,
+        )
+        vert_n, vert_d, _ = _external_proxy_fields(geometry, proxy, opts)
+        return vert_n[corner_pts], vert_d[corner_pts]
+
+    col = (
+        "shading_normal" if "shading_normal" in geometry.corner else ("normal" if "normal" in geometry.corner else None)
+    )
+    if col is None:
+        message = (
+            "fit_normal_field needs a proxy Geometry or stored corner['shading_normal'] / corner['normal'] on geometry"
+        )
+        raise ValueError(message)
+    pos = np.asarray(geometry.point["position"], dtype=np.float64)
+    sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+    base_smooth = normals_kernel.welded_unit_vertex_normals(pos, corner_pts, sizes, inverse)
+    target = normals_kernel.sanitize_corner_normals(
+        np.asarray(geometry.corner[col], dtype=np.float64), corner_pts, base_smooth
+    )
+    return target, np.zeros(len(corner_pts), dtype=np.float64)
+
+
+def _fit_field_warnings(  # noqa: PLR0913
+    *,
+    error_deg: Mapping[str, Any],
+    holdout_error_deg: Mapping[str, Any] | None,
+    region_errors_deg: Mapping[str, Mapping[str, Any]],
+    backfacing_ratio: float,
+    min_magnitude: float,
+    skipped_distance: int,
+    initial_active: int,
+    mirror_offset_m: float | None,
+) -> list[str]:
+    warnings: list[str] = []
+    if mirror_offset_m is not None:
+        warnings.append(
+            f"mirror=True mirrors across X = 0, but fitted samples center at X = {mirror_offset_m * 1000:+.1f} mm "
+            "(off the midline); center the mesh on X = 0 or pass mirror=False"
+        )
+    worst_regions = sorted(
+        ((name, stats["p95"]) for name, stats in region_errors_deg.items() if stats["p95"] > _REGION_RESIDUAL_WARN_DEG),
+        key=lambda item: item[1],
+        reverse=True,
+    )
+    if worst_regions:
+        summary = ", ".join(f"{name} ({deg:.1f} deg)" for name, deg in worst_regions[:4])
+        warnings.append(
+            f"high angular residual (p95 > {_REGION_RESIDUAL_WARN_DEG:.0f} deg) in {summary}; "
+            "decrease spacing_m, exclude opposing thin walls via faces, or pass min_dot"
+        )
+    elif error_deg["p95"] > _REGION_RESIDUAL_WARN_DEG:
+        warnings.append(
+            f"high angular residual (p95 = {error_deg['p95']:.1f} deg); "
+            "decrease spacing_m, exclude opposing thin walls via faces, or pass min_dot"
+        )
+    if min_magnitude < _MIN_FIELD_MAG_WARN:
+        warnings.append(
+            f"field vector magnitude collapsed to {min_magnitude:.2f} (opposing normals closer than spacing_m); "
+            "exclude opposite thin walls via faces, set min_dot, or reduce spacing_m"
+        )
+    if holdout_error_deg is not None and holdout_error_deg["p95"] > max(
+        _HOLDOUT_GAP_MULT * error_deg["p95"], error_deg["p95"] + _HOLDOUT_GAP_DEG
+    ):
+        warnings.append(
+            f"held-out residual (p95 = {holdout_error_deg['p95']:.1f} deg) exceeds fit residual "
+            f"(p95 = {error_deg['p95']:.1f} deg); raise regularization or spacing_m"
+        )
+    if backfacing_ratio > _BACKFACING_WARN_RATIO:
+        warnings.append(
+            f"{backfacing_ratio:.1%} of fitted corners face opposite geometric normals; "
+            "use min_dot or fade_m in transfer_proxy_normals to protect inner walls"
+        )
+    if skipped_distance > 0 and skipped_distance >= _DIST_SKIP_WARN_RATIO * max(initial_active, 1):
+        warnings.append(
+            f"{skipped_distance} of {initial_active} corners exceeded max_distance_m; "
+            "check alignment or raise max_distance_m"
+        )
+    return warnings
+
+
+def _validate_fit_inputs(
+    geometry: Geometry,
+    proxy: Geometry | None,
+    *,
+    faces: Any,
+    region: str | None,
+    max_distance_m: float | None,
+) -> None:
+    if not isinstance(geometry, Geometry) or not packing.has_faces(geometry):
+        message = "fit_normal_field requires a Geometry with at least one face"
+        raise ValueError(message)
+    if faces is not None and region is not None:
+        message = "give either faces or region, not both"
+        raise ValueError(message)
+    if max_distance_m is not None and proxy is None:
+        message = "max_distance_m requires proxy"
+        raise ValueError(message)
+    if proxy is not None:
+        if not isinstance(proxy, Geometry):
+            message = f"proxy must be a Geometry or None, got {type(proxy).__name__}"
+            raise TypeError(message)
+        if not packing.has_faces(proxy):
+            message = "proxy geometry must have at least one face"
+            raise ValueError(message)
+
+
+def _deduplicate_fit_samples(
+    positions_f64: NDArray[np.float64],
+    corner_pts: NDArray[np.intp],
+    inverse: NDArray[np.intp],
+    act_idx: NDArray[np.intp],
+    target_corners: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    # Deduplicate coincident UV-seam positions into unique spatial samples for fitting and leakage-free holdout.
+    uniq_groups, inv_act = np.unique(inverse[corner_pts[act_idx]], return_inverse=True)
+    n_samples = len(uniq_groups)
+    sample_p = np.zeros((n_samples, _VEC3_DIM), dtype=np.float64)
+    sample_p[inv_act] = positions_f64[corner_pts[act_idx]]
+    sample_n_sum = np.zeros((n_samples, _VEC3_DIM), dtype=np.float64)
+    np.add.at(sample_n_sum, inv_act, target_corners[act_idx])
+    sample_n, sample_ok = normals_kernel.safe_normalize(sample_n_sum)
+    return sample_p[sample_ok], sample_n[sample_ok]
+
+
+def _region_fit_errors(
+    geometry: Geometry,
+    face_of: NDArray[np.intp],
+    act_idx: NDArray[np.intp],
+    pred_act: NDArray[np.float64],
+    target_corners: NDArray[np.float64],
+) -> dict[str, dict[str, Any]]:
+    region_errors_deg: dict[str, dict[str, Any]] = {}
+    for reg_name in selection.region_names(geometry.face):
+        reg_faces = selection.region_face_mask(geometry, reg_name)
+        in_reg = reg_faces[face_of[act_idx]]
+        if bool(in_reg.any()):
+            region_errors_deg[reg_name] = normal_field_kernel.angular_error_stats(
+                pred_act[in_reg], target_corners[act_idx[in_reg]]
+            )
+    return region_errors_deg
+
+
+def _holdout_fit_error(  # noqa: PLR0913
+    sample_p: NDArray[np.float64],
+    sample_n: NDArray[np.float64],
+    *,
+    scale: NDArray[np.float64],
+    origin: NDArray[np.float64],
+    regularization: float,
+    mirror: bool,
+    holdout_fraction: float,
+    seed: int,
+) -> dict[str, Any] | None:
+    if holdout_fraction <= 0.0 or len(sample_p) < _MIN_HOLDOUT_SAMPLES:
+        return None
+    n_hold = max(1, min(len(sample_p) - 2, round(len(sample_p) * holdout_fraction)))
+    perm = np.random.default_rng(seed).permutation(len(sample_p))
+    hold_idx, train_idx = perm[:n_hold], perm[n_hold:]
+    hold_dict = normal_field_kernel.fit_normal_field(
+        sample_p[train_idx],
+        sample_n[train_idx],
+        spacing_m=scale.tolist(),
+        regularization=regularization,
+        mirror=mirror,
+        origin=origin,
+    )
+    hold_parsed = normal_field_kernel.parse_normal_field(hold_dict)
+    hold_pred, _ = normal_field_kernel.evaluate_normal_field(sample_p[hold_idx], hold_parsed, sample_n[hold_idx])
+    return normal_field_kernel.angular_error_stats(hold_pred, sample_n[hold_idx])
+
+
+def _mirror_midline_offset(sample_p: NDArray[np.float64], *, mirror: bool) -> float | None:
+    if not mirror or len(sample_p) == 0:
+        return None
+    mean_x = float(sample_p[:, 0].mean())
+    span_x = float(sample_p[:, 0].max() - sample_p[:, 0].min())
+    if abs(mean_x) > max(_MIRROR_OFF_CENTER_FRAC * span_x, _MIRROR_OFF_CENTER_MIN_M):
+        return mean_x
+    return None
+
+
+def _field_position_warning(
+    field: normal_field_kernel.ParsedNormalField,
+    distances: NDArray[np.float64],
+    corner_pts: NDArray[np.intp],
+    eff_corner_w: NDArray[np.float64],
+) -> str | None:
+    if len(field.centers) == 0:
+        return None
+    active_dists = distances[corner_pts[eff_corner_w > 0.0]]
+    if len(active_dists) == 0:
+        return None
+    far_thresh = _FIELD_FAR_CELL_MULT * float(np.linalg.norm(field.scale))
+    far_ratio = float(np.mean(active_dists > far_thresh))
+    if far_ratio <= _FIELD_FAR_RATIO_WARN:
+        return None
+    med_mm = float(np.median(active_dists)) * 1000.0
+    max_mm = float(active_dists.max()) * 1000.0
+    return (
+        f"{far_ratio:.1%} of updated corners lie farther than {far_thresh * 1000.0:.0f} mm from the fitted field "
+        f"(median {med_mm:.0f} mm, max {max_mm:.0f} mm); this mesh is not in the position or rest pose where the "
+        "field was fitted"
+    )
+
+
+@query(id="fit_normal_field")
+def fit_normal_field(  # noqa: PLR0913
+    geometry: Geometry,
+    proxy: Geometry | None = None,
+    *,
+    faces: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None,
+    region: str | None = None,
+    spacing_m: _Spacing | None = None,
+    regularization: NonNegative = 1e-3,
+    mirror: bool = False,
+    max_distance_m: NonNegative | None = None,
+    min_dot: Annotated[float, Range(ge=-1, le=1)] | None = None,
+    holdout_fraction: _HoldoutFraction = 0.1,
+    seed: UInt64 = 0,
+) -> dict[str, Any]:
+    """Fit a compact spatial normal field to a reference or shaded mesh, without keeping the source mesh or vertex IDs.
+
+    Approximates shading directions on `geometry` (from `proxy`, or from `geometry.corner["shading_normal"]` /
+    `geometry.corner["normal"]` when `proxy` is omitted) as a smooth affine + Gaussian-lattice field in 3D space.
+    Pass `fit["field"]` to `shading.transfer_proxy_normals(..., field=...)` in a recipe; it replays across
+    subdivision levels and changed topology without storing any source mesh, vertex IDs, per-vertex directions,
+    textures, or skin weights. Because the field is indexed by 3D position, apply it while the mesh is still in
+    the same position and rest pose where it was fitted (before moving, placing, or posing).
+
+    - `faces` / `region`: restrict fitting to chosen faces (region name, list of names, `Selector`, or face IDs).
+    - `spacing_m`: lattice cell size in metres (scalar or `(sx, sy, sz)`), defaulting to ~1/16 of the fitted extent.
+    - `mirror=True`: fit a bilaterally symmetric field across `X = 0` using exact odd/even Gaussian basis functions,
+      halving the stored centers and storing `mirror: True` inside `field` (warns if samples are off the `X = 0`
+      midline).
+    - `max_distance_m` (requires `proxy`) and `min_dot`: filter distant or opposite-facing thin-wall matches.
+    - `holdout_fraction`: fraction of unique spatial positions held out for unbiased residual evaluation
+      (`holdout_error_deg`), deduplicated across split UV seams so train and holdout never overlap in space.
+
+    Returns `{field, samples, centers, error_deg, holdout_error_deg, region_errors_deg, backfacing_ratio,
+    skipped_distance, skipped_min_dot, warnings}`.
+    See also: `shading.transfer_proxy_normals`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
+    >>> g = g.replace(corner={"shading_normal": [[0, 0, 1]] * 4})
+    >>> fit = fit_normal_field(g, holdout_fraction=0.0)
+    >>> round(fit["error_deg"]["max"], 4), fit["field"]["mirror"]
+    (0.0, False)
+    """
+    _validate_fit_inputs(geometry, proxy, faces=faces, region=region, max_distance_m=max_distance_m)
+    positions_f32 = np.asarray(geometry.point["position"], dtype=np.float32)
+    positions_f64 = positions_f32.astype(np.float64)
+    corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
+    sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+    face_of = np.repeat(np.arange(len(sizes), dtype=np.intp), sizes)
+    inverse = normals_kernel.position_groups(positions_f32)
+
+    face_mask = (
+        np.ones(len(sizes), dtype=bool)
+        if faces is None and region is None
+        else _resolve_face_mask(geometry, faces=faces, region=region)
+    )
+    active = face_mask[face_of].copy()
+    initial_active = int(active.sum())
+    if initial_active == 0:
+        message = "selected faces matched 0 faces; nothing to fit"
+        raise ValueError(message)
+
+    target_corners, corner_dists = _fit_target_corners(geometry, proxy, inverse)
+    data = _polygon_corner_data(geometry)
+    geo_unit = normals_kernel.finalize_corner_normals(data.face_normal, data).astype(np.float64)
+
+    skipped_distance = 0
+    if max_distance_m is not None:
+        near = corner_dists <= max_distance_m
+        skipped_distance = int((active & ~near).sum())
+        active &= near
+    skipped_min_dot = 0
+    if min_dot is not None:
+        aligned = np.einsum("ij,ij->i", geo_unit, target_corners) >= min_dot
+        skipped_min_dot = int((active & ~aligned).sum())
+        active &= aligned
+    if not bool(active.any()):
+        message = (
+            f"no corners left to fit after filtering ({skipped_distance} exceeded max_distance_m, "
+            f"{skipped_min_dot} failed min_dot); widen those bounds or inspect alignment"
+        )
+        raise ValueError(message)
+
+    act_idx = np.flatnonzero(active)
+    sample_p, sample_n = _deduplicate_fit_samples(positions_f64, corner_pts, inverse, act_idx, target_corners)
+    scale = normal_field_kernel.resolve_field_scale(sample_p, spacing_m)
+    origin = sample_p.mean(axis=0)
+    if mirror:
+        origin[0] = 0.0
+
+    holdout_error_deg = _holdout_fit_error(
+        sample_p,
+        sample_n,
+        scale=scale,
+        origin=origin,
+        regularization=regularization,
+        mirror=mirror,
+        holdout_fraction=holdout_fraction,
+        seed=seed,
+    )
+    field_dict = normal_field_kernel.fit_normal_field(
+        sample_p, sample_n, spacing_m=scale.tolist(), regularization=regularization, mirror=mirror, origin=origin
+    )
+    parsed = normal_field_kernel.parse_normal_field(field_dict)
+    pred_vert, _, mag_vert = normal_field_kernel.evaluate_normal_field(
+        positions_f64, parsed, np.zeros_like(positions_f64), return_magnitudes=True
+    )
+    pred_act = pred_vert[corner_pts[act_idx]]
+    error_deg = normal_field_kernel.angular_error_stats(pred_act, target_corners[act_idx])
+    region_errors_deg = _region_fit_errors(geometry, face_of, act_idx, pred_act, target_corners)
+    backfacing = _backfacing_ratio(pred_act.astype(np.float32), data.face_normal[act_idx], data.valid[act_idx])
+    warnings = _fit_field_warnings(
+        error_deg=error_deg,
+        holdout_error_deg=holdout_error_deg,
+        region_errors_deg=region_errors_deg,
+        backfacing_ratio=backfacing,
+        min_magnitude=float(mag_vert[corner_pts[act_idx]].min()),
+        skipped_distance=skipped_distance,
+        initial_active=initial_active,
+        mirror_offset_m=_mirror_midline_offset(sample_p, mirror=mirror),
+    )
+    return {
+        "field": field_dict,
+        "samples": len(sample_p),
+        "centers": len(field_dict["centers"]),
+        "error_deg": error_deg,
+        "holdout_error_deg": holdout_error_deg,
+        "region_errors_deg": region_errors_deg,
+        "backfacing_ratio": backfacing,
+        "skipped_distance": skipped_distance,
+        "skipped_min_dot": skipped_min_dot,
+        "warnings": warnings,
+    }
+
+
 @register(id="transfer_proxy_normals", point_sources=points_from("geometry"))
 def transfer_proxy_normals(  # noqa: PLR0913
     geometry: Geometry,
     proxy: Geometry | None = None,
     *,
+    field: Data | NormalFieldSpec | None = None,
     blend: UnitInterval = 1.0,
     blend_weight: UnitInterval | Sequence[float] | None = None,
     smooth_iters: NonNegativeInt = 8,
@@ -1095,23 +1645,38 @@ def transfer_proxy_normals(  # noqa: PLR0913
     transfer_flow: bool = False,
     flow_up_axis: Vec3 = (0.0, 1.0, 0.0),
     transfer_tangent: bool = False,
-    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
     region: str | None = None,
+    faces: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None,
+    fade_m: _FadeWidth = 0.0,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     write_outline: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Clean up anime shading on a face or hair, with no ugly nose shadow: take normals from a simpler shape.
+    """Clean anime face or hair shading with no ugly nose shadow: copy normals from a proxy or fitted field.
 
-    Transfer smooth stylized shading normals from a proxy surface, analytic dome, or internal Laplacian proxy.
+    Transfer smooth stylized shading normals from a fitted spatial field, proxy surface, analytic dome, or
+    internal Laplacian proxy.
 
     Writes blended unit `float32` normals to `corner["shading_normal"]` (and smooth welded
-    `point["outline_normal"]` when `write_outline=True`) while leaving positions, IDs, UVs, skin weights,
-    morphs, and `whole` untouched. Proxy sources (mutually exclusive):
+    `point["outline_normal"]` when `write_outline=True`) while leaving geometric `corner["normal"]`, positions,
+    IDs, UVs, skin weights, morphs, and `whole` untouched. Proxy sources (at most one):
+    - `field`: compact spatial normal field (`fit["field"]` dict or `Data` slot from `shading.fit_normal_field`)
+      that replays across subdivision levels and changed topology without keeping a source mesh. Must be applied
+      while `geometry` is in the same position and rest pose where the field was fitted (before moving or posing).
     - `proxy`: external `Geometry`, sampled by matching point IDs or nearest-surface barycentric interpolation
       from authored `proxy.corner["shading_normal"]` / `proxy.corner["normal"]` (or smooth geometric normals).
     - `radial_center` (with optional positive `radial_axes`): exact analytic ellipsoid outward normals
       `normalize((p - radial_center) / radial_axes**2)`.
-    - Neither: internal welded 1-ring Laplacian relaxation for `smooth_iters` passes.
+    - None given: internal welded 1-ring Laplacian relaxation for `smooth_iters` passes.
+
+    Masking and surface-distance fade (topology-independent across subdivision levels):
+    - `faces` / `region` / `ids` / `weights` (at most one): select where shading normals apply. `faces` takes a
+      region name, list of names, `Selector` (e.g. `{"exclude": ["neck", "cranium", "mouth_inside"]}`), or face
+      IDs; `region` stays point-based so shared boundary vertices stay smooth.
+    - `fade_m`: either a non-negative surface distance in metres fading inward from the boundary of `faces` or
+      `region`, or a mapping `{region_name: width_m}` where each listed region keeps its base shading normal
+      (existing `corner["shading_normal"]` if already present, otherwise geometric `corner["normal"]`) and fades
+      smoothly over `width_m` metres outside it (`0.0` for a crisp zero-bleed cutoff such as `mouth_inside`).
 
     Optional attenuation and tangent controls:
     - `blend_weight`: optional scalar or per-point 1D float sequence in `[0.0, 1.0]` multiplying `blend` so
@@ -1128,10 +1693,10 @@ def transfer_proxy_normals(  # noqa: PLR0913
     - `transfer_tangent`: write the orthogonalized 3D tangent directly to `corner["tangent"]` (`(C, 4)` float32).
       Note: overwriting `corner["tangent"]` replaces MikkTSpace tangents and affects normal-map TBN.
 
-    Zero-weight vertices keep their base normal bit-for-bit (including existing `point["outline_normal"]` on
+    Zero-weight corners keep their base normal bit-for-bit (including existing `point["outline_normal"]` on
     partial masks when `write_outline=True`). The report includes `backfacing_ratio` (fraction of corners where
-    `dot(shading_normal, geometric_normal) < 0.0`).
-    See also: `shading.recompute_normals`, `shading.outline_normals`, `mesh.vertex_normals`.
+    `dot(shading_normal, geometric_face_normal) < 0`).
+    See also: `shading.fit_normal_field`, `shading.recompute_normals`, `shading.outline_normals`, `mesh.vertex_normals`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
@@ -1142,6 +1707,7 @@ def transfer_proxy_normals(  # noqa: PLR0913
     opts = _validate_transfer_options(
         geometry,
         proxy,
+        field=field,
         blend=blend,
         smooth_iters=smooth_iters,
         max_distance_m=max_distance_m,
@@ -1157,8 +1723,10 @@ def transfer_proxy_normals(  # noqa: PLR0913
         write_outline=write_outline,
     )
     blend_w = _resolve_blend_weight(blend_weight, len(geometry.point["id"]))
-    vert_weights, _ = selection.resolve_point_weights(geometry, ids=ids, region=region, weights=weights)
     corner_pts = np.asarray(geometry.corner.get("point", ()), dtype=np.intp)
+    corner_mask_w, vert_mask_w, mask_warnings = _resolve_transfer_masks(
+        geometry, ids=ids, region=region, faces=faces, weights=weights, fade_m=fade_m
+    )
     if len(corner_pts) == 0:
         return _empty_transfer_result(geometry, opts)
 
@@ -1167,27 +1735,41 @@ def transfer_proxy_normals(  # noqa: PLR0913
     base_corners = _base_corner_normals(geometry, inverse, crease_angle_deg=opts.crease_angle_deg)
     proxy_vert_n, distances, proxy_corner_t = _proxy_normals_and_tangents(geometry, proxy, inverse, opts)
 
-    eff_vert_w = opts.blend * blend_w * vert_weights
+    scale_vert = opts.blend * blend_w
     if opts.max_distance_m is not None:
-        eff_vert_w = eff_vert_w * normals_kernel.distance_attenuation(distances, opts.max_distance_m, opts.falloff_m)
+        scale_vert = scale_vert * normals_kernel.distance_attenuation(distances, opts.max_distance_m, opts.falloff_m)
+    scale_corner = scale_vert if isinstance(scale_vert, float) else scale_vert[corner_pts]
 
     data = _polygon_corner_data(geometry)
     geo_corner_n = _geometric_corner_normals(geometry, data)
     proxy_corner_n = proxy_vert_n[corner_pts]
     eff_corner_w = _apply_corner_modifiers(
-        geometry, (data, geo_corner_n), proxy_corner_n, eff_vert_w[corner_pts].copy(), (opts, inverse)
+        geometry, (data, geo_corner_n), proxy_corner_n, (corner_mask_w * scale_corner).copy(), (opts, inverse)
     )
     shading_out, updated_corners, mean_deg, max_deg = normals_kernel.blend_normals(
         base_corners, proxy_corner_n, eff_corner_w
     )
     backfacing = _backfacing_ratio(shading_out, data.face_normal, data.valid)
+    warnings = list(mask_warnings)
+    far_warn = (
+        _field_position_warning(opts.field, distances, corner_pts, eff_corner_w)
+        if opts.field is not None and updated_corners > 0
+        else None
+    )
+    if far_warn is not None:
+        warnings.append(far_warn)
+    elif updated_corners > 0 and backfacing > _TRANSFER_BACKFACING_WARN_RATIO:
+        warnings.append(
+            f"{backfacing:.1%} of corners face opposite geometric normals; "
+            "pass min_dot=0.0 or fade_m to keep inner or opposite walls outward-facing"
+        )
     corner_updates: dict[str, Any] = {"shading_normal": shading_out} | _build_tangent_updates(
         geometry, shading_out, proxy_corner_t, eff_corner_w, opts
     )
 
     point_updates: dict[str, Any] = {}
     if opts.write_outline:
-        outline_w = eff_vert_w
+        outline_w = vert_mask_w * scale_vert
         if opts.min_dot is not None:
             sizes = np.asarray(geometry.face.get("size", ()), dtype=np.int64)
             geo_vert_n = normals_kernel.welded_unit_vertex_normals(
@@ -1205,7 +1787,7 @@ def transfer_proxy_normals(  # noqa: PLR0913
         point_updates["outline_normal"] = outline_out
 
     return geometry.replace(point=point_updates, corner=corner_updates), _transfer_report(
-        updated_corners, mean_deg, max_deg, backfacing, opts
+        (updated_corners, mean_deg, max_deg, backfacing), opts, warnings=warnings
     )
 
 
