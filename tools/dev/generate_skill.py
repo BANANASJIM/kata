@@ -176,6 +176,29 @@ def render_skill() -> str:
             "[Comparing with a reference](references/compare.md) tells how to judge the result."
         ),
         "",
+        "## Replay a strip from two rails",
+        "",
+        (
+            "Fit only the edges, ridges and turns that define the shape. Spans between curves are straight. "
+            "Use `surface.surface_loft` for smooth interpolation across them. Do not fit a curve to every row "
+            "or column of an existing mesh."
+        ),
+        "",
+        "```python",
+        "from kata.algorithms import mesh, surface",
+        "",
+        'a = surface.curve_fit([[0, 0, 0], [1, 0, 0]], "left")',
+        'b = surface.curve_fit([[0, 1, 0], [1, 1, 0]], "right")',
+        'strip, report = mesh.sheets({"strip": {"rails": [a["curve"], b["curve"]], "count": 16}})',
+        "```",
+        "",
+        (
+            "Use `sections` for cross sections. Their curves must all be open or all closed. Closed sections "
+            "close the seam automatically. Rails must be open and run in the same direction. Unequal arc "
+            "lengths can misalign landmarks. Change `count` to vary density along the curves. Rebuild fixed "
+            "grids such as `states` and UVs at the new density."
+        ),
+        "",
         "## Common Chains",
         "",
         "| Workflow | Chain |",
@@ -303,7 +326,8 @@ def render_skill() -> str:
         (
             "| Preserve rig metadata on export | `kata.io.external.read` -> `kata.export_vrm` for `mapping`, "
             "`drivers`, `spring_bones` and `first_person`, or `kata.export_glb` for `spring_bones`. "
-            "Use `kata.export_usd(values, drivers=driver)` for the full result of `rig.fit_pose_driver`. |"
+            "Use `kata.export_usd(values, path='body.usdc')` to keep `drivers` and every `pose_driver` slot from "
+            "`rig.fit_pose_driver` alongside the skeleton. |"
         ),
         (
             "| VRM camera visibility | `kata.export_vrm(values, meta=meta, first_person={slot: 'thirdPersonOnly'})` "

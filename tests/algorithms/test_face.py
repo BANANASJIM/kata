@@ -2038,3 +2038,67 @@ def test_brow_rig_backs_off_on_self_crossing_without_triangle_reversal() -> None
     for weight in (0.5, 1.0):
         posed = g.point["position"] + weight * g.point["morph/brow.sad"]
         assert len(native.intersecting_faces(posed, tris, touch=0.0)["crossing"]) == 0, weight
+
+
+def test_brow_rig_is_translation_invariant_on_off_center_faces(head: Geometry) -> None:
+    shift = np.array([10.0, 5.0, 2.0], dtype=np.float32)
+    centered_lm = _with_brows(head)
+    expected_out, _ = face.brow_rig(centered_lm)
+    expected = expected_out["face"]
+    assert isinstance(expected, Geometry)
+
+    # 1. Landmark-driven brows and cheek lifts on translated face (+X and -X).
+    for offset in (shift, np.array([-8.0, 1.0, -3.0], dtype=np.float32)):
+        moved = centered_lm.replace(point={"position": centered_lm.point["position"] + offset})
+        got_out, _ = face.brow_rig(moved)
+        got = got_out["face"]
+        assert isinstance(got, Geometry)
+        for name in expected_out["expressions"].value:
+            np.testing.assert_allclose(got.point[f"morph/{name}"], expected.point[f"morph/{name}"], atol=1e-5)
+
+    # 2. Single rest line mirrors across the translated face's X center, not global x = 0.
+    line = [[0.02, 0.03], [0.04, 0.035], [0.052, 0.03]]
+    base_curve, _ = face.brow_rig(head, brows={"rest": line})
+    moved_head = head.replace(point={"position": head.point["position"] + shift})
+    shifted_line = [[x + float(shift[0]), y + float(shift[1])] for x, y in line]
+    moved_curve, report = face.brow_rig(moved_head, brows={"rest": shifted_line})
+    assert isinstance(base_curve["face"], Geometry)
+    assert isinstance(moved_curve["face"], Geometry)
+    right_rest = np.asarray(report["brows"]["rest.R"])
+    left_rest = np.asarray(report["brows"]["rest.L"])
+    np.testing.assert_allclose(right_rest[:, 0], 2.0 * float(shift[0]) - left_rest[:, 0], atol=1e-5)
+    for name in base_curve["expressions"].value:
+        np.testing.assert_allclose(
+            moved_curve["face"].point[f"morph/{name}"], base_curve["face"].point[f"morph/{name}"], atol=1e-5
+        )
+
+    # 3. Edge-region-only brows preserve inner-to-outer direction on translated faces.
+    bare_centered = head.replace(edge=dict(base_curve["face"].edge), whole={"landmarks": {}})
+    base_edges, _ = face.brow_rig(bare_centered, cheek_lift=False)
+    bare_moved = moved_head.replace(edge=dict(moved_curve["face"].edge), whole={"landmarks": {}})
+    edge_out, _ = face.brow_rig(bare_moved, cheek_lift=False)
+    assert isinstance(base_edges["face"], Geometry)
+    assert isinstance(edge_out["face"], Geometry)
+    for name in edge_out["expressions"].value:
+        np.testing.assert_allclose(
+            edge_out["face"].point[f"morph/{name}"], base_edges["face"].point[f"morph/{name}"], atol=1e-5
+        )
+
+
+def test_eye_gaze_validates_joints_and_reports_missing_eye_bones() -> None:
+    no_eyes = rig.append_chains(chains=[[("head", [0, 0, 0])]])
+    with pytest.raises(ValueError, match=r"eye\.L.*joints") as exc_info:
+        face.eye_gaze(no_eyes, yaw=10)
+    assert "tuple.index" not in str(exc_info.value)
+
+    custom = rig.append_chains(chains=[[("left_eye", [0.03, 0, 0])], [("right_eye", [-0.03, 0, 0])]])
+    # The same joints mapping accepted by eye_rig (including "head") works directly.
+    gaze = face.eye_gaze(custom, yaw=10, joints={"eye.L": "left_eye", "eye.R": "right_eye", "head": "head"})
+    assert sorted(gaze.value["joints"]) == ["left_eye", "right_eye"]
+
+    with pytest.raises(ValueError, match=r"lefteye.*left_eye"):
+        face.eye_gaze(custom, yaw=10, joints={"eye.L": "lefteye", "eye.R": "right_eye"})
+    with pytest.raises(ValueError, match=r"eye\.L.*eye\.R"):
+        face.eye_gaze(custom, joints={"L": "left_eye", "R": "right_eye"})
+    with pytest.raises(TypeError, match="joints"):
+        face.eye_gaze(custom, joints=["left_eye", "right_eye"])

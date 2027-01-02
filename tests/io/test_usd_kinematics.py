@@ -13,6 +13,8 @@ from pxr import Sdf, Usd, Vt
 import kata
 from kata import Data, Skeleton
 from kata.algorithms import rig
+from kata.kernels.usd._pxr import load_pxr
+from kata.kernels.usd.kinematics import write_kinematics
 from tests.algorithms.test_pose_driver import _make_helper_rig, _pose_with_helpers
 from tests.io.test_export_usd import _build_out_of_order_rig
 
@@ -352,3 +354,270 @@ def test_usd_texture_transform_matches_gltf_usd_transform2d_and_mtlx_place2d(
         assert recovered.get("offset", [0.0, 0.0]) == pytest.approx([ou, ov], abs=1e-5)
         assert recovered.get("scale", [1.0, 1.0]) == pytest.approx([su, sv], abs=1e-5)
         assert recovered.get("rotation", 0.0) == pytest.approx(rot, abs=1e-5)
+
+
+@pytest.mark.parametrize("ext", ["usdz", "usda", "usdc"])
+def test_usd_roundtrips_multiple_pose_drivers_alongside_joint_rules(
+    tmp_path: Path, ext: Literal["usdz", "usda", "usdc"]
+) -> None:
+    rest = _make_helper_rig()
+    drv_a, _ = rig.fit_pose_driver(
+        rest,
+        driver_joints=["hinge"],
+        driven_joints=["slide_helper"],
+        morphs=["bend_a"],
+        samples={"bend_a": _pose_with_helpers(rest, angle_deg=60, slide_y=0.03, rot_only_deg=0)},
+    )
+    drv_b, _ = rig.fit_pose_driver(
+        rest,
+        driver_joints=["hinge"],
+        morphs=["bend_b"],
+        samples={"bend_b": _pose_with_helpers(rest, angle_deg=60, slide_y=0.0, rot_only_deg=25)},
+    )
+    part = kata.Geometry.polygons([[0, 0, 0], [0.2, 0, 0], [0.2, 0.2, 0]], [0, 1, 2]).replace(
+        point={
+            "skin_joint": np.array([[1], [2], [3]], dtype=np.uint16),
+            "skin_weight": np.array([[1.0], [1.0], [1.0]], dtype=np.float32),
+            "morph/bend_a": np.array([[0.0, 0.02, 0.0], [0.0, 0.02, 0.0], [0.0, 0.02, 0.0]], dtype=np.float32),
+            "morph/bend_b": np.array([[0.0, 0.0, 0.01], [0.0, 0.0, 0.01], [0.0, 0.0, 0.01]], dtype=np.float32),
+        },
+        whole={"joints": list(rest.names)},
+    )
+    rules = {"rot_helper": {"source": "hinge", "weight": 0.25, "roll": "Z"}}
+    values: dict[str, kata.Geometry | Skeleton | Data] = {
+        "part/arm": part,
+        "skeleton": rest,
+        "drivers": Data(rules),
+        "rig/arm.L": drv_a,
+        "rig_arm_L": drv_b,
+    }
+    out = tmp_path / f"multi_drivers.{ext}"
+    _, report = kata.export_usd(values, path=out)
+    assert not report["losses"]
+
+    back, read = kata.io.external.read(out)
+    assert not read["losses"]
+    assert isinstance(back["drivers"], Data)
+    assert back["drivers"].to_plain() == rules
+    for slot, expected in (("rig/arm.L", drv_a), ("rig_arm_L", drv_b)):
+        got = back[slot]
+        assert isinstance(got, Data)
+        assert got.value == expected.value
+        assert got.arrays.keys() == expected.arrays.keys()
+        for key, arr in expected.arrays.items():
+            np.testing.assert_array_equal(got.arrays[key], arr, strict=True)
+
+    turns = {"hinge": {"z": 45}}
+    before = kata.posed(values, turns=turns)["part/arm"]
+    after = kata.posed(back, turns=turns)["part/arm"]
+    assert isinstance(before, kata.Geometry)
+    assert isinstance(after, kata.Geometry)
+    np.testing.assert_allclose(after.point["position"], before.point["position"], atol=1e-6)
+
+
+def test_usd_explicit_drivers_keeps_pose_driver_slots(tmp_path: Path) -> None:
+    rest = _make_helper_rig()
+    drv, _ = rig.fit_pose_driver(
+        rest,
+        driver_joints=["hinge"],
+        driven_joints=["slide_helper"],
+        morphs=["bend"],
+        samples={"bend": _pose_with_helpers(rest, angle_deg=60, slide_y=0.03, rot_only_deg=0)},
+    )
+    override_rules = {"rot_helper": {"source": "hinge", "weight": 0.5, "roll": "Z"}}
+    values: dict[str, Skeleton | Data] = {
+        "skeleton": rest,
+        "drivers": Data({"rot_helper": {"source": "hinge", "weight": 0.1, "roll": "Z"}}),
+        "rig/arm.L": drv,
+    }
+    out = tmp_path / "explicit_drivers.usdc"
+    _, report = kata.export_usd(values, path=out, drivers=override_rules)
+    assert not report["losses"]
+    back, read = kata.io.external.read(out)
+    assert not read["losses"]
+    assert isinstance(back["drivers"], Data)
+    assert back["drivers"].to_plain() == override_rules
+    assert isinstance(back["rig/arm.L"], Data)
+    assert back["rig/arm.L"].value == drv.value
+
+
+@pytest.mark.parametrize("ext", ["usdz", "usda", "usdc"])
+def test_usd_preserves_chained_pose_driver_order_when_names_are_reversed(
+    tmp_path: Path, ext: Literal["usdz", "usda", "usdc"]
+) -> None:
+    skel = rig.append_chains(
+        chains=[[("root", [0, 0, 0]), ("hinge", [1, 0, 0]), ("help", [1, 0.2, 0]), ("tip", [1, 0.4, 0])]]
+    )
+    bent_a = rig.pose_skeleton(skel, turns={"hinge": {"z": 90}, "help": {"z": 40}})
+    drv_first, _ = rig.fit_pose_driver(skel, driver_joints=["hinge"], driven_joints=["help"], samples={"b": bent_a})
+    bent_b = rig.pose_skeleton(skel, turns={"help": {"z": 40}, "tip": {"z": 60}})
+    drv_second, _ = rig.fit_pose_driver(skel, driver_joints=["help"], driven_joints=["tip"], samples={"b": bent_b})
+    part = kata.Geometry.polygons([[1, 0.4, 0], [1.2, 0.4, 0], [1, 0.6, 0]], [0, 1, 2]).replace(
+        point={
+            "skin_joint": np.full((3, 1), 3, dtype=np.uint16),
+            "skin_weight": np.ones((3, 1), dtype=np.float32),
+        },
+        whole={"joints": list(skel.names)},
+    )
+    # Deliberately name the first stage after the second alphabetically.
+    values: dict[str, kata.Geometry | Skeleton | Data] = {
+        "part/a": part,
+        "skeleton": skel,
+        "z/first": drv_first,
+        "a/second": drv_second,
+    }
+    turns = {"hinge": {"z": 90}}
+    expected = kata.posed(values, turns=turns)["part/a"]
+    reversed_order = {"part/a": part, "skeleton": skel, "a/second": drv_second, "z/first": drv_first}
+    wrong = kata.posed(reversed_order, turns=turns)["part/a"]
+    assert isinstance(expected, kata.Geometry)
+    assert isinstance(wrong, kata.Geometry)
+    assert np.linalg.norm(expected.point["position"] - wrong.point["position"], axis=1).max() > 0.1
+
+    out = tmp_path / f"chained.{ext}"
+    _, report = kata.export_usd(values, path=out)
+    assert not report["losses"]
+    back, read = kata.io.external.read(out)
+    assert not read["losses"]
+    keys = list(back)
+    assert keys.index("z/first") < keys.index("a/second")
+    actual = kata.posed(back, turns=turns)["part/a"]
+    assert isinstance(actual, kata.Geometry)
+    np.testing.assert_allclose(actual.point["position"], expected.point["position"], atol=1e-6)
+
+
+@pytest.mark.parametrize("slot", ["", "part/drv", "image/drv"])
+def test_usd_rejects_reserved_or_empty_pose_driver_slot_on_write(slot: str) -> None:
+    rest = _make_helper_rig()
+    drv = Data({"kind": "pose_driver"})
+    expected = r"reserved slot name.*move it to another slot" if slot else r"invalid pose driver slot name.*non-empty"
+    with pytest.raises(ValueError, match=expected):
+        kata.export_usd({"skeleton": rest, slot: drv})
+
+
+@pytest.mark.parametrize("slot", ["", "skeleton", "mapping", "drivers", "part/drv", "material/drv", "image/drv"])
+def test_write_kinematics_rejects_reserved_or_empty_pose_driver_slot(slot: str) -> None:
+    pxr = load_pxr()
+    stage = Usd.Stage.CreateInMemory()
+    prim = stage.DefinePrim("/Character/Skeleton", "Skeleton")
+    expected = r"reserved slot name.*move it to another slot" if slot else r"invalid pose driver slot name.*non-empty"
+    with pytest.raises(ValueError, match=expected):
+        write_kinematics(pxr, prim, {"pose_drivers": {slot: ({"kind": "pose_driver"}, {})}}, [0], [0])
+
+
+def test_usd_reports_dropped_pose_drivers_when_skeleton_absent() -> None:
+    rest = _make_helper_rig()
+    drv, _ = rig.fit_pose_driver(
+        rest,
+        driver_joints=["hinge"],
+        morphs=["bend"],
+        samples={"bend": _pose_with_helpers(rest, angle_deg=60, slide_y=0.0, rot_only_deg=0)},
+    )
+    tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    _, report = kata.export_usd({"part/tri": tri, "rig/shoulder.L": drv})
+    assert any("rig/shoulder.L" in loss for loss in report["losses"])
+
+
+def test_malformed_usd_pose_driver_drops_only_bad_entry(tmp_path: Path) -> None:
+    rest = _make_helper_rig()
+    good_drv, _ = rig.fit_pose_driver(
+        rest,
+        driver_joints=["hinge"],
+        morphs=["bend"],
+        samples={"bend": _pose_with_helpers(rest, angle_deg=60, slide_y=0.0, rot_only_deg=0)},
+    )
+    out = tmp_path / "corrupt_pose_drivers.usda"
+    tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    kata.export_usd({"part/tri": tri, "skeleton": rest, "rig/good.L": good_drv}, path=out)
+
+    stage = Usd.Stage.Open(str(out))
+    prim = stage.GetPrimAtPath("/Character/Skeleton")
+    # Bad JSON and non-finite JSON constants in both drivers and poseDrivers
+    prim.CreateAttribute("kata:drivers", Sdf.ValueTypeNames.String, custom=True).Set('{"x":NaN}')
+    prim.CreateAttribute("kata:poseDrivers:bad_json", Sdf.ValueTypeNames.String, custom=True).Set("not-json")
+    prim.CreateAttribute("kata:poseDrivers:nan_json", Sdf.ValueTypeNames.String, custom=True).Set(
+        '{"kind":"pose_driver","radius":NaN}'
+    )
+    # Non-string header and non-dict JSON header
+    prim.CreateAttribute("kata:poseDrivers:int_hdr", Sdf.ValueTypeNames.Int, custom=True).Set(7)
+    prim.CreateAttribute("kata:poseDrivers:list_hdr", Sdf.ValueTypeNames.String, custom=True).Set("[1,2]")
+    # Wrong kind in JSON object
+    prim.CreateAttribute("kata:poseDrivers:wrong_kind", Sdf.ValueTypeNames.String, custom=True).Set('{"kind":"other"}')
+    # Relationship instead of attribute, and relationship under a valid header
+    prim.CreateRelationship("kata:poseDrivers:bad_rel", custom=True)
+    prim.CreateAttribute("kata:poseDrivers:rel_arr", Sdf.ValueTypeNames.String, custom=True).Set(
+        '{"kind":"pose_driver"}'
+    )
+    prim.CreateRelationship("kata:poseDrivers:rel_arr:badrel", custom=True)
+    # Extra nested namespace under poseDrivers
+    prim.CreateAttribute("kata:poseDrivers:deep_ns", Sdf.ValueTypeNames.String, custom=True).Set(
+        '{"kind":"pose_driver"}'
+    )
+    prim.CreateAttribute("kata:poseDrivers:deep_ns:a:b", Sdf.ValueTypeNames.DoubleArray, custom=True).Set(
+        Vt.DoubleArray([1.0])
+    )
+    # Duplicate array kata:name inside one pose_driver table
+    prim.CreateAttribute("kata:poseDrivers:dup_arr", Sdf.ValueTypeNames.String, custom=True).Set(
+        '{"kind":"pose_driver"}'
+    )
+    for suffix in ("arr_a", "arr_b"):
+        arr_attr = prim.CreateAttribute(
+            f"kata:poseDrivers:dup_arr:{suffix}", Sdf.ValueTypeNames.DoubleArray, custom=True
+        )
+        arr_attr.Set(Vt.DoubleArray([1.0]))
+        arr_attr.SetCustomDataByKey("kata:shape", Vt.IntArray([1]))
+        arr_attr.SetCustomDataByKey("kata:name", "weights")
+    # Non-finite float array under poseDrivers
+    prim.CreateAttribute("kata:poseDrivers:nan_arr", Sdf.ValueTypeNames.String, custom=True).Set(
+        '{"kind":"pose_driver"}'
+    )
+    nan_attr = prim.CreateAttribute("kata:poseDrivers:nan_arr:weights", Sdf.ValueTypeNames.DoubleArray, custom=True)
+    nan_attr.Set(Vt.DoubleArray([np.nan]))
+    nan_attr.SetCustomDataByKey("kata:shape", Vt.IntArray([1]))
+    # Orphan array without header
+    orphan = prim.CreateAttribute("kata:poseDrivers:orphan:weights", Sdf.ValueTypeNames.DoubleArray, custom=True)
+    orphan.Set(Vt.DoubleArray([1.0]))
+    orphan.SetCustomDataByKey("kata:shape", Vt.IntArray([1]))
+    # Collides with existing mesh slot part/tri
+    collide = prim.CreateAttribute("kata:poseDrivers:collide", Sdf.ValueTypeNames.String, custom=True)
+    collide.Set('{"kind":"pose_driver"}')
+    collide.SetCustomDataByKey("kata:name", "part/tri")
+    # Empty custom name
+    empty = prim.CreateAttribute("kata:poseDrivers:empty_name", Sdf.ValueTypeNames.String, custom=True)
+    empty.Set('{"kind":"pose_driver"}')
+    empty.SetCustomDataByKey("kata:name", "")
+    # Invalid kata:order customData
+    bad_order = prim.CreateAttribute("kata:poseDrivers:bad_order", Sdf.ValueTypeNames.String, custom=True)
+    bad_order.Set('{"kind":"pose_driver"}')
+    bad_order.SetCustomDataByKey("kata:order", -1)
+    # Duplicate slot name
+    dup = prim.CreateAttribute("kata:poseDrivers:zzz_dup", Sdf.ValueTypeNames.String, custom=True)
+    dup.Set('{"kind":"pose_driver"}')
+    dup.SetCustomDataByKey("kata:name", "rig/good.L")
+    stage.GetRootLayer().Save()
+
+    back, report = kata.io.external.read(out)
+    assert set(back) == {"part/tri", "skeleton", "rig/good.L"}
+    assert isinstance(back["part/tri"], kata.Geometry)
+    assert isinstance(back["rig/good.L"], Data)
+    assert back["rig/good.L"].value == good_drv.value
+    losses = "\n".join(report["losses"])
+    for needle in (
+        "kata:drivers",
+        "bad_json",
+        "nan_json",
+        "int_hdr",
+        "list_hdr",
+        "wrong_kind",
+        "bad_rel",
+        "rel_arr",
+        "deep_ns",
+        "dup_arr",
+        "nan_arr",
+        "orphan",
+        "collide",
+        "empty_name",
+        "bad_order",
+        "zzz_dup",
+    ):
+        assert needle in losses
