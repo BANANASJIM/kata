@@ -36,3 +36,19 @@ Both rows share the camera, the light and the scale. In the third row red is onl
 - `kata.sheet({"ref": ref, "mine": new}, since={"mine": old})` goes close to what changed.
 - If the same place is still wrong after two tries, change the method, or write it down as a limit.
 - Stop when you cannot see the difference at normal size.
+
+## Pick the front sheet
+
+For a double wall or an inverted outline, rank the separate pieces by projected area facing the camera. Give the direction from the surface toward the eye. Keep the same seam option when extracting the winner. The example assumes that the wanted sheet faces +Z and you have already isolated the candidate parts.
+
+```python
+from kata.algorithms import mesh
+
+parts = mesh.pieces(ref, split_seams=True, toward=[0, 0, 1])
+front = [p for p in parts if p["front_m2"] > p["back_m2"]]
+if front:
+    best = max(front, key=lambda p: p["front_m2"])
+    sheet, _ = mesh.extract_faces(ref, split_seams=True, pieces=best["piece"])
+```
+
+`area_m2` measures the whole surface. `front_m2` and `back_m2` use triangle winding and projected area, so dense tessellation and edited shading normals do not give a sheet extra votes. Projections include hidden faces. Use `mesh.ray_hits` to resolve occlusion between forward-facing layers. Closed shells can balance in both directions.
