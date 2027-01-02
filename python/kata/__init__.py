@@ -7,7 +7,10 @@ algorithms; each is also a plain function.
 
 from __future__ import annotations
 
+import ast as _ast
 import functools as _functools
+import importlib as _importlib
+import importlib.util as _importlib_util
 import inspect as _inspect
 import json as _json
 import re as _re
@@ -25,7 +28,6 @@ from kata import inspect as _inspect_mod
 from kata import search as _search
 from kata.core import algorithm, evaluate, events, receipt
 from kata.core import store as _store
-from kata.core import value as _value
 from kata.core.algorithm import QUERIES, TABLE, Algorithm
 from kata.core.asset import Asset, Library
 from kata.core.character import At, Character, Live
@@ -649,71 +651,166 @@ def _spec_id(id: str, version: int | None, library: Library | None) -> dict[str,
     return _spec_by_words(id, version, library)
 
 
-def _collect_target_aliases(target: Any, shared: dict[str, Any]) -> dict[str, list[_typing.TypeAliasType]]:
-    mod = _sys.modules.get(getattr(target, "__module__", ""))
-    globalns = getattr(target, "__globals__", None) or (vars(mod) if mod is not None else {})
-    lookup = {**shared, **globalns}
-    found: dict[str, list[_typing.TypeAliasType]] = {}
-    seen: set[object] = set()
-    try:
-        hints = _typing.get_type_hints(target, globalns=lookup, include_extras=True)
-    except (NameError, TypeError, AttributeError):
-        anns = getattr(target, "__annotations__", None)
-        if not isinstance(anns, dict):
-            return found
-        for raw in anns.values():
-            candidates = (
-                [lookup.get(token) for token in _re.findall(r"\b[A-Za-z_]\w*\b", raw)]
-                if isinstance(raw, str)
-                else [raw]
-            )
-            for candidate in candidates:
-                if isinstance(candidate, _typing.TypeAliasType):
-                    algorithm.collect_type_aliases(candidate, found, seen, globalns=lookup)
-        return found
-    for hint in hints.values():
-        algorithm.collect_type_aliases(hint, found, seen, globalns=lookup)
-    return found
+class _SourceAlias:
+    """A PEP 695 type alias read from module AST when declared under `if TYPE_CHECKING:` or referencing it."""
+
+    def __init__(self, module: str, name: str, expr: str) -> None:
+        self.module = module
+        self.name = name
+        self.expr = expr
+
+
+def _is_type_checking_guard(test: _ast.expr) -> bool:
+    return (isinstance(test, _ast.Name) and test.id == "TYPE_CHECKING") or (
+        isinstance(test, _ast.Attribute) and test.attr == "TYPE_CHECKING"
+    )
 
 
 @_functools.cache
-def _api_type_aliases() -> dict[str, dict[_typing.TypeAliasType, list[str]]]:
-    """Cached PEP 695 type aliases referenced by top-level API targets."""
-    shared: dict[str, Any] = {
-        "Callable": _abc.Callable,
-        "Collection": _abc.Collection,
-        "Iterable": _abc.Iterable,
-        "Mapping": _abc.Mapping,
-        "MutableMapping": _abc.MutableMapping,
-        "Sequence": _abc.Sequence,
-        "Algorithm": Algorithm,
-        "Asset": Asset,
-        "Character": Character,
-        "Data": Data,
-        "Geometry": Geometry,
-        "Image": Image,
-        "Library": Library,
-        "Picture": Picture,
-        "Query": algorithm.Query,
-        "Receipt": Receipt,
-        "Recipe": Recipe,
-        "Sheet": Sheet,
-        "Skeleton": Skeleton,
-        "Step": Step,
-        "Use": Use,
-        "Value": _value.Value,
-    }
-    by_name: dict[str, dict[_typing.TypeAliasType, list[str]]] = {}
+def _module_ast(mod_name: str) -> _ast.Module | None:
+    mod = _sys.modules.get(mod_name)
+    origin = getattr(mod, "__file__", None) if mod is not None else None
+    if not origin or not (mod_name == "kata" or mod_name.startswith("kata.")):
+        return None
+    return _ast.parse(Path(origin).read_text(encoding="utf-8"))
+
+
+@_functools.cache
+def _source_type_alias(mod_name: str, alias_name: str) -> str | None:
+    tree = _module_ast(mod_name)
+    if tree is None:
+        return None
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.TypeAlias) and node.name.id == alias_name:
+            return algorithm.short_names(_ast.unparse(node.value))
+    return None
+
+
+def _import_type_checking_stmt(stmt: _ast.stmt, mod_name: str, package: str, found: dict[str, Any]) -> None:
+    if isinstance(stmt, _ast.Import):
+        for alias in stmt.names:
+            found[alias.asname or alias.name.split(".", 1)[0]] = _importlib.import_module(alias.name)
+    elif isinstance(stmt, _ast.ImportFrom):
+        target_name = _importlib_util.resolve_name("." * stmt.level + (stmt.module or ""), package)
+        target_mod = _importlib.import_module(target_name)
+        for alias in stmt.names:
+            key = alias.asname or alias.name
+            if hasattr(target_mod, alias.name):
+                found[key] = getattr(target_mod, alias.name)
+            elif (nested := _module_type_checking(target_mod.__name__).get(alias.name)) is not None:
+                found[key] = nested
+    elif isinstance(stmt, _ast.TypeAlias):
+        found[stmt.name.id] = _SourceAlias(mod_name, stmt.name.id, algorithm.short_names(_ast.unparse(stmt.value)))
+
+
+@_functools.cache
+def _module_type_checking(mod_name: str) -> dict[str, Any]:
+    """Imports and type aliases declared inside `if TYPE_CHECKING:` blocks of a loaded Kata module."""
+    tree = _module_ast(mod_name)
+    mod = _sys.modules.get(mod_name)
+    if tree is None or mod is None:
+        return {}
+    package = getattr(mod, "__package__", "") or mod_name
+    found: dict[str, Any] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, _ast.If) and _is_type_checking_guard(stmt.test):
+            for item in stmt.body:
+                _import_type_checking_stmt(item, mod_name, package, found)
+    return found
+
+
+def _resolve_ast_ref(node: _ast.AST, ns: Mapping[str, Any]) -> tuple[str, Any, str] | None:
+    if isinstance(node, _ast.Name):
+        if node.id in ns:
+            val = ns[node.id]
+            return node.id, val, getattr(val, "__module__", "")
+        return None
+    if isinstance(node, _ast.Attribute):
+        parent = _resolve_ast_ref(node.value, ns)
+        if parent is None:
+            return None
+        owner = parent[1]
+        if hasattr(owner, node.attr):
+            owner_mod = getattr(owner, "__name__", "") or getattr(owner, "__module__", "")
+            return node.attr, getattr(owner, node.attr), owner_mod
+    return None
+
+
+def _describe_api_type(val: Any, owner_mod: str) -> tuple[object, dict[str, Any]] | None:
+    described: tuple[object, dict[str, Any]] | None = None
+    if isinstance(val, _SourceAlias):
+        described = ((val.module, val.name), {"type": val.expr})
+    elif _typing.is_typeddict(val):
+        described = (val, algorithm.describe_typeddict(val, globalns=_module_type_checking(val.__module__)))
+    elif isinstance(val, _typing.TypeAliasType) and algorithm._expandable_alias(val):  # noqa: SLF001
+        try:
+            described = (val, algorithm.describe_type_alias(val))
+        except NameError:
+            if expr := _source_type_alias(val.__module__, val.__name__):
+                described = (val, {"type": expr})
+    elif owner_mod.startswith("kata.") and _typing.get_origin(val) is Literal:
+        described = (
+            (owner_mod, val),
+            {"type": algorithm.format_annotation(val), "options": list(_typing.get_args(val))},
+        )
+    return described
+
+
+def _signature_type_refs(target: Any) -> list[tuple[str, Any, str]]:
+    mod_name = getattr(target, "__module__", "")
+    mod = _sys.modules.get(mod_name)
+    runtime_ns = getattr(target, "__globals__", None) or (vars(mod) if mod is not None else {})
+    ns = {**_module_type_checking(mod_name), **runtime_ns}
+    try:
+        sig = _inspect.signature(target)
+    except (ValueError, TypeError):
+        return []
+    annotations = [param.annotation for param in sig.parameters.values() if param.annotation is not param.empty]
+    if sig.return_annotation is not sig.empty:
+        annotations.append(sig.return_annotation)
+    refs: list[tuple[str, Any, str]] = []
+    for ann in annotations:
+        if isinstance(ann, str):
+            refs.extend(
+                resolved
+                for node in _ast.walk(_ast.parse(ann, mode="eval"))
+                if isinstance(node, _ast.Name | _ast.Attribute) and (resolved := _resolve_ast_ref(node, ns))
+            )
+        else:
+            found: dict[str, list[_typing.TypeAliasType]] = {}
+            algorithm.collect_type_aliases(ann, found, set(), globalns=ns)
+            for alias_name, aliases in found.items():
+                refs.extend((alias_name, alias, alias.__module__ or "") for alias in aliases)
+            if _typing.is_typeddict(ann):
+                refs.append((ann.__name__, ann, ann.__module__))
+    return refs
+
+
+@_functools.cache
+def _api_types() -> dict[str, dict[object, tuple[dict[str, Any], list[str]]]]:
+    """Cached TypedDicts and type aliases referenced directly in top-level API signatures."""
+    by_name: dict[str, dict[object, tuple[dict[str, Any], list[str]]]] = {}
     for api_name, obj, _ in _all_api_targets():
-        for alias_name, aliases in _collect_target_aliases(_api_doc_target(obj), shared).items():
-            for alias in aliases:
-                by_name.setdefault(alias_name, {}).setdefault(alias, []).append(api_name)
+        seen_keys: set[tuple[str, object]] = set()
+        for ref_name, val, owner_mod in _signature_type_refs(_api_doc_target(obj)):
+            described = _describe_api_type(val, owner_mod)
+            if described is None:
+                continue
+            key, info = described
+            if (ref_name, key) in seen_keys:
+                continue
+            seen_keys.add((ref_name, key))
+            bucket = by_name.setdefault(ref_name, {})
+            if key not in bucket:
+                bucket[key] = (info, [api_name])
+            else:
+                bucket[key][1].append(api_name)
     return by_name
 
 
 def _spec_type_alias(name: str) -> dict[str, Any] | None:
-    """The expanded type of a PEP 695 type alias used by built-in tools or top-level API, such as `Chain`."""
-    by_alias: dict[_typing.TypeAliasType, list[str]] = {}
+    """The expanded type of a type alias or API type used by built-in tools or top-level API, such as `Chain`."""
+    entries: dict[object, tuple[dict[str, Any], list[str]]] = {}
     for tool, entry in sorted(_catalog().items()):
         found: dict[str, list[_typing.TypeAliasType]] = {}
         seen: set[object] = set()
@@ -721,15 +818,21 @@ def _spec_type_alias(name: str) -> dict[str, Any] | None:
         for hint in entry._type_hints.values():  # noqa: SLF001
             algorithm.collect_type_aliases(hint, found, seen, globalns=globalns)
         for alias in found.get(name, ()):
-            by_alias.setdefault(alias, []).append(tool)
-    for alias, api_names in _api_type_aliases().get(name, {}).items():
-        by_alias.setdefault(alias, []).extend(api_names)
-    if not by_alias:
+            if alias not in entries:
+                entries[alias] = (algorithm.describe_type_alias(alias), [tool])
+            else:
+                entries[alias][1].append(tool)
+    for key, (info, api_names) in _api_types().get(name, {}).items():
+        if key not in entries:
+            entries[key] = (info, list(api_names))
+        else:
+            entries[key][1].extend(api_names)
+    if not entries:
         return None
-    if len(by_alias) == 1:
-        alias, used_by = next(iter(by_alias.items()))
-        return {"name": name, "kind": "type", **algorithm.describe_type_alias(alias), "used_by": used_by}
-    definitions = [{**algorithm.describe_type_alias(alias), "used_by": used_by} for alias, used_by in by_alias.items()]
+    if len(entries) == 1:
+        info, used_by = next(iter(entries.values()))
+        return {"name": name, "kind": "type", **info, "used_by": used_by}
+    definitions = [{**info, "used_by": used_by} for info, used_by in entries.values()]
     return {"name": name, "kind": "type", "definitions": definitions}
 
 

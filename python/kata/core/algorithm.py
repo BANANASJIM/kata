@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from kata.core import code, value
 from kata.core.arguments import Constraint, Length, Range
@@ -30,7 +30,10 @@ class PointRows(dict[int, int]):
         self.output = output
 
 
-type PointSources = Callable[[Mapping[str, Any], Mapping[str, Any], PointRows], Mapping[str, set[int]]]
+type PointSources = Annotated[
+    Callable[[Mapping[str, Any], Mapping[str, Any], PointRows], Mapping[str, set[int]]],
+    "Maps each output row in `PointRows` to the input point IDs that made it, for `Character.trace`.",
+]
 
 TABLE: dict[tuple[str, int], Algorithm] = {}
 QUERIES: dict[str, Query] = {}
@@ -39,12 +42,12 @@ VALUES = tuple(value.KINDS.values())
 
 
 def _expand_alias(
-    hint: Any, seen: frozenset[typing.TypeAliasType] = frozenset()
+    hint: Any, seen: frozenset[typing.TypeAliasType] = frozenset(), *, only_expandable: bool = True
 ) -> tuple[Any, frozenset[typing.TypeAliasType]]:
-    """Bind expandable generic aliases before inspecting the annotations inside them."""
+    """Bind generic aliases before inspecting the annotations inside them."""
     while (
         isinstance(origin := typing.get_origin(hint), typing.TypeAliasType)
-        and _expandable_alias(origin)
+        and (not only_expandable or _expandable_alias(origin))
         and origin not in seen
     ):
         seen = seen | {origin}
@@ -77,7 +80,7 @@ def _plain(hint: Any) -> Any:
 
 
 def _flatten_hint(hint: Any, seen: frozenset[typing.TypeAliasType] = frozenset()) -> tuple[Any, ...]:
-    return tuple(branch for branch, _ in _union_branches(hint, seen))
+    return tuple(branch for branch, _ in _union_branches(hint, seen, only_expandable=False))
 
 
 _SEQUENCE_ORIGINS = (Sequence, Iterable, list, tuple)
@@ -114,25 +117,25 @@ def _expandable_alias(alias: typing.TypeAliasType) -> bool:
 
 
 def _union_branches(
-    hint: Any, seen: frozenset[typing.TypeAliasType]
+    hint: Any, seen: frozenset[typing.TypeAliasType], *, only_expandable: bool = True
 ) -> Iterable[tuple[Any, frozenset[typing.TypeAliasType]]]:
     if typing.get_origin(hint) is typing.Annotated:
-        yield from _union_branches(_plain(hint), seen)
+        yield from _union_branches(_plain(hint), seen, only_expandable=only_expandable)
         return
     if (
         isinstance(origin := typing.get_origin(hint), typing.TypeAliasType)
-        and _expandable_alias(origin)
+        and (not only_expandable or _expandable_alias(origin))
         and origin not in seen
     ):
-        expanded, next_seen = _expand_alias(hint, seen)
-        yield from _union_branches(expanded, next_seen)
+        expanded, next_seen = _expand_alias(hint, seen, only_expandable=only_expandable)
+        yield from _union_branches(expanded, next_seen, only_expandable=only_expandable)
         return
-    if isinstance(hint, typing.TypeAliasType) and _expandable_alias(hint) and hint not in seen:
-        yield from _union_branches(hint.__value__, seen | {hint})
+    if isinstance(hint, typing.TypeAliasType) and (not only_expandable or _expandable_alias(hint)) and hint not in seen:
+        yield from _union_branches(hint.__value__, seen | {hint}, only_expandable=only_expandable)
         return
     if isinstance(hint, types.UnionType) or typing.get_origin(hint) is typing.Union:
         for arg in typing.get_args(hint):
-            yield from _union_branches(arg, seen)
+            yield from _union_branches(arg, seen, only_expandable=only_expandable)
         return
     yield hint, seen
 
@@ -290,7 +293,9 @@ def _typeddict_lineage(hint: type) -> list[type]:
 def _typeddict_hints(hint: type, fallback: dict[str, Any] | None) -> dict[str, Any]:
     lineage = _typeddict_lineage(hint)
     if len(lineage) <= 1:
-        return typing.get_type_hints(hint, globalns=_type_hint_globals(hint, fallback), include_extras=True)
+        return typing.get_type_hints(
+            hint, globalns=_type_hint_globals(hint, fallback), localns=fallback, include_extras=True
+        )
     resolved: dict[str, Any] = {}
     raw_seen: dict[str, Any] = {}
     for cls in lineage:
@@ -305,7 +310,9 @@ def _typeddict_hints(hint: type, fallback: dict[str, Any] | None) -> dict[str, A
         if own:
             holder = types.SimpleNamespace(__annotations__=own)
             resolved.update(
-                typing.get_type_hints(holder, globalns=_type_hint_globals(cls, fallback), include_extras=True)
+                typing.get_type_hints(
+                    holder, globalns=_type_hint_globals(cls, fallback), localns=fallback, include_extras=True
+                )
             )
             raw_seen.update(own)
     return resolved
@@ -379,7 +386,7 @@ def _record_branch(
 def _alternative_kind(branch: Any) -> type | None:
     kind = typing.get_origin(branch) or branch
     if isinstance(kind, typing.TypeAliasType):
-        return None if _expandable_alias(kind) else object
+        return None
     if typing.is_typeddict(kind):
         return Mapping
     if kind is Any:
@@ -397,7 +404,7 @@ def _field_rules(
     literals = []
     others = []
     optional = False
-    for branch, branch_seen in _union_branches(hint, seen_aliases):
+    for branch, branch_seen in _union_branches(hint, seen_aliases, only_expandable=False):
         if branch is types.NoneType:
             optional = True
         elif typing.get_origin(branch) is typing.Literal:
@@ -598,13 +605,36 @@ def collect_type_aliases(
         collect_type_aliases(arg, aliases, seen, globalns=globalns)
 
 
+def _alias_doc(body: Any) -> str | None:
+    if typing.get_origin(body) is typing.Annotated:
+        docs = [item for item in typing.get_args(body)[1:] if isinstance(item, str)]
+        if docs:
+            return inspect.cleandoc(" ".join(docs))
+    return None
+
+
+def describe_typeddict(cls: type, *, globalns: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Describe a `TypedDict` with its `doc` and `fields` for `kata.spec(<TypeName>)`."""
+    schemas: dict[str, dict[str, Any]] = {}
+    docs: dict[str, str] = {}
+    _collect_typeddict_fields(cls, schemas, {cls}, docs, globalns)
+    out: dict[str, Any] = {}
+    if doc := docs.get(cls.__name__):
+        out["doc"] = doc
+    out["fields"] = schemas[cls.__name__]
+    return out
+
+
 def describe_type_alias(alias: typing.TypeAliasType) -> dict[str, Any]:
-    """Expand a `TypeAliasType` and include any constraints or `TypedDict` schemas it references."""
+    """Expand a `TypeAliasType` and include any doc, constraints, or `TypedDict` schemas it references."""
     body = alias.__value__
     schemas: dict[str, dict[str, Any]] = {}
     docs: dict[str, str] = {}
     _collect_typeddict_schemas(body, schemas, {alias}, docs, globalns=_type_hint_globals(alias, None))
-    out: dict[str, Any] = {"type": format_annotation(alias)}
+    out: dict[str, Any] = {}
+    if doc := _alias_doc(body):
+        out["doc"] = doc
+    out["type"] = format_annotation(alias)
     if alias.__type_params__:
         out["type_params"] = [param.__name__ for param in alias.__type_params__]
     elif rule := _constraint(body):

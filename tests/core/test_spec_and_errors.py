@@ -581,21 +581,42 @@ def test_spec_expands_type_aliases_and_resolves_alias_names() -> None:
     assert pose_schemas["Reach"]["orient"]["type"] == "Turn | Sequence[float]"
     assert pose_schemas["Turn"]["axis"]["type"] == "Sequence[float] | Literal['x', 'y', 'z']"
 
+
+def test_spec_resolves_type_aliases_and_api_types() -> None:
     chain_spec = kata.spec("Chain")
     assert chain_spec["kind"] == "type"
     assert chain_spec["type"] == "str | Sequence[int | str]"
+    assert "stable point IDs" in chain_spec["doc"]
     assert "topology.bevel" in chain_spec["used_by"]
 
     edges_spec = kata.spec("Edges")
     assert edges_spec["kind"] == "type"
     assert edges_spec["type"] == "str | Sequence[tuple[int, int] | str]"
+    assert "stable point-ID pairs" in edges_spec["doc"]
     assert "topology.crease" in edges_spec["used_by"]
 
-    for alias_name in ("Faces", "Point", "Ring", "SeamSelection", "LimitProfiles", "CompareMode", "PointSources"):
+    for alias_name in ("Edge", "Faces", "Point", "Ring", "PointSources"):
+        info = kata.spec(alias_name)
+        assert info["kind"] == "type", alias_name
+        assert info.get("doc"), alias_name
+        assert info["used_by"], info
+
+    for alias_name in ("SeamSelection", "LimitProfiles", "CompareMode", "Given", "StepSpec"):
         info = kata.spec(alias_name)
         assert info["kind"] == "type", alias_name
         assert alias_name not in info["type"], info
         assert info["used_by"], info
+
+    row_settings = kata.spec("RowSettings")
+    assert row_settings["kind"] == "type"
+    assert row_settings["doc"]
+    assert {"origin", "scale", "clip"} <= set(row_settings["fields"])
+    assert "kata.sheet" in row_settings["used_by"]
+
+    fp_type = kata.spec("FirstPersonType")
+    assert fp_type["kind"] == "type"
+    assert set(fp_type["options"]) == {"auto", "both", "thirdPersonOnly", "firstPersonOnly"}
+    assert {"kata.export", "kata.export_vrm"} <= set(fp_type["used_by"])
 
     mixes_spec = kata.spec("Mixes")
     assert mixes_spec["kind"] == "type"
@@ -641,6 +662,15 @@ def test_spec_handles_recursive_generic_and_external_type_aliases() -> None:
     assert "_AnyShape" not in params["arr"]["type"]
     gen_desc = kata.algorithm.describe_type_alias(_RecursiveGeneric)
     assert gen_desc["type_params"] == ["T"]
+
+    quad = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2, 3]], 4)
+    with pytest.raises(TypeError, match=r"curves\['a'\]"):
+        surface.surface_loft({"a": 3}, ["a", "b"], columns=[0.0, 0.5], rows=[0.0, 1.0])
+    with pytest.raises(TypeError, match=r"curves\['rail'\]"):
+        surface.surface_sweep({"rail": 3}, "rail", ["a"], columns=[0.0, 1.0], rows=[0.0, 1.0])
+    for bad in (3.5, object()):
+        with pytest.raises(TypeError, match=r"parameter 'at' of 'subd_measure'"):
+            surface.subd_measure(quad, at=bad)  # type: ignore[arg-type]
 
 
 def test_brief_truncation_avoids_dangling_colon_and_keeps_slides_searchable() -> None:
