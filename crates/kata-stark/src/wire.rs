@@ -121,7 +121,7 @@ fn encode_body(w: &mut Writer, b: &Body) {
     }
 }
 
-pub fn encode(problem: &Problem, config: &Config, codegen: &Path, output: &Path) -> Vec<u8> {
+pub fn encode(problem: &Problem, config: &Config, energies: &Path, output: &Path) -> Vec<u8> {
     let mut w = Writer(vec![]);
     w.u32(MAGIC);
     w.u32(VERSION);
@@ -137,7 +137,7 @@ pub fn encode(problem: &Problem, config: &Config, codegen: &Path, output: &Path)
     w.f64(problem.contact.friction_stick_slide_threshold);
     w.u8(problem.contact.triangle_point_enabled.into());
     w.u8(problem.contact.edge_edge_enabled.into());
-    w.text(codegen);
+    w.text(energies);
     w.text(output);
     w.len(problem.bodies.len());
     for b in &problem.bodies {

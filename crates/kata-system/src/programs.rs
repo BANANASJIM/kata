@@ -7,9 +7,6 @@ use std::{
 /// The library that an NVIDIA driver installs.
 pub const CUDA: &str = if cfg!(windows) { "nvcuda.dll" } else { "libcuda.so.1" };
 
-/// How the name of a library ends that a program compiles and loads itself. macOS has `.so` for these too.
-pub const LOADED_LIBRARY: &str = if cfg!(windows) { ".dll" } else { ".so" };
-
 /// A program by its name or its path, without the ending that Windows adds.
 pub fn find(name: impl AsRef<OsStr>) -> Option<PathBuf> {
     which::which(name).ok()

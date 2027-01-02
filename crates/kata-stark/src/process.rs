@@ -1,8 +1,7 @@
 //! Finding and running the helper program.
-use crate::{COMMIT, codegen};
 use kata_physics::{Config, Error};
 use kata_system::{files, process, programs};
-use std::{env, ffi::OsString, fs, path::PathBuf, time::Duration};
+use std::{env, ffi::OsString, path::PathBuf, time::Duration};
 
 const TAIL_LINES: usize = 20;
 /// The helper never writes back, so a failed solve leaves the caller's start as it was.
@@ -28,36 +27,24 @@ fn find(helper: Option<OsString>) -> Result<PathBuf, String> {
 
 pub struct Run {
     helper: PathBuf,
-    pub codegen: PathBuf,
-    pub output: PathBuf,
-    _scratch: files::TempDir,
+    /// Stark's compiled energies, which the build puts beside the helper.
+    pub energies: PathBuf,
+    pub output: files::TempDir,
 }
 
 impl Run {
     pub fn prepare() -> Result<Self, Error> {
         let helper = helper().map_err(Error::Unavailable)?;
-        compiler()?;
-        let cache = files::cache_dir()
-            .ok_or_else(|| Error::Unavailable("no home folder to keep Stark's compiled energy cache in".into()))?
-            .join("stark")
-            .join(format!("{COMMIT}-{}", &codegen::STAMP[..16]));
-        let codegen = cache.join("codegen");
-        fs::create_dir_all(&codegen)
-            .map_err(|e| Error::Unavailable(format!("cannot create {}: {e}", codegen.display())))?;
-        let scratch = files::temporary_folder(&cache)
-            .map_err(|e| Error::Unavailable(format!("cannot create a run folder in {}: {e}", cache.display())))?;
         Ok(Self {
+            energies: helper.with_file_name("energies"),
+            output: files::temporary_folder()
+                .map_err(|e| Error::Unavailable(format!("cannot create a temporary folder: {e}")))?,
             helper,
-            codegen,
-            output: scratch.path().to_path_buf(),
-            _scratch: scratch,
         })
     }
 
     pub fn execute(&self, request: &[u8], config: &Config) -> Result<Vec<u8>, Error> {
         config.validate()?;
-        let cache_error = |e| Error::Unavailable(format!("Stark code cache {}: {e}", self.codegen.display()));
-        let guard = codegen::begin(&self.codegen).map_err(cache_error)?;
         let output = process::run(
             &self.helper,
             &[],
@@ -86,7 +73,6 @@ impl Run {
                 tail(&log)
             )));
         }
-        codegen::finish(&self.codegen, guard).map_err(cache_error)?;
         Ok(output.stdout)
     }
 }
@@ -110,23 +96,6 @@ fn tail(log: &str) -> String {
     lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n")
 }
 
-// SymX, inside Stark, compiles its energy code with this compiler on first use and caches the result.
-fn compiler() -> Result<(), Error> {
-    let named = env::var_os("CXX");
-    if named.into_iter().any(|c| programs::find(c).is_some())
-        || ["g++", "clang++", "c++"]
-            .into_iter()
-            .any(|c| programs::find(c).is_some())
-    {
-        return Ok(());
-    }
-    Err(Error::Unavailable(
-        "no C++ compiler found: Stark compiles its energy code on first use (cached per Stark version). \
-         Install g++ or set CXX"
-            .into(),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,12 +108,10 @@ mod tests {
 
     #[test]
     fn a_time_limit_that_is_not_a_time_is_refused() {
-        let dir = files::temporary_folder(&env::temp_dir()).expect("temporary folder");
         let run = Run {
-            helper: dir.path().into(),
-            codegen: dir.path().into(),
-            output: dir.path().into(),
-            _scratch: dir,
+            helper: PathBuf::new(),
+            energies: PathBuf::new(),
+            output: files::temporary_folder().expect("temporary folder"),
         };
         for (timeout_s, drain_s) in [
             (0.0, 1.0),

@@ -8,6 +8,8 @@
 #include <limits>
 #include <stdexcept>
 #include <set>
+#include <string_view>
+#include <thread>
 #include <unistd.h>
 
 #include <stark>
@@ -18,6 +20,21 @@
 #include "sweep.h"
 
 namespace {
+// One point held where it is. Stark compiles all energies before it solves anything, whether they are used or not.
+kata::Request one_point(const std::string& folder) {
+    kata::Body body;
+    body.kind = kata::Kind::Soft;
+    body.rest = body.start = body.target = {Eigen::Vector3d::Zero()};
+    body.guide = 1.0;
+    kata::Request r;
+    r.codegen_directory = r.output_directory = folder;
+    r.bodies = {body};
+    r.tolerance_n = 1.0;
+    r.iterations = r.attempts = r.halvings = 1;
+    r.threads = (int)std::max(1u, std::thread::hardware_concurrency());
+    return r;
+}
+
 int invalid_request(const std::exception& error) {
     std::cerr << "kata-stark: " << error.what() << std::endl;
     return 2;
@@ -247,14 +264,16 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
 }
 } // namespace
 
-int main() {
+// `kata-stark --energies FOLDER` compiles what every other run loads from there.
+int main(int argc, char** argv) {
+    const bool compile = argc == 3 && std::string_view(argv[1]) == "--energies";
     // Keep the real stdout for the reply and send everything Stark prints to stderr.
     std::FILE* reply_stream = fdopen(dup(STDOUT_FILENO), "wb");
     dup2(STDERR_FILENO, STDOUT_FILENO);
 
     kata::Request r;
     try {
-        r = kata::read_request(stdin);
+        r = compile ? one_point(argv[2]) : kata::read_request(stdin);
     } catch (const std::exception& e) {
         return invalid_request(e);
     }
@@ -350,6 +369,9 @@ int main() {
     }
     reply.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 
+    if (compile) {
+        return reply.converged ? 0 : 1;
+    }
     for (const auto& set : built.sets) {
         std::vector<Eigen::Vector3d> x(set.size());
         for (int i = 0; i < set.size(); i++) {

@@ -2,7 +2,6 @@
 //!
 //! Stark ends its process on many errors, so it runs as the `kata-stark` program and a failure there
 //! becomes a [`kata_physics::Error`] here instead of taking the caller down.
-mod codegen;
 mod contact;
 mod continuation;
 mod process;
@@ -44,7 +43,7 @@ impl Solver for Stark {
 
 fn solve_once(problem: &Problem, config: &Config) -> Result<wire::Attempt, Error> {
     let run = process::Run::prepare()?;
-    let bytes = wire::encode(problem, config, &run.codegen, &run.output);
+    let bytes = wire::encode(problem, config, &run.energies, run.output.path());
     let reply = run.execute(&bytes, config)?;
     wire::decode(&reply, problem)
 }

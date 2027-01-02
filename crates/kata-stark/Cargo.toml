@@ -22,12 +22,10 @@ serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 serde_json.workspace = true
 
 [build-dependencies]
 cmake = { version = "0.1", optional = true }
-sha2.workspace = true
 
 [lints]
 workspace = true

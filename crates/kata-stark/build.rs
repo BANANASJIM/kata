@@ -1,34 +1,7 @@
-use sha2::{Digest, Sha256};
 use std::{
-    fmt::Write,
     path::{Path, PathBuf},
     process::Command,
 };
-
-fn energies_stamp() -> String {
-    let digest = Sha256::new()
-        .chain_update(include_bytes!("cpp/energies.cpp"))
-        .chain_update([0])
-        .chain_update(include_bytes!("cpp/energies.h"))
-        .chain_update([0])
-        .chain_update(include_bytes!("cpp/hinges.cpp"))
-        .chain_update([0])
-        .chain_update(include_bytes!("cpp/slides.cpp"))
-        .chain_update([0])
-        .chain_update(include_bytes!("cpp/slides.h"))
-        .chain_update([0])
-        .chain_update(include_bytes!("cpp/main.cpp"))
-        .chain_update([0])
-        .chain_update(include_bytes!("cpp/protocol.h"))
-        .chain_update([0])
-        .chain_update(include_bytes!("cpp/protocol.cpp"))
-        .finalize();
-    let mut stamp = String::new();
-    for byte in digest {
-        let _ = write!(stamp, "{byte:02x}");
-    }
-    stamp
-}
 
 fn vendored(name: &str) -> PathBuf {
     // Not canonicalize(): on Windows it gives a path that the compiler cannot open.
@@ -45,7 +18,6 @@ fn vendored(name: &str) -> PathBuf {
 fn main() {
     let stark = vendored("stark");
     println!("cargo:rerun-if-changed=cpp");
-    println!("cargo:rustc-env=KATA_STARK_ENERGIES_STAMP={}", energies_stamp());
     println!("cargo:rerun-if-changed={}", stark.join("stark").display());
     let head = Command::new("git")
         .arg("-C")

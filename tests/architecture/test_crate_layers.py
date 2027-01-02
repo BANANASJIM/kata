@@ -58,7 +58,6 @@ ADAPTER_ALLOWLIST: dict[str, set[str]] = {
     "resvg": {"kata-lib"},
     "fastnoise-lite": {"kata-lib"},
     "nalgebra": {"kata-kernel"},
-    "etcetera": {"kata-system"},
     "process-wrap": {"kata-system"},
     "which": {"kata-system"},
     "pyo3": {"kata-py"},
