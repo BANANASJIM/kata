@@ -29,18 +29,35 @@ from kata.kernels import symmetry as symmetry_kernel
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import patch_stitch as mesh_patch_stitch
 from kata.kernels.mesh import queries as mesh_queries
+from kata.kernels.mesh import seam_topology as mesh_seam_topology
 from kata.kernels.mesh.patch_stitch_tables import PatchStitchOptions
 from kata.kernels.native import topology as native_topology
 from kata.kernels.topology import bridge as topo_bridge
 
-type Edge = tuple[int, int]
-# Stable IDs, or a name: a line of `edge["region/*"]`, a `face["region/*"]`, or a landmark for one point.
-type Edges = str | Sequence[Edge | str]
-type Chain = str | Sequence[int | str]
-type Faces = str | Sequence[int | str]
-type Point = int | str
-type Ring = tuple[str, Mapping[str, Any]]
+type Edge = Annotated[tuple[int, int], "A pair of stable point IDs `(a, b)` for one cage edge."]
+type Edges = Annotated[
+    str | Sequence[Edge | str],
+    'A named line in `edge["region/*"]`, or a sequence of `(a, b)` stable point-ID pairs and line names.',
+]
+type Chain = Annotated[
+    str | Sequence[int | str],
+    'A named line in `edge["region/*"]`, or an ordered sequence of stable point IDs, line names, or landmarks.',
+]
+type Faces = Annotated[
+    str | Sequence[int | str],
+    'A named face region in `face["region/*"]`, or a sequence of stable face IDs and face-region names.',
+]
+type Point = Annotated[
+    int | str,
+    'One stable point ID, or a landmark or region name (`whole["landmarks"]` or `edge["region/*"]`) naming one point.',
+]
+type Ring = Annotated[
+    tuple[str, Mapping[str, Any]],
+    'A `(name, curve)` pair for `roll_in`: the new `edge["region/<name>"]` line name and a closed curve '
+    '`{"order": [...], "controls": {...}, "closed": True}`.',
+]
 _EDGE_ARITY = 2
+_MIN_OPENING_POINTS = 3
 _QUAD_SIZE = 4
 _MAX_SUBDIVIDE_LEVELS = 3
 # Point IDs that a warning lists.
@@ -529,7 +546,9 @@ def quad_patch(sides: Sequence[ArrayLike], *, region: str | None = None) -> tupl
         selection.check_name(region, "region")
     mesh, report = native.quad_patch(sides)
     patch = packing.to_geometry(mesh)
-    normals = native.vertex_normals(patch.point["position"], packing.triangles(patch))[patch.corner["point"]]
+    normals = mesh_seam_topology.smooth_vertex_normals(
+        patch.point["position"], patch.corner["point"], patch.face["size"]
+    )[patch.corner["point"]]
     named = {} if region is None else {f"{selection.REGION_PREFIX}{region}": np.ones(len(patch.face["id"]), dtype=bool)}
     return patch.replace(corner={"normal": normals}, face=named), report
 
@@ -793,10 +812,18 @@ def roll_in(  # noqa: PLR0913
     if not closed:
         msg = f"the line {vertices!r} is open; give the whole opening, as mesh.boundary_loops returns it"
         raise ValueError(msg)
+    if len(rows) < _MIN_OPENING_POINTS:
+        msg = f"roll_in needs a closed opening of at least {_MIN_OPENING_POINTS} points, got {len(rows)}"
+        raise ValueError(msg)
     if len(rings) and len(offsets):
         msg = "give rings or offsets, not both"
         raise ValueError(msg)
-    if not isinstance(vertices[0], int | np.integer) and any(len(row) > 1 for row in offsets):
+    explicit_ids = (
+        not isinstance(vertices, str | bytes | bytearray | Mapping)
+        and isinstance(vertices, Sequence | np.ndarray)
+        and all(isinstance(v, int | np.integer) and not isinstance(v, bool | np.bool_) for v in vertices)
+    )
+    if not explicit_ids and any(len(row) > 1 for row in offsets):
         msg = (
             f"offsets for each point need to know the order of the points, which the name {vertices!r} does not say; "
             "give vertices=trace_loop(cage, name)['point_ids'] and offsets in that order, or a single vector per row"
@@ -1035,7 +1062,6 @@ def _stitch_mirror_second_side(  # noqa: PLR0913
         point_id_start=None,
         face_id_start=None,
         remap_skin_joints=packing.remap_skin_joints,
-        synthesize_normals=native.vertex_normals,
     )
     m_tables, m_report = mesh_patch_stitch.stitch_patch_tables(
         transfer.tables(result), transfer.tables(m_patch), m_mask, m_opts
@@ -1147,7 +1173,6 @@ def patch_replace(  # noqa: PLR0913
         point_id_start=point_id_start,
         face_id_start=face_id_start,
         remap_skin_joints=packing.remap_skin_joints,
-        synthesize_normals=native.vertex_normals,
     )
     tables, report = mesh_patch_stitch.stitch_patch_tables(
         transfer.tables(cage), transfer.tables(patch), removed_mask, options
@@ -1340,6 +1365,8 @@ def inset(  # noqa: PLR0913
     displace the inset region along its smoothed normal (supporting pure extrude when `thickness_m=0.0`),
     `boundary=False` to slide along un-inset open mesh boundaries without adding border walls there, and
     `mirror=True` on an X=0 symmetric cage to mirror the face selection symmetrically across X=0.
+    The report includes `clamped_vertices` and `max_thickness_m` (`None` for pure extrude) and appends a
+    warning when `thickness_m` exceeds local face span and is clamped.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], range(4), 4)
@@ -1373,6 +1400,8 @@ def bevel(  # noqa: PLR0913
     `vertices` is the name of the line, or point IDs such as `trace_loop(cage, seed_edge)["point_ids"]`. Use
     `segments=1` on closed loops or open lines from border to border; `segments=2` keeps the line in the middle and ends
     it with quads inside the mesh. Set `mirror=True` on an X=0 symmetric cage to bevel both sides symmetrically.
+    The report includes `clamped_offsets` and `max_width_m` and appends a warning when `width_m` exceeds local
+    face span and is clamped.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons(

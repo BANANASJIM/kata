@@ -305,7 +305,7 @@ def closest_points(  # noqa: PLR0913
     max_angle_deg: _NormalAngle | None = None,
     max_distance_m: NonNegative | None = None,
 ) -> dict[str, NDArray[Any]]:
-    """Measure how far points stand off a surface, such as a glove off a hand: the nearest place and the side.
+    """Measure the distance or gap between two meshes, as of hat and head, or how far points stand off a surface.
 
     Find the nearest surface points and stable face IDs, optionally filtering by normal and distance.
 
@@ -466,7 +466,7 @@ def limb_crossings(
     drivers: Data | Mapping[str, Any] | None = None,
     fold_m: NonNegative = 0.05,
 ) -> list[dict[str, Any]]:
-    """Check a pose: does a hand or an arm clip through the body, penetrate the torso or another limb? Where, how deep.
+    """Check whether a posed body cuts into itself: where a hand or arm clips the body or penetrates a torso or limb.
 
         posed = kata.posed(c, turns=turns)
         for found in skin.limb_crossings(posed["body/skin"], c["skeleton"], drivers=c["drivers"]):
@@ -695,7 +695,7 @@ def bind_chains(  # noqa: PLR0913
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Skin hair, ribbons or a skirt to chains of bones, each strand to its own chain only.
+    """Skin hair, ribbons or a skirt by distance to chains of bones, weighting each strand to its own chain only.
 
     Bind strands to chains of joints, optionally isolating weights by region or structure.
 

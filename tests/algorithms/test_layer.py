@@ -3963,3 +3963,26 @@ def test_guard_all_reconverges_arc_induced_mix_self_crossings() -> None:
             len(native.intersecting_faces(mixed(j_cards, weights).point["position"], j_tris, touch=0.0)["crossing"])
             == 0
         ), weights
+
+
+def test_layer_seat_uses_symmetric_quad_normals() -> None:
+    pts = np.array(
+        [
+            [-1, -1, -1],
+            [1, -1, -1],
+            [1, 1, -1],
+            [-1, 1, -1],
+            [-1, -1, 1],
+            [1, -1, 1],
+            [1, 1, 1],
+            [-1, 1, 1],
+        ],
+        dtype=np.float32,
+    )
+    quads = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [1, 2, 6, 5], [3, 0, 4, 7]]
+    cube = Geometry.polygons(pts, quads, 4)
+    cube = cube.replace(corner={"normal": np.zeros((len(cube.corner["point"]), 3), dtype=np.float32)})
+    driver = Geometry.polygons([[-5, -5, -2], [5, -5, -2], [5, 5, -2], [-5, 5, -2]], [[0, 1, 2, 3]], 4)
+    seated, _ = layer_seat(cube, driver, axis=[0, 0, 1], clearance=0.5)
+    expected = pts / np.linalg.norm(pts, axis=1, keepdims=True)
+    np.testing.assert_allclose(seated.corner["normal"], expected[seated.corner["point"]], atol=1e-6)

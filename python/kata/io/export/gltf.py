@@ -142,7 +142,7 @@ def _filter_gltf_drivers(
 ) -> dict[str, Any] | None:
     note = (
         f"{target} has no place for a pose_driver, which needs a program that works it out in each pose; "
-        "export_usd keeps one, given as drivers= or in the slot drivers"
+        "export_usd keeps all pose drivers alongside the skeleton"
     )
     _report_pose_drivers(values, manifest, note)
     if resolved_drivers is None:

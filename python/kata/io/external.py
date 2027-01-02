@@ -347,6 +347,8 @@ def _read_usd(file: str | Path) -> tuple[dict[str, Value], dict[str, list[str]]]
         for key in ("mapping", "drivers"):
             if key in rig:
                 values[key] = Data(*rig[key])
+        for slot, table in rig.get("pose_drivers", {}).items():
+            values[slot] = Data(*table)
     for name, part in raw["parts"].items():
         values[f"part/{name}"] = _usd_geometry(part)
     for name, mat in raw["materials"].items():
@@ -364,8 +366,9 @@ def read(file: str | Path, *, mmd_unit_meters: float | None = None) -> tuple[dic
     """Import a model file (OpenUSD, glTF/GLB, VRM, FBX, PMX) with bones, materials and textures, as `{name: Value}`.
 
     Keys are prefixed by kind: `part/<path>` (Geometry), `skeleton` (Skeleton), `material/<name>` (Data),
-    `image/<name>` (Image), plus `mapping`, `drivers`, `spring_bones` and VRM 1.0 `first_person`, `meta` and
-    `look_at` (Data) when present. `meta.thumbnailImage` names an image slot.
+    `image/<name>` (Image), plus `mapping`, `drivers`, `spring_bones`, OpenUSD `pose_driver` slots under their
+    original slot names, and VRM 1.0 `first_person`, `meta` and `look_at` (Data) when present. `meta.thumbnailImage`
+    names an image slot.
     """
     if Path(file).suffix.lower() in _USD_EXTS:
         return _read_usd(file)

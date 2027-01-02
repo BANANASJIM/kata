@@ -119,3 +119,30 @@ def test_piece_selection_errors() -> None:
         mesh.extract_faces(g, region="side", split_seams=True)
     with pytest.raises(TypeError, match="pieces"):
         mesh.extract_faces(g, pieces=[True])
+
+
+def test_projected_piece_area_preserves_ids_and_uses_winding() -> None:
+    pts = [[0, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]]
+    g = kata.Geometry.polygons(pts + pts, [0, 1, 2, 3, 4, 6, 5, 4, 7, 6], [4, 3, 3])
+    g = g.replace(corner={"normal": np.tile([0.0, 0.0, 1.0], (10, 1))})
+    back, front = mesh.pieces(g, split_seams=True, toward=[0, 0, 5])
+    assert back["piece"] == 0
+    assert front["piece"] == 1
+    assert (back["front_m2"], back["back_m2"], back["area_m2"]) == (0, 2, 2)
+    assert (front["front_m2"], front["back_m2"], front["area_m2"]) == (2, 0, 2)
+    kept, _ = mesh.extract_faces(g, pieces=front["piece"], split_seams=True)
+    assert kept.face["size"].tolist() == [4]
+    (joined,) = mesh.pieces(g, toward=[0, 0, -1])
+    assert (joined["front_m2"], joined["back_m2"], joined["area_m2"]) == (2, 2, 4)
+    (side,) = mesh.pieces(g, toward=[1, 0, 0])
+    assert side["front_m2"] == side["back_m2"] == 0
+
+
+def test_projected_area_handles_tilt_and_empty_pieces() -> None:
+    g = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 1], [2, 0, 0]], [[0, 1, 2], [0, 1, 3]])
+    (part,) = mesh.pieces(g, toward=[0, 1, 0])
+    assert part["area_m2"] == pytest.approx(2**-0.5)
+    assert (part["front_m2"], part["back_m2"]) == (0, 0.5)
+    assert mesh.pieces(toy.points(1), toward=[1, 0, 0]) == []
+    with pytest.raises(ValueError, match="nonzero"):
+        mesh.pieces(g, toward=[0, 0, 0])

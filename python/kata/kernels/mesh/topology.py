@@ -97,7 +97,9 @@ def weld_tables(
         if count:
             differing[name] = count
     point = {name: tables.welded_column(name, array, first, kept) for name, array in tables.point.items()}
-    changes: dict[str, Mapping[str, Any]] = {"point": point, "corner": {"point": remap[tables.corner["point"]]}}
+    changes: dict[str, Mapping[str, Any]] = {"point": point}
+    if "point" in tables.corner:
+        changes["corner"] = {"point": remap[tables.corner["point"]]}
     if "point" in tables.edge:
         changes["edge"] = {"point": remap[tables.edge["point"]]}
     return changes, differing, n_kept

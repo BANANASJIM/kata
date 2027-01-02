@@ -11,7 +11,7 @@ import pytest
 from numpy.typing import ArrayLike, NDArray
 
 import kata
-from kata.algorithms import mesh, rig, shading, shape, skin, surface, topology
+from kata.algorithms import mesh, rig, shading, shape, skin, source, surface, topology
 from kata.core import packing
 from kata.core.algorithm import QUERIES, TABLE, registered
 from kata.core.value import digest as value_digest
@@ -3834,3 +3834,547 @@ def test_find_lines_tells_which_lines_go_round_a_place() -> None:
     assert mesh.find_lines(g, near="ring1.L")[0]["name"] == "ring1.L"
     assert [line["name"] for line in mesh.find_lines(g, closed=False)] == ["seam"]
     assert [line["name"] for line in mesh.find_lines(g, names="*.L")] == [f"ring{y}.L" for y in range(4)]
+
+
+def _uv_seamed_tube(
+    y0: float,
+    y1: float,
+    *,
+    sides: int = 4,
+    capped: bool = False,
+    split_seam: bool = True,
+) -> kata.Geometry:
+    ang = np.linspace(0, 2 * np.pi, sides, endpoint=False)
+    r0 = np.column_stack([np.cos(ang), np.full(sides, y0), np.sin(ang)])
+    r1 = np.column_stack([np.cos(ang), np.full(sides, y1), np.sin(ang)])
+    if split_seam:
+        stride = sides + 1
+        pts = np.vstack([r0, r0[0:1], r1, r1[0:1]]).astype(np.float32)
+        quads = [[i, i + stride, i + stride + 1, i + 1] for i in range(sides)]
+    else:
+        pts = np.vstack([r0, r1]).astype(np.float32)
+        quads = [[i, i + sides, (i + 1) % sides + sides, (i + 1) % sides] for i in range(sides)]
+    uv = [
+        [u, v]
+        for i in range(sides)
+        for u, v in (
+            (i / sides, 0.0),
+            (i / sides, 1.0),
+            ((i + 1) / sides, 1.0),
+            ((i + 1) / sides, 0.0),
+        )
+    ]
+    if capped:
+        top_start = sides + 1 if split_seam else sides
+        quads = [*quads, list(range(sides)), [top_start + (sides - 1 - k) for k in range(sides)]]
+        uv.extend([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] * 2)
+    return kata.Geometry.polygons(pts, quads, 4).replace(corner={"uv": np.asarray(uv, dtype=np.float32)})
+
+
+def test_uv_seamed_cap_sync_and_check() -> None:
+    closed_cyl = _uv_seamed_tube(0.0, 1.0, capped=True)
+    assert mesh.boundary_loops(closed_cyl) == []
+    unchanged, closed_rep = mesh.cap_holes(closed_cyl)
+    assert (closed_rep["loops"], closed_rep["added_faces"]) == (0, 0)
+    assert unchanged is closed_cyl
+
+    open_cyl = _uv_seamed_tube(0.0, 1.0)
+    capped, open_rep = mesh.cap_holes(open_cyl)
+    assert (open_rep["loops"], open_rep["added_points"], open_rep["added_faces"]) == (2, 2, 8)
+    assert mesh.boundary_loops(capped) == []
+    assert mesh.cap_holes(capped)[1]["loops"] == 0
+
+    tube_a = _uv_seamed_tube(0.0, 1.0).replace(
+        point={
+            "rest": _uv_seamed_tube(0.0, 1.0).point["position"] + np.array([0.0, 0.0, 0.5], dtype=np.float32),
+            "outline_normal": np.tile([0.0, 1.0, 0.0], (10, 1)).astype(np.float32),
+            "skin_joint": np.zeros((10, 2), dtype=np.uint16),
+            "skin_weight": np.tile([1.0, 0.0], (10, 1)).astype(np.float32),
+            "corner_sharpness": np.array([0, 0, 0, 0, 0, 2.0, 0, 0, 0, 2.0], dtype=np.float32),
+        },
+        whole={"joints": ("root", "upper")},
+    )
+    tube_b = _uv_seamed_tube(1.005, 2.005).replace(
+        point={
+            "rest": _uv_seamed_tube(1.005, 2.005).point["position"] + np.array([0.0, 0.0, 0.5], dtype=np.float32),
+            "morph/pull": np.full((10, 3), 0.1, dtype=np.float32),
+            "outline_normal": np.tile([1.0, 0.0, 0.0], (10, 1)).astype(np.float32),
+            "skin_joint": np.tile([1, 0], (10, 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0], (10, 1)).astype(np.float32),
+        },
+        whole={"joints": ("root", "upper")},
+    )
+    la, lb = mesh.boundary_loops(tube_a)[1], mesh.boundary_loops(tube_b)[0]
+    for synced, srep in (
+        mesh.seam_sync(tube_a, tube_b, transition_rings=1),
+        mesh.seam_sync(tube_a, tube_b, source_loop=la, target_loop=lb, transition_rings=1),
+    ):
+        assert srep["max_gap_after_m"] == pytest.approx(0.0, abs=1e-6)
+        assert srep["warnings"] == []
+        for u, v in ((0, 4), (5, 9)):
+            for col in ("position", "rest", "morph/pull", "outline_normal", "skin_weight"):
+                np.testing.assert_array_equal(synced.point[col][u], synced.point[col][v])
+        assert synced.point["corner_sharpness"][0] == pytest.approx(2.0)
+        assert synced.point["corner_sharpness"][4] == pytest.approx(2.0)
+        c0 = synced.corner["normal"][synced.corner["point"] == 0]
+        c4 = synced.corner["normal"][synced.corner["point"] == 4]
+        np.testing.assert_allclose(c0[0], c4[0], atol=1e-6)
+
+    synced_b, _ = mesh.seam_sync(tube_a, tube_b, transition_rings=1)
+    for chk in (
+        mesh.seam_check(tube_a, synced_b, check_subd=True),
+        mesh.seam_check(tube_a, synced_b, loop_a=la, loop_b=lb, check_subd=True),
+        mesh.seam_check(tube_a, synced_b, partial=True),
+    ):
+        assert chk["compatible"] is True, chk["issues"]
+        assert chk["issues"] == []
+
+
+def test_uv_seamed_stitch_and_combine() -> None:
+    base_a = _uv_seamed_tube(0.0, 1.0)
+    base_b = _uv_seamed_tube(1.005, 2.005)
+    plain_a = _uv_seamed_tube(0.0, 1.0, split_seam=False)
+    plain_b = _uv_seamed_tube(1.005, 2.005, split_seam=False)
+    la, lb = mesh.boundary_loops(base_a)[1], mesh.boundary_loops(base_b)[0]
+    for host_m, part_m, explicit in (
+        (base_a, base_b, False),
+        (base_a, base_b, True),
+        (plain_a, base_b, False),
+        (base_a, plain_b, False),
+    ):
+        kwargs: dict[str, Any] = {"align": "none"}
+        if explicit:
+            kwargs["host_loop"] = la
+            kwargs["part_loop"] = lb
+        out_map, st_rep = mesh.stitch_seam(host_m, part_m, **kwargs)
+        assert st_rep["warnings"] == []
+        assert st_rep["max_gap_after_m"] == pytest.approx(0.0, abs=1e-6)
+        assert st_rep["welded_points"] == 5
+        assert len(out_map["geometry"].point["id"]) == len(host_m.point["id"]) + len(part_m.point["id"]) - 5
+        assert len(mesh.boundary_loops(out_map["geometry"])) == 2
+
+    combined, comb_rep = mesh.combine(a=base_a, b=base_b, stitch="a")
+    assert comb_rep["warnings"] == []
+    assert comb_rep["welded_points"] == 5
+    assert comb_rep["vertices"] == [20, 15]
+    assert comb_rep["unmatched_boundary"] == {"a": 4, "b": 4}
+    assert comb_rep["seams"][0]["issues"] == []
+    assert len(mesh.boundary_loops(combined)) == 2
+    rec_a, _ = mesh.extract_faces(combined, part="a")
+    np.testing.assert_array_equal(rec_a.point["id"], base_a.point["id"])
+    np.testing.assert_array_equal(rec_a.face["id"], base_a.face["id"])
+
+    welded, w_rep = mesh.combine(a=base_a, b=_uv_seamed_tube(1.0, 2.0), weld_tolerance_m=1e-4)
+    assert w_rep["warnings"] == []
+    assert w_rep["welded_points"] == 5
+    assert w_rep["vertices"] == [20, 15]
+    assert w_rep["seams"][0]["issues"] == []
+    assert w_rep["unmatched_boundary"] == {"a": 4, "b": 4}
+    assert len(mesh.boundary_loops(welded)) == 2
+
+
+def test_vertex_normals_quad_cube_symmetric_and_matches_recompute_normals() -> None:
+    pts = np.array(
+        [
+            [-1, -1, -1],
+            [1, -1, -1],
+            [1, 1, -1],
+            [-1, 1, -1],
+            [-1, -1, 1],
+            [1, -1, 1],
+            [1, 1, 1],
+            [-1, 1, 1],
+        ],
+        dtype=np.float32,
+    )
+    quads = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [2, 3, 7, 6],
+        [1, 2, 6, 5],
+        [3, 0, 4, 7],
+    ]
+    cube = kata.Geometry.polygons(pts, quads, 4)
+    vn = mesh.vertex_normals(cube)
+    expected = pts / np.linalg.norm(pts, axis=1, keepdims=True)
+    np.testing.assert_allclose(vn, expected, atol=1e-6)
+
+    recomp = shading.recompute_normals(cube, weld=True)
+    np.testing.assert_allclose(recomp.corner["normal"], vn[cube.corner["point"]], atol=1e-6)
+
+    # Duplicate-vertex seam copy and unreferenced vertex both behave cleanly.
+    pts_extra = np.vstack([pts, pts[0], [5.0, 5.0, 5.0]]).astype(np.float32)
+    quads_seam = [quads[0], *[[8 if v == 0 else v for v in q] for q in quads[1:]]]
+    vn_extra = mesh.vertex_normals(kata.Geometry.polygons(pts_extra, quads_seam, 4))
+    np.testing.assert_allclose(vn_extra[0], vn_extra[8], atol=1e-6)
+    np.testing.assert_allclose(vn_extra[0], expected[0], atol=1e-6)
+    np.testing.assert_array_equal(vn_extra[9], [0.0, 0.0, 0.0])
+
+
+def test_faceless_curve_weld_tag_region_and_face_only_errors() -> None:
+    curve = kata.Geometry(
+        point={
+            "id": np.array([10, 20, 30, 40], dtype=np.uint64),
+            "position": np.array([[0, 0, 0], [1, 0, 0], [1, 0, 0], [2, 0, 0]], dtype=np.float32),
+        },
+        edge={"point": np.array([[0, 1], [2, 3]], dtype=np.uint32)},
+    )
+    welded, w_rep = mesh.weld(curve)
+    assert w_rep["vertices"] == [4, 3]
+    assert w_rep["degenerate_faces"] == 0
+    assert welded.edge["point"].tolist() == [[0, 1], [1, 2]]
+    assert welded.corner == {}
+    assert welded.face == {}
+
+    tagged, t_rep = mesh.tag_region(welded, "strand", line=[10, 20, 40])
+    assert t_rep["edges"] == 2
+    assert tagged.edge["region/strand"].tolist() == [True, True]
+    assert mesh.find_lines(tagged)[0]["name"] == "strand"
+
+    # Face-only operations reject faceless curves with clear ValueError instead of bare KeyError.
+    no_id_curve = kata.Geometry(
+        point={"position": np.array([[0, 0, 0], [1, 0, 0]], dtype=np.float32)},
+        edge={"point": np.array([[0, 1]], dtype=np.uint32)},
+    )
+    with pytest.raises(ValueError, match=r"point\['id'\]"):
+        mesh.tag_region(no_id_curve, "bad", line=[0, 1])
+    with pytest.raises(ValueError, match="faces"):
+        mesh.tag_region(curve, "bad", faces=[0])
+    with pytest.raises(ValueError, match="faces"):
+        mesh.tag_region(curve, "bad", points=[10])
+    for call in (
+        lambda: mesh.boundary_loops(curve),
+        lambda: mesh.flip_caps(curve),
+        lambda: mesh.vertex_normals(curve),
+        lambda: mesh.intersecting_faces(curve),
+        lambda: mesh.intersecting_pairs({"c": curve}, self_check=True),
+        lambda: mesh.set_landmarks(curve, points={"p": 10}),
+        lambda: mesh.locate(curve, [0]),
+        lambda: mesh.extract_faces(curve, faces=[0]),
+        lambda: mesh.cap_holes(curve),
+        lambda: mesh.seam_check(curve, curve),
+        lambda: mesh.seam_sync(curve, curve),
+        lambda: mesh.stitch_seam(curve, curve),
+    ):
+        with pytest.raises(ValueError, match="faces"):
+            call()
+
+
+def test_extract_faces_plane_splits_polygons_attributes_and_landmarks() -> None:
+    # 2x2 quad grid on [0, 2] x [0, 2] with UVs, skin weights, morph, crease, named line, and 4 landmarks.
+    pts = [[x, y, 0.0] for y in range(3) for x in range(3)]
+    quads = [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]]
+    uv = [[pts[p][0] / 2.0, pts[p][1] / 2.0] for q in quads for p in q]
+    g = kata.Geometry.polygons(pts, quads, 4, point_ids=range(10, 19), face_ids=[100, 101, 102, 103]).replace(
+        point={
+            "rest": np.asarray(pts, dtype=np.float32) + np.array([0.0, 0.0, 1.0], dtype=np.float32),
+            "morph/lift": np.asarray([[0.0, 0.0, p[0]] for p in pts], dtype=np.float32),
+            "skin_joint": np.tile([0, 1], (9, 1)).astype(np.uint16),
+            "skin_weight": np.asarray([[1.0 - p[0] / 2.0, p[0] / 2.0] for p in pts], dtype=np.float32),
+        },
+        corner={"uv": np.asarray(uv, dtype=np.float32)},
+        whole={"joints": ("left", "right")},
+    )
+    g, _ = mesh.tag_region(g, "horiz", line=[13, 14, 15])
+    g, _ = mesh.set_landmarks(
+        g,
+        points={
+            "kept_uncut": [1.5, 0.5, 0.0],
+            "split_kept": [0.8, 0.5, 0.0],
+            "split_discarded": [0.2, 0.5, 0.0],
+            "discarded_face": [0.1, 1.5, 0.0],
+        },
+    )
+
+    half, rep = mesh.extract_faces(g, plane={"origin": [0.5, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}, cut_line="rim")
+    assert rep["split_faces"] == 2
+    assert rep["removed_faces"] == 0
+    assert rep["cut_edges"] == 2
+    assert rep["warnings"] == []
+    assert half.face["size"].tolist() == [4, 4, 4, 4]
+    assert {101, 103} <= set(half.face["id"].tolist())
+    assert int(half.edge["region/rim"].sum()) == 2
+    assert int(half.edge["region/horiz"].sum()) == 2
+    # Newly created cut points lie on x = 0.5 with exact linearly interpolated UV, morph, rest, and skin weights.
+    new_mask = np.isin(half.point["id"], rep["new_vertices"])
+    assert int(new_mask.sum()) == 3
+    np.testing.assert_allclose(half.point["position"][new_mask, 0], 0.5, atol=1e-6)
+    np.testing.assert_allclose(half.point["rest"][new_mask, 0], 0.5, atol=1e-6)
+    np.testing.assert_allclose(half.point["morph/lift"][new_mask, 2], 0.5, atol=1e-6)
+    np.testing.assert_allclose(half.point["skin_weight"][new_mask], [[0.75, 0.25]] * 3, atol=1e-6)
+    cut_corners = new_mask[half.corner["point"]]
+    np.testing.assert_allclose(half.corner["uv"][cut_corners, 0], 0.25, atol=1e-6)
+    # Landmarks strictly on the discarded side (including on split faces) are dropped, never clamped to the rim.
+    assert set(half.whole["landmarks"]) == {"kept_uncut", "split_kept"}
+
+    # Cutting right along an existing grid line x = 1.0 needs zero splits and still tags cut_line.
+    on_edge, edge_rep = mesh.extract_faces(
+        g, plane={"origin": [1.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}, cut_line="c"
+    )
+    assert edge_rep["split_faces"] == 0
+    assert edge_rep["removed_faces"] == 2
+    assert edge_rep["cut_edges"] == 2
+    assert int(on_edge.edge["region/c"].sum()) == 2
+    assert on_edge.face["id"].tolist() == [101, 103]
+
+
+def test_extract_faces_plane_concave_ngons_uv_seams_trace_and_errors(tmp_path: Path) -> None:
+    # 1. Concave U-shape polygon splits cleanly into 2 separate quads (no bridge across the empty gap).
+    u_pts = [[-3, -2, 0], [3, -2, 0], [3, 2, 0], [1, 2, 0], [1, -1, 0], [-1, -1, 0], [-1, 2, 0], [-3, 2, 0]]
+    u_poly = kata.Geometry.polygons(u_pts, [list(range(8))], [8])
+    u_top, u_rep = mesh.extract_faces(u_poly, plane={"origin": [0, 0, 0], "normal": [0, 1, 0]}, cut_line="cut")
+    assert u_rep["faces"] == [1, 2]
+    assert u_top.face["size"].tolist() == [4, 4]
+    assert u_rep["cut_edges"] == 2
+    assert len(mesh.pieces(u_top)) == 2
+
+    # 2. Inverted-U arch splits cleanly into 1 non-self-intersecting 8-gon above y = 0.
+    arch_pts = [[-3, -2, 0], [-1, -2, 0], [-1, 1, 0], [1, 1, 0], [1, -2, 0], [3, -2, 0], [3, 2, 0], [-3, 2, 0]]
+    arch = kata.Geometry.polygons(arch_pts, [list(range(8))], [8])
+    arch_top, a_rep = mesh.extract_faces(arch, plane={"origin": [0, 0, 0], "normal": [0, 1, 0]}, cut_line="cut")
+    assert a_rep["faces"] == [1, 1]
+    assert arch_top.face["size"].tolist() == [8]
+    assert a_rep["cut_edges"] == 2
+
+    # 3. Degenerate slot whose bottom edge runs on the cut plane splits into 2 clean quads.
+    slot_pts = [[-5, -5, 0], [5, -5, 0], [5, 2, 0], [1, 2, 0], [1, 0, 0], [-1, 0, 0], [-1, 2, 0], [-5, 2, 0]]
+    slot = kata.Geometry.polygons(slot_pts, [list(range(8))], [8])
+    slot_top, sl_rep = mesh.extract_faces(slot, plane={"origin": [0, 0, 0], "normal": [0, 1, 0]})
+    assert sl_rep["faces"] == [1, 2]
+    assert slot_top.face["size"].tolist() == [4, 4]
+    assert len(mesh.pieces(slot_top)) == 2
+
+    # 4. UV-seamed tube keeps separate UV copies with bit-identical 3D cut positions.
+    tube = _uv_seamed_tube(0.0, 1.0)
+    upper, t_rep = mesh.extract_faces(tube, plane={"origin": [0, 0.5, 0], "normal": [0, 1, 0]}, cut_line="waist")
+    assert t_rep["split_faces"] == 4
+    assert len(mesh.boundary_loops(upper)) == 2
+    new_pos = upper.point["position"][np.isin(upper.point["id"], t_rep["new_vertices"])]
+    assert len(new_pos) == 5
+    np.testing.assert_array_equal(new_pos[0], new_pos[-1])
+
+    # 5. Character.trace resolves new cut points back to their source edge endpoints.
+    lib = kata.Library(tmp_path)
+    lib.add("src", arch, kind="geometry", source="test", author="test", license="MIT")
+    char = (
+        kata.Character(lib)
+        .apply(source.load, "src", id="src", value=lib.get("src"))
+        .apply(mesh.extract_faces, "top", id="cut", geometry="src", plane={"origin": [0, 0, 0], "normal": [0, 1, 0]})
+    )
+    cut_report = char.report("cut")
+    assert cut_report is not None
+    new_id = int(cut_report["new_vertices"][0])
+    assert char.trace("top", [new_id]) == ["src", "cut"]
+
+    # 6. All-kept warns, all-discarded raises, invalid plane/options raise.
+    _, all_kept_rep = mesh.extract_faces(arch, plane={"origin": [0, -10, 0], "normal": [0, 1, 0]})
+    assert any("did not cut" in w for w in all_kept_rep["warnings"])
+    with pytest.raises(ValueError, match="no faces on the kept side"):
+        mesh.extract_faces(arch, plane={"origin": [0, 10, 0], "normal": [0, 1, 0]})
+    with pytest.raises(ValueError, match="cut_line applies only to plane"):
+        mesh.extract_faces(arch, faces=[0], cut_line="x")
+    with pytest.raises(ValueError, match="non-zero"):
+        mesh.extract_faces(arch, plane={"origin": [0, 0, 0], "normal": [0, 0, 0]})
+    bad_plane: Any = {"origin": [0, 0, 0], "normal": [0, 1, 0], "point": [0, 0, 0]}
+    with pytest.raises(ValueError, match="unexpected key"):
+        mesh.extract_faces(arch, plane=bad_plane)
+
+
+def test_extract_faces_plane_saddle_quad_zero_area_and_micro_scale() -> None:
+    def tri_area_sum(geom: kata.Geometry) -> float:
+        pos = geom.point["position"].astype(np.float64)
+        tris = packing.triangles(geom)
+        p0, p1, p2 = pos[tris[:, 0]], pos[tris[:, 1]], pos[tris[:, 2]]
+        return float(0.5 * np.linalg.norm(np.cross(p1 - p0, p2 - p0), axis=1).sum())
+
+    # 1. Non-planar saddle quads with alternating corner signs (+, -, +, -) and (-, +, -, +) split along Kata's fan.
+    for pts in (
+        [[0.0, 0.0, 0.02], [1.0, 0.0, -0.03], [1.0, 1.0, 0.04], [0.0, 1.0, -0.01]],
+        [[0.0, 0.0, -0.01], [1.0, 0.0, 0.04], [1.0, 1.0, -0.03], [0.0, 1.0, 0.02]],
+    ):
+        saddle = kata.Geometry.polygons(pts, [[0, 1, 2, 3]], 4).replace(
+            corner={"uv": np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32)}
+        )
+        pos_half, pos_rep = mesh.extract_faces(saddle, plane={"origin": [0, 0, 0], "normal": [0, 0, 1]}, cut_line="c")
+        neg_half, neg_rep = mesh.extract_faces(saddle, plane={"origin": [0, 0, 0], "normal": [0, 0, -1]}, cut_line="c")
+        assert pos_rep["cut_edges"] == 2
+        assert neg_rep["cut_edges"] == 2
+        assert tri_area_sum(pos_half) + tri_area_sum(neg_half) == pytest.approx(tri_area_sum(saddle), rel=1e-5)
+
+    # 2. Zero-area triangle and microscopic 1e-9 m concave polygon cut cleanly without scale-dependent errors.
+    zero_tri = kata.Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]], [[0, 1, 2]])
+    zt_cut, zt_rep = mesh.extract_faces(zero_tri, plane={"origin": [0.5, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]})
+    assert zt_rep["split_faces"] == 1
+    assert zt_cut.face["size"].tolist() == [4]
+
+    scale = 1e-9
+    u_pts = np.array(
+        [[-3, -2, 0], [3, -2, 0], [3, 2, 0], [1, 2, 0], [1, -1, 0], [-1, -1, 0], [-1, 2, 0], [-3, 2, 0]],
+        dtype=np.float32,
+    ) * np.float32(scale)
+    tiny_u = kata.Geometry.polygons(u_pts, [list(range(8))], [8])
+    tiny_top, tiny_rep = mesh.extract_faces(tiny_u, plane={"origin": [0.0, 0.0, 0.0], "normal": [0.0, 1.0, 0.0]})
+    assert tiny_rep["faces"] == [1, 2]
+    assert tiny_top.face["size"].tolist() == [4, 4]
+
+
+def test_boundary_loops_splits_bowtie_vertices() -> None:
+    pts = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]]
+    bowtie = kata.Geometry.polygons(pts, [[0, 1, 2], [0, 3, 4]], point_ids=[10, 20, 30, 40, 50])
+    loops = [loop.tolist() for loop in mesh.boundary_loops(bowtie)]
+    assert loops == [[10, 20, 30], [10, 40, 50]]
+
+    # 3-face non-manifold edge is still rejected rather than mispaired.
+    nonmanifold = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1]],
+        [[0, 1, 2], [1, 0, 3], [0, 1, 4]],
+    )
+    assert mesh.boundary_loops(nonmanifold) == []
+
+    # 3x3 quad grid with a double-sided fin [1, 5, k], [5, 1, k] on interior edge 1-5 preserves the outer rim.
+    grid_pts = [[float(i % 4), float(i // 4), 0.0] for i in range(16)] + [[1.0, 0.5, 1.0]]
+    grid_faces = [[r * 4 + c, r * 4 + c + 1, r * 4 + c + 5, r * 4 + c + 4] for r in range(3) for c in range(3)] + [
+        [1, 5, 16],
+        [5, 1, 16],
+    ]
+    grid_sizes = [4] * 9 + [3, 3]
+    grid_fin = kata.Geometry.polygons(
+        grid_pts,
+        [v for face in grid_faces for v in face],
+        grid_sizes,
+        point_ids=[100 + i for i in range(17)],
+    )
+    assert [loop.tolist() for loop in mesh.boundary_loops(grid_fin)] == [
+        [100, 101, 102, 103, 107, 111, 115, 114, 113, 112, 108, 104]
+    ]
+
+
+def test_flip_caps_handles_empty_and_rejects_unreferenced_or_nonmanifold() -> None:
+    empty = kata.Geometry.polygons(np.empty((0, 3), dtype=np.float32), [])
+    out, rep = mesh.flip_caps(empty)
+    assert len(out.face["size"]) == 0
+    assert rep == {
+        "caps": [],
+        "flips": [],
+        "kept": [],
+        "finished": True,
+        "faces": [],
+        "hinge_faults": 0,
+        "warnings": [],
+    }
+
+    unref = kata.Geometry.polygons(
+        [[0, 0, 0], [9, 9, 9], [1, 0, 0], [0, 1, 0]],
+        [[0, 2, 3]],
+        point_ids=[100, 200, 300, 400],
+        face_ids=[700],
+    )
+    with pytest.raises(ValueError, match=r"point 200.*extract_faces"):
+        mesh.flip_caps(unref)
+
+    nonmanifold_edge = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1]],
+        [[0, 1, 2], [1, 0, 3], [0, 1, 4]],
+        point_ids=[10, 20, 30, 40, 50],
+    )
+    with pytest.raises(ValueError, match=r"non-manifold edge \(10, 20\).*extract_faces"):
+        mesh.flip_caps(nonmanifold_edge)
+
+    bad_winding = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0]],
+        [[0, 1, 2], [0, 1, 3]],
+        point_ids=[10, 20, 30, 40],
+    )
+    with pytest.raises(ValueError, match=r"inconsistent winding.*\(10, 20\).*flip_faces"):
+        mesh.flip_caps(bad_winding)
+
+    bowtie = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]],
+        [[0, 1, 2], [0, 3, 4]],
+        point_ids=[99, 101, 102, 103, 104],
+    )
+    with pytest.raises(ValueError, match=r"non-manifold point 99.*extract_faces"):
+        mesh.flip_caps(bowtie)
+
+
+def test_sheets_replay_named_curves_in_both_directions(tmp_path: Path) -> None:
+    paths = {"start": [[0, 0, 0], [0, 2, 0]], "end": [[1, 0, 0], [1, 2, 0]]}
+    curves = [line["curve"] for line in surface.curve_fit(paths).values()]
+    a, _ = mesh.sheets({"patch": {"rails": curves, "count": 3}})
+    b, _ = mesh.sheets({"patch": {"sections": curves, "count": 3}})
+    np.testing.assert_allclose(
+        a.point["position"].reshape(3, 2, 3), b.point["position"].reshape(2, 3, 3).transpose(1, 0, 2)
+    )
+    assert len(a.face["id"]) == 4
+    with pytest.raises(ValueError, match="just one"):
+        mesh.sheets({"patch": {"rails": curves, "rows": list(paths.values()), "count": 3}})
+    with pytest.raises(ValueError, match=r"patch.*count"):
+        mesh.sheets({"patch": {"rails": curves, "count": 1}})
+
+    # The same rails can wrap around a tapered tube at a different resolution.
+    x = np.array([0.0, 0.03, 0.06])
+    radius = np.array([0.01, 0.009, 0.004])
+    sections = {
+        f"rail{i}": np.column_stack([x, radius * np.cos(t), radius * np.sin(t)])
+        for i, t in enumerate(np.arange(8) * np.pi / 4)
+    }
+    lines = [v["curve"] for v in surface.curve_fit(sections).values()]
+    lib = kata.Library(tmp_path / "lib")
+    grid = {"rails": lines, "closed": True, "count": 5}
+    c = kata.Character(lib).apply(mesh.sheets, "part", id="draw", grids={"tube": grid})
+    kata.save(c, tmp_path / "tube", cache="none")
+    fresh = kata.open(tmp_path / "tube", lib)
+    finer = fresh.revise("draw", grids={"tube": {**grid, "count": 9}})
+    for item, count in ((fresh, 5), (finer, 9)):
+        g = item["part"]
+        assert isinstance(g, kata.Geometry)
+        assert len(g.point["id"]) == count * len(lines)
+        assert len(mesh.boundary_loops(g)) == 2
+
+
+def test_sheets_closed_sections_infer_the_seam_and_reject_mixed_curves() -> None:
+    a = np.arange(12) * np.pi / 6
+    circle = np.column_stack((np.cos(a), np.sin(a), np.zeros_like(a)))
+    bottom = surface.curve_fit(circle, "bottom", closed=True)
+    top = surface.curve_fit(np.add(circle, [0, 0, 1]), "top", closed=True)["curve"]
+    count: Any = np.int64(12)
+    tube, _ = mesh.sheets({"wall": {"sections": [bottom, top], "count": count}})
+    assert len(mesh.boundary_loops(tube)) == 2
+    assert len(tube.face["id"]) == 2 * count
+    sealed, _ = mesh.sheets({"wall": {"sections": [bottom, top], "count": 12, "cap_ends": True}})
+    assert not mesh.boundary_loops(sealed)
+    line = surface.curve_fit([[0, 0, 0], [1, 0, 0]], "line")
+    with pytest.raises(ValueError, match=r"wall.*sections\[1\].*open"):
+        mesh.sheets({"wall": {"sections": [bottom, line], "count": 12}})
+    with pytest.raises(ValueError, match=r"wall.*rails\[0\].*sections"):
+        mesh.sheets({"wall": {"rails": [bottom, top], "count": 12}})
+    with pytest.raises(ValueError, match=r"wall.*closed"):
+        mesh.sheets({"wall": {"sections": [bottom, top], "count": 12, "closed": False}})
+
+
+def test_sheets_taper_and_reversed_rail_warning() -> None:
+    upper = surface.curve_fit(np.array([[0, 0, 0], [0.5, 0.2, 0], [1, 0, 0]]), "upper")
+    lower = surface.curve_fit(np.array([[0, 0, 0], [0.5, -0.2, 0], [1, 0, 0]]), "lower")
+    patch, report = mesh.sheets({"leaf": {"rails": [lower, upper], "count": 11}})
+    assert not report.get("warnings")
+    assert len(patch.point["id"]) == 20
+    assert len(mesh.boundary_loops(patch)) == 1
+    assert not len(mesh.intersecting_faces(patch)["crossing"])
+    back = surface.curve_fit([[1, 1, 0], [0, 1, 0]], "back")
+    _, report = mesh.sheets({"leaf": {"rails": [lower, back], "count": 11}})
+    assert "leaf" in report["warnings"][0]
+    assert "rails[1]" in report["warnings"][0]
+
+
+def test_sheets_sample_each_length_independently_and_identify_bad_input() -> None:
+    short = surface.curve_fit([[0, 0, 0], [0, 1, 0]], "short")
+    long = surface.curve_fit([[1, 0, 0], [1, 2, 0]], "long")
+    g, _ = mesh.sheets({"pair": {"rails": [short, long], "count": 3}})
+    np.testing.assert_allclose(g.point["position"].reshape(3, 2, 3)[1], np.array([[0, 0.5, 0], [1, 1, 0]]))
+    with pytest.raises(ValueError, match=r"pair.*rails\[1\]"):
+        mesh.sheets({"pair": {"rails": [short, {"order": ["a", "b"], "controls": {}}], "count": 3}})
+    with pytest.raises(ValueError, match="sample count"):
+        mesh.sheets({"pair": {"rails": [short, long]}})
+    with pytest.raises(ValueError, match="lift"):
+        mesh.sheets({"pair": {"rails": [short, long], "count": 4, "states": {"lift": np.zeros((3, 2, 3))}}})

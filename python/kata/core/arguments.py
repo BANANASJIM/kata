@@ -6,7 +6,7 @@ import math
 import reprlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Annotated, Any, Never, get_args
+from typing import Annotated, Any, Literal, Never, TypedDict, get_args
 
 import numpy as np
 
@@ -99,6 +99,24 @@ Int32 = Annotated[int, Range(ge=np.iinfo(np.int32).min, le=np.iinfo(np.int32).ma
 UInt64 = Annotated[int, Range(ge=0, le=np.iinfo(np.uint64).max)]
 PositiveInt = Annotated[int, Range(ge=1)]
 NonNegativeInt = Annotated[int, AT_LEAST_ZERO]
+
+
+type AxisName = Literal["x", "y", "z"]
+
+
+class Turn(TypedDict):
+    """A turn about an axis (`[x, y, z]` or `"x"`, `"y"`, `"z"`) in degrees."""
+
+    axis: Sequence[float] | AxisName
+    degrees: float
+
+
+class EulerTurn(TypedDict, total=False):
+    """Angles in degrees about `x`, `y`, `z` (`R_z * R_y * R_x`, X then Y then Z). Give one or more."""
+
+    x: float
+    y: float
+    z: float
 
 
 def _wrong(name: str, expected: str, given: Any, *, wrong_type: bool = False) -> Never:

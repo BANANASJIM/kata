@@ -4,7 +4,7 @@ import fnmatch
 import functools
 import itertools
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, TypedDict, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -19,6 +19,7 @@ from kata.core.arguments import (
     PositiveInt,
     Range,
     UnitInterval,
+    Vec3,
 )
 from kata.core.value import Data, Geometry, Skeleton, require_geometry
 from kata.geometry import inspection, transfer
@@ -26,6 +27,7 @@ from kata.kernels import native
 from kata.kernels import symmetry as symmetry_kernel
 from kata.kernels.mesh import assemble as mesh_assemble
 from kata.kernels.mesh import cap as mesh_cap
+from kata.kernels.mesh import clip as mesh_clip
 from kata.kernels.mesh import combine as mesh_combine
 from kata.kernels.mesh import cull as mesh_cull
 from kata.kernels.mesh import extract as mesh_extract
@@ -36,10 +38,12 @@ from kata.kernels.mesh import queries as mesh_queries
 from kata.kernels.mesh import seam as mesh_seam
 from kata.kernels.mesh import seam_stitch as mesh_seam_stitch
 from kata.kernels.mesh import seam_sync as mesh_seam_sync
+from kata.kernels.mesh import seam_topology as mesh_seam_topology
 from kata.kernels.mesh import topology as mesh_topology
 
 TRIANGLE = mesh_topology.TRIANGLE
 _XYZ = 3
+_MIN_SAMPLES = 2
 _FEW = 8
 # How much `locate` shows of what is round a patch, in sizes of it.
 _SEEN = 3.0
@@ -49,6 +53,15 @@ _EVEN = 1e-3
 
 def _triangles_and_faces(geometry: Geometry) -> tuple[NDArray[Any], NDArray[np.intp]]:
     return packing.triangles(geometry), packing.triangle_faces(geometry)
+
+
+def _require_face_mesh(geometry: Geometry, tool: str, *, allow_empty: bool = False) -> None:
+    if "size" not in geometry.face or "point" not in geometry.corner:
+        message = f"{tool} needs a geometry with faces (got a faceless curve or point cloud)"
+        raise ValueError(message)
+    if not allow_empty and len(geometry.face["size"]) == 0:
+        message = f"{tool} needs a geometry with at least one face"
+        raise ValueError(message)
 
 
 def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
@@ -64,10 +77,15 @@ def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
 
 
 def _eval_subd_boundary(geometry: Geometry, level: int) -> tuple[NDArray[Any], list[list[int]]]:
-    subd = inspection.limit(geometry, level, regions=False)
-    return subd.point["position"], mesh_topology.polygon_boundary_loops(
-        mesh_topology.polygon_faces(subd.corner, subd.face)
-    )
+    tables = transfer.tables(geometry)
+    topo = mesh_seam_topology.build_seam_topology(tables)
+    cage = geometry
+    if topo.has_seams:
+        changes, _, _ = mesh_topology.weld_tables(tables, topo.first)
+        cage = geometry.replace(**changes)
+    subd = inspection.limit(cage, level, regions=False)
+    subd_topo = mesh_seam_topology.build_seam_topology(transfer.tables(subd))
+    return subd.point["position"], mesh_topology.polygon_boundary_loops(subd_topo.faces)
 
 
 @register(id="weld")
@@ -98,9 +116,12 @@ def weld(geometry: Geometry, *, grid_m: Positive | None = None) -> tuple[Geometr
     first = native.position_remap(points) if grid_m is None else mesh_topology.grid_remap(points, grid_m)
     changes, differing, n_kept = mesh_topology.weld_tables(transfer.tables(geometry), first)
     out = geometry.replace(**changes)
-    tri = packing.triangles(out)
-    collapsed = (tri[:, 0] == tri[:, 1]) | (tri[:, 1] == tri[:, 2]) | (tri[:, 2] == tri[:, 0])
-    ids = np.unique(inspection.triangle_face_ids(out)[collapsed]).tolist() if collapsed.any() else []
+    if packing.has_faces(out):
+        tri = packing.triangles(out)
+        collapsed = (tri[:, 0] == tri[:, 1]) | (tri[:, 1] == tri[:, 2]) | (tri[:, 2] == tri[:, 0])
+        ids = np.unique(inspection.triangle_face_ids(out)[collapsed]).tolist() if collapsed.any() else []
+    else:
+        ids = []
     return out, {
         "vertices": [len(first), n_kept],
         "differing": differing,
@@ -127,11 +148,17 @@ def flip_caps(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
     >>> report["finished"], report["hinge_faults"]
     (True, 0)
     """
+    _require_face_mesh(geometry, "flip_caps", allow_empty=True)
     if (geometry.face["size"] != TRIANGLE).any():
         message = "flip_caps needs a triangle geometry"
         raise ValueError(message)
     judged = geometry.point.get("rest", geometry.point["position"])
-    triangles, raw = native.flip_caps(judged, packing.triangles(geometry))
+    triangles, raw = native.flip_caps(
+        judged,
+        packing.triangles(geometry),
+        point_ids=geometry.point["id"],
+        face_ids=geometry.face["id"],
+    )
     report = mesh_topology.flip_caps_report(geometry.point["id"], raw)
     corner = mesh_topology.remap_flipped_corners(geometry.corner, triangles, raw["faces"])
     return geometry.replace(corner=corner), report
@@ -169,9 +196,84 @@ def flip_faces(
     return geometry.replace(**changes), {"faces": int(turned.sum())}
 
 
+class SheetGrid(TypedDict, total=False):
+    """One sheet patch with explicit rows or an ordered set of shape curves."""
+
+    rows: ArrayLike
+    rails: Sequence[Mapping[str, Any]]
+    sections: Sequence[Mapping[str, Any]]
+    count: Annotated[int, Range(ge=2)]
+    closed: bool
+    cap_ends: bool
+    flip: bool
+    mirror: bool
+    states: Mapping[str, ArrayLike]
+    normals: ArrayLike
+    state_normals: Mapping[str, ArrayLike]
+    uvs: ArrayLike
+
+
+def _sheet_line(item: Mapping[str, Any], count: int, label: str, *, rail: bool) -> tuple[list[Any], bool]:
+    curve = item.get("curve", item) if isinstance(item, Mapping) else None
+    if not isinstance(curve, Mapping):
+        msg = f"{label} needs a curve or a curve_fit result"
+        raise TypeError(msg)
+    closed = bool(curve.get("closed", False))
+    if rail and closed:
+        msg = f"{label} is closed. Use sections for closed curves, or open rails with closed=True around the strip"
+        raise ValueError(msg)
+    try:
+        result = native.curve_sample(curve, None, count, None, None)
+    except (ValueError, TypeError, OverflowError) as error:
+        msg = f"{label}: {error}"
+        raise type(error)(msg) from error
+    return [sample["point"] for sample in result["samples"]], closed
+
+
+def _sample_grid(name: str, grid: SheetGrid, warnings: list[str]) -> Mapping[str, Any]:
+    label = f"grids[{name!r}]"
+    if sum(key in grid for key in ("rows", "rails", "sections")) != 1:
+        msg = f"{label}: choose just one of rows, rails or sections"
+        raise ValueError(msg)
+    if "rows" in grid:
+        if "count" in grid:
+            msg = f"{label}: count only applies to curves"
+            raise ValueError(msg)
+        return grid
+    spec: dict[str, Any] = dict(grid)
+    key = "rails" if "rails" in spec else "sections"
+    curves = spec.pop(key)
+    if not isinstance(curves, Sequence) or isinstance(curves, str | bytes) or len(curves) < _MIN_SAMPLES:
+        msg = f"{label}.{key} needs an ordered list of at least two curves"
+        raise ValueError(msg)
+    if "count" not in spec:
+        msg = f"{label}: give a sample count for {key}"
+        raise ValueError(msg)
+    count = int(spec.pop("count"))
+    rows = []
+    for index, item in enumerate(curves):
+        line = f"{label}.{key}[{index}]"
+        samples, closed = _sheet_line(item, count, line, rail=key == "rails")
+        if key == "sections" and spec.setdefault("closed", closed) != closed:
+            msg = f"{line}: sections must be all open or all closed and agree with the grid's closed flag"
+            raise ValueError(msg)
+        rows.append(samples)
+    samples_grid = np.asarray(rows)
+    if key == "rails":
+        directions = samples_grid[:, -1] - samples_grid[:, 0]
+        opposed = np.flatnonzero(np.sum(directions[1:] * directions[:-1], axis=1) < 0)
+        warnings.extend(
+            f"{label}.rails[{i + 1}] runs opposite to rails[{i}]. Check the ends and reverse one if needed"
+            for i in opposed
+        )
+        samples_grid = samples_grid.transpose(1, 0, 2)
+    spec["rows"] = samples_grid
+    return spec
+
+
 @register(id="sheets")
-def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
-    """Turn grids of points that you computed into one mesh.
+def sheets(grids: Mapping[str, SheetGrid]) -> tuple[Geometry, dict[str, Any]]:
+    """Build a sheet or ribbon mesh from named curves, rails, sections or point grids.
 
     Connect named sample grids into one triangulated Geometry with station-based stable IDs.
 
@@ -182,27 +284,46 @@ def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
     cap triangles and pairs opposing front/back diagonals on even-column strips. Writes `corner["uv"]`,
     `corner["normal"]`, `point["morph/<state>"]` and `face["region/<name>"]`, and returns `(geometry, {"charts": ...})`.
 
+    For a strip, give only the curves that define the shape, such as the two edges, a ridge and turns.
+    Use ordered open `rails` running along it, or `sections` across it. Each line can be a curve or an entire
+    `curve_fit` result. `count` samples each curve at equal arc lengths. The spans between lines are straight.
+    Use `surface_loft` for smooth interpolation across them. Do not fit curves to every row or column of
+    an existing mesh.
+
+    Sections must agree on closure. Closed sections automatically close the seam and need at least three
+    samples. With open rails use `closed=True` to join the last rail back to the first. The report warns
+    about neighbouring rails with opposing end-to-end directions. Unequal lengths can put matching features
+    at different stations. Increasing `count` cannot fix that skew. Use `surface_loft` with alignment marks.
+    `states` and other per-sample arrays have fixed dimensions. Rebuild them when changing `count`.
+
     >>> g, report = sheets({"tile": {"rows": [[[0, 1, 0], [1, 1, 0]], [[0, 0, 0], [1, 0, 0]]]}})
     >>> len(g.face["size"]), sorted(report["charts"])
     (2, ['tile'])
     """
-    built = native.sheets(grids)
-    return packing.to_geometry(mesh_topology.sheets_pack_dict(built)), {"charts": built["charts"]}
+    warnings: list[str] = []
+    built = native.sheets({name: _sample_grid(name, grid, warnings) for name, grid in grids.items()})
+    report = {"charts": built["charts"]}
+    if warnings:
+        report["warnings"] = warnings
+    return packing.to_geometry(mesh_topology.sheets_pack_dict(built)), report
 
 
 @query(id="vertex_normals")
 def vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
     """Get one smooth normal per vertex as an array, the same on both sides of a seam.
 
-    Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams.
+    Angle-weighted polygon smooth unit vertex normals, averaged across equal-position seams.
 
     See also: `shading.recompute_normals`, `shading.transfer_proxy_normals`, `shading.outline_normals`.
     """
+    _require_face_mesh(geometry, "vertex_normals", allow_empty=True)
     return _vertex_normals(geometry)
 
 
 def _vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
-    return native.vertex_normals(geometry.point["position"], packing.triangles(geometry))
+    return mesh_seam_topology.smooth_vertex_normals(
+        geometry.point["position"], geometry.corner["point"], geometry.face["size"]
+    )
 
 
 @query(id="boundary_loops")
@@ -217,6 +338,7 @@ def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint64]]:
     >>> [loop.tolist() for loop in boundary_loops(g)]
     [[70, 80, 90]]
     """
+    _require_face_mesh(geometry, "boundary_loops", allow_empty=True)
     loops = native.boundary_loops(geometry.point["position"], packing.triangles(geometry))
     return [geometry.point["id"][rows] for rows in loops]
 
@@ -225,7 +347,7 @@ def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint64]]:
 def locate(
     geometry: Geometry, faces: str | Sequence[int | str] | selection.Selector | ArrayLike
 ) -> list[dict[str, Any]]:
-    """Tell what place on the model face IDs mean, and how to look at it: for the IDs from a report or a query.
+    """Find where report face IDs lie on a mesh and return a camera to view or look at that place on the model.
 
     `faces` are stable IDs, as in `folded_face_ids` of `surface.subd_fit` or from `intersecting_faces`, names of
     face regions, or a `Selector` expression. The result has one entry for each patch of faces that touch, the largest
@@ -252,6 +374,7 @@ def locate(
     >>> [(place["faces"], place["regions"], place["position"]) for place in locate(strip, strip.face["id"][[0, 2]])]
     [([0], [], [0.5, 0.5, 0.0]), ([2], ['end'], [2.5, 0.5, 0.0])]
     """
+    _require_face_mesh(geometry, "locate", allow_empty=False)
     ids = np.unique(packing.parse_uint64_ids(selection.face_ids(geometry, faces), name="faces"))
     rows, found = selection.match_ids(geometry.face["id"], ids)
     if not found.all():
@@ -313,6 +436,9 @@ def intersecting_faces(
     >>> intersecting_faces(a, b)["crossing"].tolist()
     [[7, 9]]
     """
+    _require_face_mesh(a, "intersecting_faces", allow_empty=True)
+    if b is not None:
+        _require_face_mesh(b, "intersecting_faces", allow_empty=True)
     return inspection.intersections(a, b, touch=touch)
 
 
@@ -368,6 +494,7 @@ def intersecting_pairs(  # noqa: PLR0913
         if not isinstance(geom, Geometry):
             message = f"geometries[{name!r}] must be a Geometry, got {type(geom).__name__}"
             raise TypeError(message)
+        _require_face_mesh(geom, f"intersecting_pairs[{name!r}]", allow_empty=True)
     pair_indices = mesh_queries.resolve_intersecting_pair_indices(names, pairs, self_check=self_check)
     if not pair_indices:
         if detail:
@@ -486,10 +613,13 @@ def seam_check(  # noqa: PLR0913
 
     Extracts open polygon boundary loops when `loop_a` or `loop_b` is omitted, aligns full closed loops by
     default (`partial=False`), or inspects shared partial boundary chains when `partial=True` (for example a
-    mirrored half-mesh with an open rim). Explicit loops are names of lines, edge `Selector` expressions, or
+    mirrored half-mesh with an open rim). Duplicate-vertex UV seams are matched across coincident edges without
+    welding them first. Explicit loops are names of lines, edge `Selector` expressions, or
     ordered stable point IDs as `boundary_loops` returns.
-    Checks positions, normals, UVs, joint-name skin weights, simulated weld topology (including `expected_open_loops`
-    when provided), and optional Catmull-Clark boundary agreement.
+    Returns `compatible`, `counts`, `position_gap_m`, `normal_angle_deg`, `uv_gap`, `uv_classification`,
+    `uv_oriented`, `skin`, `subd_gap_m`, and `issues`, checking positions, normals, UVs, joint-name skin weights,
+    simulated weld topology (including `expected_open_loops` when provided), and optional Catmull-Clark boundary
+    agreement.
 
     `uv_classification` distinguishes shared, disjoint and mixed UV islands. Marked seams are cuts. Unmarked
     UV edges are shared when their endpoints match in either order within the weld tolerance. `uv_oriented`
@@ -516,6 +646,8 @@ def seam_check(  # noqa: PLR0913
     >>> report["compatible"], report["counts"]
     (True, [4, 4])
     """
+    _require_face_mesh(a, "seam_check", allow_empty=False)
+    _require_face_mesh(b, "seam_check", allow_empty=False)
     return _seam_check(
         a,
         b,
@@ -544,11 +676,11 @@ def seam_sync(  # noqa: PLR0913
     transition_rings: NonNegativeInt = 1,
     max_distance_m: NonNegative = 0.02,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Close the gap or step where two parts meet, as at a neck or wrist, by moving only one of them to the other.
+    """Align and synchronize the boundary vertices of two meshes that meet, moving one to close a neck or wrist gap.
 
     Performs one-sided synchronization (leaving `source` untouched): automatically pairs the closest open boundary
     loops (or uses `source_loop` / `target_loop`, each a named line, edge `Selector` expression, or ordered stable
-    point IDs), supporting exact 1:1
+    point IDs), moving duplicate-vertex UV-seam copies together without welding the UV seam. Supports exact 1:1
     vertex-count parity and integer subdivision parity (such as `30v <-> 120v`) evaluated along the smooth closed
     Catmull-Clark limit curve of `source`, including its `corner_sharpness` and creases. Optionally blends boundary
     positions (`position_blend`, updating `point["rest"]` consistently when present) and gives the seam the
@@ -577,6 +709,8 @@ def seam_sync(  # noqa: PLR0913
     >>> report["matched_vertices"], round(report["max_gap_after_m"], 6)
     (4, 0.0)
     """
+    _require_face_mesh(source, "seam_sync", allow_empty=False)
+    _require_face_mesh(target, "seam_sync", allow_empty=False)
     explicit_loops = (
         None if source_loop is None else functools.partial(selection.loop_rows, source, source_loop, "source_loop"),
         None if target_loop is None else functools.partial(selection.loop_rows, target, target_loop, "target_loop"),
@@ -643,8 +777,9 @@ def stitch_seam(  # noqa: PLR0913
     Align, blend, unify normals, skin weights and UV orientation, and weld or keep-split `part` onto `host`.
 
     Pairs open boundary loops automatically (or resolves explicit `host_loop` / `part_loop` named lines, edge
-    `Selector` expressions, or stable point IDs) with manifold winding alignment, supporting 1:1 parity and `2^k`
-    Catmull-Clark parity in
+    `Selector` expressions, or stable point IDs) with manifold winding alignment, preserving longitudinal
+    duplicate-vertex UV seams while welding across the joined rim (so `welded_points` counts all welded raw rows,
+    including UV-seam copies at shared rim positions). Supports 1:1 parity and `2^k` Catmull-Clark parity in
     `mode="keep_split"` with `check_subd=True`. Fits a proper `"rigid"` or `"similarity"` 4x4 transform mapping
     `part_loop` onto `host_loop` (returned in `report["transform"]` for `rig.attach_joints` and rigid accessories),
     blends boundary positions by `balance` (`0.0` keeps `host` fixed, `0.5` meets at the midpoint) over
@@ -682,6 +817,8 @@ def stitch_seam(  # noqa: PLR0913
     >>> rep["welded_points"], round(rep["max_gap_after_m"], 6), len(out["geometry"].face["size"])
     (4, 0.0, 8)
     """
+    _require_face_mesh(host, "stitch_seam", allow_empty=False)
+    _require_face_mesh(part, "stitch_seam", allow_empty=False)
     explicit_loops = (
         None if host_loop is None else functools.partial(selection.loop_rows, host, host_loop, "host_loop"),
         None if part_loop is None else functools.partial(selection.loop_rows, part, part_loop, "part_loop"),
@@ -700,6 +837,7 @@ def stitch_seam(  # noqa: PLR0913
     )
     raw, report = mesh_seam_stitch.stitch_seam_tables(_seam_mesh(host), _seam_mesh(part), options)
     rows_h, rows_p = report.pop("_seam_rows")
+    report.pop("_seam_pairs", None)
     synced_host = host.replace(**raw["changes_host"]) if raw["changes_host"] else host
     synced_part = part.replace(**raw["changes_part"]) if raw["changes_part"] else part
     if check_subd:
@@ -719,7 +857,7 @@ def stitch_seam(  # noqa: PLR0913
     count = len(host.point["id"])
     report["parts"] = ["host", "part"]
     report["vertices"] = [count + len(part.point["id"]), len(raw["welded_tables"]["point"]["id"])]
-    report["welded_rows"] = [[count + int(p), int(h)] for h, p in zip(rows_h, rows_p, strict=True)]
+    report["welded_rows"] = raw["welded_rows"]
     return {"geometry": Geometry(**raw["welded_tables"])}, report
 
 
@@ -741,6 +879,7 @@ def cap_holes(geometry: Geometry, *, region: str = "cap") -> tuple[Geometry, dic
     """Fill the holes of a mesh: close every open boundary loop with triangles.
 
     Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding.
+    Duplicate-vertex UV seams are kept split and are not treated as open holes.
 
     Preserves all existing point, corner, face, edge and whole attributes, assigns fresh stable IDs to the
     added cap vertices and faces, and tags cap faces under `face["region/<region>"]`. A cap has its own normals and
@@ -756,6 +895,7 @@ def cap_holes(geometry: Geometry, *, region: str = "cap") -> tuple[Geometry, dic
     >>> report["loops"], report["added_faces"]
     (2, 8)
     """
+    _require_face_mesh(geometry, "cap_holes", allow_empty=True)
     changes, report = mesh_cap.cap_holes_tables(transfer.tables(geometry), region=region)
     if changes is None:
         return geometry, report
@@ -813,7 +953,7 @@ def mirror(
     uv_mode: Literal["flip", "offset_u", "keep"] = "flip",
     swap_sides: bool = True,
 ) -> tuple[Geometry | Skeleton | Data, dict[str, Any]]:
-    """Make the other side from one: a right hand, foot, eye, ear or sleeve from the left, with its skeleton and names.
+    """Mirror or reflect a mesh or skeleton across an axis plane: make the other side (right hand, foot, eye from left).
 
     Mirror each value of the part and the results belong together as the originals did, without binding again:
 
@@ -1068,13 +1208,18 @@ def _piece_rows(geometry: Geometry, *, split_seams: bool) -> tuple[list[list[int
 
 
 @query(id="pieces")
-def pieces(geometry: Geometry, *, split_seams: bool = False) -> list[dict[str, Any]]:
-    """List the loose pieces of a mesh (connected components), the largest first.
+def pieces(geometry: Geometry, *, split_seams: bool = False, toward: Vec3 | None = None) -> list[dict[str, Any]]:
+    """List loose mesh pieces (connected components) and compare projected areas on a double wall.
 
     Each entry gives its zero-based `piece` number, counts of `faces` and point rows (`points`), and the
-    bounding box `min_m` and `max_m` in metres. Equal counts are ordered by first point row. Faces meet at
+    bounding box `min_m` and `max_m` in metres. Order is by descending face count, then first point row. Faces meet at
     a shared point or equal position. Use `split_seams=True` to count only shared point rows, keeping splits
     such as those at UV seams. A seam flag alone does not cut a mesh. Loose points and edges are ignored.
+
+    Give `toward` as the direction from the mesh to the viewer to compare sheets by size and winding.
+    This adds `area_m2` (surface area) and `front_m2` and `back_m2` (orthographic projected area facing
+    toward and away from the viewer). Each fan triangle counts separately, including hidden surfaces.
+    Stored shading normals have no effect. Open wraps and closed shells can have equal front and back areas.
 
     Pass the numbers to `mesh.extract_faces(pieces=...)` on the same mesh with the same `split_seams` setting.
     They can change when the mesh changes.
@@ -1085,6 +1230,15 @@ def pieces(geometry: Geometry, *, split_seams: bool = False) -> list[dict[str, A
     [(0, [0.0, 0.0, 0.0]), (1, [2.0, 0.0, 0.0])]
     """
     faces, groups = _piece_rows(geometry, split_seams=split_seams)
+    if toward is not None:
+        axis = _unit_direction(toward, "toward")
+        if not groups:
+            return []
+        a, b, c = geometry.point["position"][packing.triangles(geometry)].astype(np.float64).transpose(1, 0, 2)
+        area = np.cross(b - a, c - a) * 0.5
+        projection = area @ axis
+        measures = np.column_stack([np.linalg.norm(area, axis=1), projection.clip(min=0), (-projection).clip(min=0)])
+        by_face = np.add.reduceat(measures, packing.triangle_starts(geometry), axis=0)
     result = []
     for index, rows in enumerate(groups):
         points = np.unique([point for row in rows for point in faces[row]])
@@ -1098,6 +1252,9 @@ def pieces(geometry: Geometry, *, split_seams: bool = False) -> list[dict[str, A
                 "max_m": positions.max(axis=0).tolist(),
             }
         )
+        if toward is not None:
+            total, front, back = by_face[rows].sum(axis=0).tolist()
+            result[-1].update(area_m2=total, front_m2=front, back_m2=back)
     return result
 
 
@@ -1116,10 +1273,70 @@ def _piece_mask(geometry: Geometry, wanted: int | Sequence[int], *, split_seams:
     return kept
 
 
+class CutPlane(TypedDict):
+    origin: Vec3
+    normal: Vec3
+
+
 def _extract_sources(_arguments: Mapping[str, Any], report: Mapping[str, Any], rows: PointRows) -> dict[str, set[int]]:
     if "source_point_ids" in report:
         return {"geometry": {report["source_point_ids"][i] for i in rows}}
+    if origins := report.get("point_origins"):
+        found: set[int] = set()
+        for pid in rows.values():
+            if parents := origins.get(str(pid)):
+                found.update(parents)
+            else:
+                found.add(pid)
+        return {"geometry": found}
     return {"geometry": set(rows.values())}
+
+
+def _filter_plane_landmarks(
+    geometry: Geometry,
+    origin: NDArray[np.float64],
+    normal: NDArray[np.float64],
+) -> tuple[Geometry, bool]:
+    marks = geometry.whole.get("landmarks")
+    if not marks or not isinstance(marks, Mapping):
+        return geometry, False
+    names = list(marks)
+    anchors = packing.anchor_rows(geometry, [marks[name] for name in names])
+    tris = packing.triangles(geometry)
+    positions = np.asarray(geometry.point["position"], dtype=np.float64)
+    pts = np.asarray(
+        [np.asarray(anchor["barycentric"], dtype=np.float64) @ positions[tris[anchor["face"]]] for anchor in anchors],
+        dtype=np.float64,
+    )
+    scale_floor = float(np.linalg.norm(np.ptp(positions, axis=0))) if len(positions) else 0.0
+    _, _, sides = mesh_clip.plane_distances(pts, origin, normal, scale_floor=scale_floor)
+    kept = {name: marks[name] for name, side in zip(names, sides.tolist(), strict=True) if side >= 0}
+    if len(kept) == len(marks):
+        return geometry, False
+    return geometry.replace(whole={"landmarks": kept}), not kept
+
+
+def _extract_by_plane(
+    geometry: Geometry,
+    plane: Mapping[str, Any],
+    cut_line: str | None,
+) -> tuple[Geometry, dict[str, Any]]:
+    line_name = None if cut_line is None else selection.check_name(cut_line, "region")
+    origin, normal = mesh_clip.parse_cut_plane(plane)
+    clipped = mesh_clip.clip_mesh_by_plane(transfer.tables(geometry), origin, normal)
+    source_geom, drop_empty_marks = _filter_plane_landmarks(geometry, origin, normal)
+    result, dropped = transfer.apply(source_geom, clipped.stencil)
+    if drop_empty_marks and "landmarks" in result.whole and not result.whole["landmarks"]:
+        result = result.replace(whole={"landmarks": None})
+    if line_name is not None:
+        result = transfer.name_line(result, line_name, clipped.cut_edges)
+    report = dict(clipped.report)
+    if clipped.point_origins:
+        report["point_origins"] = clipped.point_origins
+    if dropped:
+        report["dropped_attributes"] = dropped
+        report["warnings"] = [*report["warnings"], f"dropped attributes: {', '.join(dropped)}"]
+    return result, report
 
 
 def _part_numbering(tables: dict[str, Any], part: str) -> Mapping[str, Any]:
@@ -1148,6 +1365,34 @@ def _part_numbering(tables: dict[str, Any], part: str) -> Mapping[str, Any]:
     return {**record, **part_ids.numbering(transfer.tables(cage))}
 
 
+_EXTRACT_CHOICE = "give exactly one of faces, region, pieces, part, seam+keep_point, or plane"
+
+
+def _check_extract_flags(  # noqa: PLR0913
+    *,
+    part: Any,
+    faces: Any,
+    region: Any,
+    seam: Any,
+    keep_point: Any,
+    pieces: Any,
+    split_seams: bool,
+    plane: Any,
+    cut_line: Any,
+) -> None:
+    if (seam is not None) != (keep_point is not None):
+        message = "seam and keep_point must be given together"
+        raise ValueError(message)
+    if split_seams and pieces is None:
+        message = "split_seams applies only to pieces"
+        raise ValueError(message)
+    if cut_line is not None and plane is None:
+        message = "cut_line applies only to plane"
+        raise ValueError(message)
+    if sum(item is not None for item in (faces, region, seam, pieces, part, plane)) > 1:
+        raise ValueError(_EXTRACT_CHOICE)
+
+
 @register(id="extract_faces", point_sources=_extract_sources)
 def extract_faces(  # noqa: PLR0913
     geometry: Geometry,
@@ -1159,8 +1404,16 @@ def extract_faces(  # noqa: PLR0913
     keep_point: int | str | selection.Selector | None = None,
     pieces: NonNegativeInt | Sequence[int] | None = None,
     split_seams: bool = False,
+    plane: CutPlane | None = None,
+    cut_line: str | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Take a part off or out of a mesh: chosen faces, loose pieces, one side of a seam, or a part welded on before.
+    """Take a part off or cut a mesh in two with a plane: chosen faces, loose pieces, a seam side, or a welded part.
+
+    Give `plane` as `{"origin": [x, y, z], "normal": [nx, ny, nz]}` to slice any polygon mesh (triangles, quads, or
+    convex/concave n-gons) and keep the half-space `(p - origin) · normal >= 0`. Faces crossing the plane are split
+    cleanly without triangulating uncut polygons, and every attribute in the attribute table (UVs, skin weights,
+    morphs, normals, tangents, materials, face regions, creases, named lines, and surviving landmarks) is carried onto
+    the kept half. Give `cut_line` to name the cut rim edges in `edge["region/<cut_line>"]`.
 
     Give `part` the name of an input to a tagged weld by `combine` to get its original point order and
     point and face IDs at the current positions, including the welded ring. Keep the face order and connectivity
@@ -1192,16 +1445,24 @@ def extract_faces(  # noqa: PLR0913
     >>> sub, report = extract_faces(g, faces=[10])
     >>> report["points"], report["faces"], report["removed_faces"], report["boundary_edges"]
     ([6, 4], [2, 1], 1, 4)
+    >>> half, cut_report = extract_faces(g, plane={"origin": [0.5, 0, 0], "normal": [1, 0, 0]}, cut_line="slice")
+    >>> cut_report["split_faces"], cut_report["cut_edges"], int(half.edge["region/slice"].sum())
+    (1, 1, 1)
     """
-    if (seam is not None) != (keep_point is not None):
-        message = "seam and keep_point must be given together"
-        raise ValueError(message)
-    if split_seams and pieces is None:
-        message = "split_seams applies only to pieces"
-        raise ValueError(message)
-    choice = "give exactly one of faces, region, pieces, part, or seam+keep_point"
-    if sum(item is not None for item in (faces, region, seam, pieces, part)) > 1:
-        raise ValueError(choice)
+    _require_face_mesh(geometry, "extract_faces", allow_empty=False)
+    _check_extract_flags(
+        part=part,
+        faces=faces,
+        region=region,
+        seam=seam,
+        keep_point=keep_point,
+        pieces=pieces,
+        split_seams=split_seams,
+        plane=plane,
+        cut_line=cut_line,
+    )
+    if plane is not None:
+        return _extract_by_plane(geometry, plane, cut_line)
     if faces is not None:
         wanted = packing.parse_uint64_ids(selection.face_ids(geometry, faces), name="faces", allow_empty=False)
         keep_face = mesh_extract.extract_mask_by_faces(np.asarray(geometry.face["id"], dtype=np.uint64), wanted)
@@ -1215,7 +1476,7 @@ def extract_faces(  # noqa: PLR0913
     elif seam is not None and keep_point is not None:
         keep_face = _parse_seam_mask(geometry, seam, keep_point)
     else:
-        raise ValueError(choice)
+        raise ValueError(_EXTRACT_CHOICE)
     out_tables, report = mesh_extract.compact_extracted(transfer.tables(geometry), keep_face)
     if part is not None:
         part_ids.restore(out_tables, _part_numbering(out_tables, part), report)
@@ -1504,6 +1765,9 @@ def cull_faces(  # noqa: PLR0913
 def _line_pairs(
     geometry: Geometry, line: str | Sequence[int | str] | selection.Selector | selection.Row, *, closed: bool
 ) -> NDArray[np.intp]:
+    if "id" not in geometry.point:
+        message = "tag_region(..., line=...) requires point['id'] on the geometry"
+        raise ValueError(message)
     ids, closed = selection.chain_ids(geometry, line, closed=closed, label="line")
     rows, _ = selection.lookup_ids(geometry.point["id"], ids, name="line", label="point", allow_empty=False)
     if len(rows) < 2:  # noqa: PLR2004
@@ -1575,12 +1839,7 @@ def find_lines(
     [('rim', True, 0.0), ('low', False, 1.0)]
     """
     places = geometry.point["position"].astype(np.float64)
-    target = None
-    if isinstance(near, str | Mapping):
-        ids = selection.point_ids(geometry, near, label="near", allow_face_regions=True)
-        target = places[selection.lookup_ids(geometry.point["id"], ids)[0]].mean(axis=0)
-    elif near is not None:
-        target = np.asarray(near, dtype=np.float64)
+    target = None if near is None else selection.place_of(geometry, near, label="near")
     wanted = [names] if isinstance(names, str) else list(names)
     found = []
     for name in selection.region_names(geometry.edge):
@@ -1623,7 +1882,8 @@ def tag_region(  # noqa: PLR0913
 
     - `line`: stable point IDs in order, such as `point_ids` from `topology.trace_loop`, one from `mesh.boundary_loops`,
       named line(s), a row beside one such as `{"beside": "elbow", "rows": 2, "toward": "wrist"}`, or an edge
-      `Selector`, each joined to the next by an edge, and the last to the first when `closed`.
+      `Selector`, each joined to the next by an edge, and the last to the first when `closed`. Works on both polygon
+      meshes and faceless curves carrying `point["id"]` and `edge["point"]`.
       It is written to `edge["region/<name>"]`.
     - `border`: lines, by name or edge `Selector`, that together close off some faces, such as the rims of an ear or of
       a panel. The faces on the smaller side are written to `face["region/<name>"]`, or those on the side of `points`
@@ -1662,6 +1922,7 @@ def tag_region(  # noqa: PLR0913
         pairs = _line_pairs(geometry, line, closed=closed)
         named = transfer.name_line(geometry, region_name, pairs, add=not replace)
         return named, {"region": region_name, "edges": int(named.edge[f"region/{region_name}"].sum())}
+    _require_face_mesh(geometry, "tag_region", allow_empty=True)
     if border is None:
         selected = _chosen_faces(geometry, faces, points, all_points=all_points)
     else:
@@ -1735,6 +1996,7 @@ def set_landmarks(
     >>> [named.whole["landmarks"][name]["barycentric"] for name in ("tip", "middle")], report["distance_m"]
     ([(0.0, 1.0, 0.0), (0.5, 0.25, 0.25)], {'middle': 0.125})
     """
+    _require_face_mesh(geometry, "set_landmarks", allow_empty=False)
     triangles = packing.triangles(geometry)
     ids = {int(point): row for row, point in enumerate(geometry.point["id"])}
     by_id, by_place, anchors = _classify_landmarks(geometry, points)

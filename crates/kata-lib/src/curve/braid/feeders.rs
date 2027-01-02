@@ -101,6 +101,7 @@ fn feeder_scale(spine: &SampledSpine, reach: &[f64], start: usize, end: usize) -
 
 pub(super) struct Feeders<'a> {
     pub spine: &'a SampledSpine,
+    pub width_override: Option<f64>,
     pub lateral: &'a [f64],
     pub depth: &'a [f64],
     pub width_scale: f64,
@@ -149,9 +150,8 @@ impl Feeders<'_> {
             let root = (1.0 - FEED_ROOT_SHARE).mul_add(smoothstep(0.0, 0.35, t(i)), FEED_ROOT_SHARE);
             let tip = 0.45_f64.mul_add(-smoothstep(0.65, 1.0, t(i)), 1.0);
             let width = self.width_scale * 0.72 * 0.25_f64.mul_add(-spine.u_vals[i], 1.0);
-            widths.push(to_f32(
-                (f64::from(spine.widths[i]) * width * root * tip).max(MIN_STRAND_SIZE_M),
-            ));
+            let base_w = self.width_override.unwrap_or_else(|| f64::from(spine.widths[i]));
+            widths.push(to_f32((base_w * width * root * tip).max(MIN_STRAND_SIZE_M)));
             thickness.push(to_f32(
                 (f64::from(spine.thicknesses[i]) * 0.48 * root * tip).max(MIN_STRAND_SIZE_M),
             ));

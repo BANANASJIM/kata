@@ -160,6 +160,7 @@ def render_skill() -> str:
         'kata.spec(search="stop the skirt clipping the legs")  # the tools that do it, best first',
         'kata.spec("subd_fit", search="keep both sides the same")  # the parts of one long docstring about something',
         'kata.spec("clearance")  # one tool in full: parameters, ranges, docstring; also "Character.apply"',
+        'kata.spec("Rotation")  # inspect a type alias or TypedDict schema and which tools use it',
         "kata.spec()  # every module, what it is about and its tools",
         'kata.spec(module="shading")  # one module; input_type="Skeleton" lists what takes that type',
         'kata.spec("api")  # top-level functions, types, and Character signatures',
@@ -174,6 +175,29 @@ def render_skill() -> str:
             "[clothes](../kata-garment/SKILL.md), [hair](../kata-hair/SKILL.md). To make a body move, see "
             "[rigging and posing](../kata-rig/SKILL.md). "
             "[Comparing with a reference](references/compare.md) tells how to judge the result."
+        ),
+        "",
+        "## Replay a strip from two rails",
+        "",
+        (
+            "Fit only the edges, ridges and turns that define the shape. Spans between curves are straight. "
+            "Use `surface.surface_loft` for smooth interpolation across them. Do not fit a curve to every row "
+            "or column of an existing mesh."
+        ),
+        "",
+        "```python",
+        "from kata.algorithms import mesh, surface",
+        "",
+        'a = surface.curve_fit([[0, 0, 0], [1, 0, 0]], "left")',
+        'b = surface.curve_fit([[0, 1, 0], [1, 1, 0]], "right")',
+        'strip, report = mesh.sheets({"strip": {"rails": [a["curve"], b["curve"]], "count": 16}})',
+        "```",
+        "",
+        (
+            "Use `sections` for cross sections. Their curves must all be open or all closed. Closed sections "
+            "close the seam automatically. Rails must be open and run in the same direction. Unequal arc "
+            "lengths can misalign landmarks. Change `count` to vary density along the curves. Rebuild fixed "
+            "grids such as `states` and UVs at the new density."
         ),
         "",
         "## Common Chains",
@@ -246,9 +270,17 @@ def render_skill() -> str:
         (
             "| Fit hands, feet and a head already in place | "
             "`g, report = mesh.combine(stitch='body', body=body, head=head, mirror=True, "
-            "**{'hand.L': hand, 'foot.L': foot})` fits and welds the closest open rings of equal size. "
-            "`report['warnings']` names a part left too far from its opening and any sharp turn. After shaping "
-            "or subdivision, `mesh.extract_faces(g, part='hand.R')` returns the hand with its own point and face IDs |"
+            "**{'hand.L': hand, 'foot.L': foot})` fits and welds the closest open rings of equal size without "
+            "collapsing duplicate-vertex UV seams (`seam_check`, `seam_sync`, `stitch_seam` and `cap_holes` keep UV "
+            "seams split too). `report['warnings']` names a part left too far from its opening and any sharp turn. "
+            "After shaping or subdivision, `mesh.extract_faces(g, part='hand.R')` returns the hand with its own point "
+            "and face IDs |"
+        ),
+        (
+            "| Cut a mesh with a plane | "
+            "`half, report = mesh.extract_faces(g, plane={'origin': p, 'normal': n}, cut_line='rim')` "
+            "keeps `(x - p) · n >= 0` for triangles, quads and n-gons, carries all attributes, and names the cut "
+            "rim in `edge['region/rim']` |"
         ),
         (
             "| Start from a ready head, hand, foot or body | `library = kata.Library('library')`, the folder in the "
@@ -303,7 +335,8 @@ def render_skill() -> str:
         (
             "| Preserve rig metadata on export | `kata.io.external.read` -> `kata.export_vrm` for `mapping`, "
             "`drivers`, `spring_bones` and `first_person`, or `kata.export_glb` for `spring_bones`. "
-            "Use `kata.export_usd(values, drivers=driver)` for the full result of `rig.fit_pose_driver`. |"
+            "Use `kata.export_usd(values, path='body.usdc')` to keep `drivers` and every `pose_driver` slot from "
+            "`rig.fit_pose_driver` alongside the skeleton. |"
         ),
         (
             "| VRM camera visibility | `kata.export_vrm(values, meta=meta, first_person={slot: 'thirdPersonOnly'})` "
@@ -422,6 +455,15 @@ def render_skill() -> str:
             "| See how far in or out of a reference | "
             "`skin.closest_points(ref, geometry.point['position'])['signed_distance']` as a point column -> "
             "`look={'shader': 'attribute', 'attribute': name, 'colormap': 'diverging', 'range': [-0.002, 0.002]}` |"
+        ),
+        (
+            "| Fit and replay shading normals without a reference mesh | "
+            "`fit = shading.fit_normal_field(part, ref, faces={'exclude': ['mouth_inside', 'neck', 'cranium']}, "
+            "mirror=True, max_distance_m=0.003)` -> inspect `fit['region_errors_deg']`, `fit['holdout_error_deg']` "
+            "and `fit['warnings']` -> replay `shading.transfer_proxy_normals(..., field=fit['field'], "
+            "fade_m={'neck': 0.025, 'cranium': 0.02, 'mouth_inside': 0.0})` in the recipe while the part is in its "
+            "fitted rest pose (before moving or posing), without keeping `ref` or vertex IDs; inspect with "
+            "`look={'shader': 'cel', 'normals': 'stored'}` |"
         ),
         (
             "| Inspect surface continuity | "

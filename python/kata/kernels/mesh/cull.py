@@ -10,6 +10,7 @@ import numpy as np
 from kata.kernels import native
 from kata.kernels.geometry import ring_directions
 from kata.kernels.mesh import extract as mesh_extract
+from kata.kernels.mesh.seam_topology import smooth_vertex_normals
 from kata.kernels.mesh.topology import (
     EPS,
     MANIFOLD_EDGE_FACES,
@@ -294,7 +295,7 @@ def _self_hit_distances(
 def _active_samples(
     surface: SurfaceData,
 ) -> tuple[int, NDArray[np.intp], NDArray[np.float64], NDArray[np.float64]]:
-    v_normals = native.vertex_normals(surface.positions, surface.triangles)
+    v_normals = smooth_vertex_normals(surface.positions, surface.corner_points, surface.face_sizes)
     tri_centroids, tri_normals = triangle_centroids_and_normals(surface)
     sample_pts = np.concatenate((surface.positions, tri_centroids), axis=0)
     sample_nrm = np.concatenate((v_normals, tri_normals), axis=0).astype(np.float64)
