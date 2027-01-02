@@ -1604,16 +1604,37 @@ def test_symmetrize_warns_when_points_are_unmatched() -> None:
 
     asym_pos = pts.copy()
     asym_pos[2, 2] += 0.001
-    _, asym_rep = shape.symmetrize(patch.replace(point={"position": asym_pos}))
+    asym = patch.replace(point={"position": asym_pos})
+    _, asym_rep = shape.symmetrize(asym)
     assert asym_rep["unmatched"] == 2
     assert asym_rep["moved"] == 0
     assert any("unmatched" in w and "tolerance_m" in w for w in asym_rep["warnings"])
+
+    # Masking to matched vertices does not warn even though whole-mesh unmatched stays 2.
+    _, masked_ok = shape.symmetrize(asym, ids=[3, 5])
+    assert masked_ok["unmatched"] == 2
+    assert masked_ok["warnings"] == []
+
+    # Masking over a mix of matched and unmatched vertices counts only selected unmatched vertices.
+    _, masked_warn = shape.symmetrize(asym, ids=[2, 3, 5])
+    assert masked_warn["unmatched"] == 2
+    assert any("1 of 3 selected point(s)" in w for w in masked_warn["warnings"])
+
+    # Zero blend is an explicit no-op and emits no warning.
+    _, blend0 = shape.symmetrize(asym, blend=0.0)
+    assert blend0["unmatched"] == 2
+    assert blend0["warnings"] == []
 
     off_origin = patch.replace(point={"position": pts + np.array([0.35, 0.0, 0.0], dtype=np.float32)})
     _, off_rep = shape.symmetrize(off_origin)
     assert off_rep["unmatched"] == 9
     assert off_rep["moved"] == 0
     assert any("unmatched" in w and "center" in w for w in off_rep["warnings"])
+
+    # Empty symmetry_map (e.g. off-center mesh with default center=0) advises setting center in mesh.symmetry_map.
+    _, map_rep = shape.symmetrize(off_origin, pairs=mesh.symmetry_map(off_origin))
+    assert map_rep["unmatched"] == 9
+    assert any("center" in w and "symmetry_map" in w for w in map_rep["warnings"])
 
 
 def test_transform_rejects_singular_matrices_with_or_without_normals() -> None:

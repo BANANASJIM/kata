@@ -1136,6 +1136,39 @@ def _symmetrize_sources(
     return {"geometry": found}
 
 
+def _symmetrize_warning(
+    counts: tuple[int, int, int],
+    *,
+    has_targets: bool,
+    pairs: Mapping[str, Any] | ArrayLike | None,
+    plane: tuple[str, float, float],
+) -> str:
+    unmatched, active, total = counts
+    axis, center, tolerance_m = plane
+    noun = "selected point(s)" if active < total else "point(s)"
+    if pairs is None:
+        return (
+            f"{unmatched} of {active} {noun} were unmatched within tolerance_m={tolerance_m:g} "
+            f"about {axis}={center:g}; raise tolerance_m, set center, or pass pairs from mesh.symmetry_map"
+        )
+    if isinstance(pairs, Mapping) and pairs.get("midline") is not None:
+        if not has_targets:
+            return (
+                f"{unmatched} of {active} {noun} were left unmatched (pairs and pairs['midline'] are empty); "
+                "set center or tolerance_m in mesh.symmetry_map"
+            )
+        return f"{unmatched} of {active} {noun} were left unmatched (not in pairs or pairs['midline'])"
+    if not has_targets:
+        return (
+            f"{unmatched} of {active} {noun} were left unmatched (pairs is empty and no midline points were within "
+            f"tolerance_m={tolerance_m:g} about {axis}={center:g}); set center or tolerance_m in mesh.symmetry_map"
+        )
+    return (
+        f"{unmatched} of {active} {noun} were left unmatched (not in pairs or midline within "
+        f"tolerance_m={tolerance_m:g}); pass pairs from mesh.symmetry_map or raise tolerance_m"
+    )
+
+
 @register(id="symmetrize", point_sources=_symmetrize_sources)
 def symmetrize(  # noqa: PLR0913
     geometry: Geometry,
@@ -1177,25 +1210,26 @@ def symmetrize(  # noqa: PLR0913
     pair_rows, midline_rows = _resolve_symmetry_rows(geometry, pairs, (axis, col, center, tolerance_m))
     n_pts = len(geometry.point["id"])
     unmatched_count = n_pts - _PAIR_COLS * len(pair_rows) - len(midline_rows)
-    warnings: list[str] = []
-    if unmatched_count > 0:
-        if pairs is None:
-            warnings.append(
-                f"{unmatched_count} of {n_pts} point(s) were unmatched within tolerance_m={tolerance_m:g} "
-                f"about {axis}={center:g}; raise tolerance_m, set center, or pass pairs from mesh.symmetry_map"
-            )
-        elif isinstance(pairs, Mapping) and pairs.get("midline") is not None:
-            warnings.append(
-                f"{unmatched_count} of {n_pts} point(s) were left unmatched (not in pairs or pairs['midline'])"
-            )
-        else:
-            warnings.append(
-                f"{unmatched_count} of {n_pts} point(s) were left unmatched (not in pairs or midline within "
-                f"tolerance_m={tolerance_m:g}); pass pairs from mesh.symmetry_map or raise tolerance_m"
-            )
     eff_weights = blend * dense_w
-    old_pos = geometry.point["position"]
     has_targets = len(pair_rows) > 0 or len(midline_rows) > 0
+    matched_mask = np.zeros(n_pts, dtype=bool)
+    if len(pair_rows) > 0:
+        matched_mask[pair_rows.reshape(-1)] = True
+    if len(midline_rows) > 0:
+        matched_mask[midline_rows] = True
+    active_mask = eff_weights > 0.0
+    active_unmatched = int((active_mask & ~matched_mask).sum())
+    warnings: list[str] = []
+    if active_unmatched > 0:
+        warnings.append(
+            _symmetrize_warning(
+                (active_unmatched, int(active_mask.sum()), n_pts),
+                has_targets=has_targets,
+                pairs=pairs,
+                plane=(axis, center, tolerance_m),
+            )
+        )
+    old_pos = geometry.point["position"]
     warn_entry: dict[str, Any] = {"warnings": warnings} if warnings else {}
 
     if n_pts == 0 or blend == 0.0 or not has_targets or not bool((eff_weights > 0.0).any()):
