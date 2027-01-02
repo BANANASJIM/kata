@@ -1047,7 +1047,6 @@ def _stitch_mirror_second_side(  # noqa: PLR0913
         point_id_start=None,
         face_id_start=None,
         remap_skin_joints=packing.remap_skin_joints,
-        synthesize_normals=native.vertex_normals,
     )
     m_tables, m_report = mesh_patch_stitch.stitch_patch_tables(
         transfer.tables(result), transfer.tables(m_patch), m_mask, m_opts
@@ -1159,7 +1158,6 @@ def patch_replace(  # noqa: PLR0913
         point_id_start=point_id_start,
         face_id_start=face_id_start,
         remap_skin_joints=packing.remap_skin_joints,
-        synthesize_normals=native.vertex_normals,
     )
     tables, report = mesh_patch_stitch.stitch_patch_tables(
         transfer.tables(cage), transfer.tables(patch), removed_mask, options
