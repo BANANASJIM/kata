@@ -168,6 +168,8 @@
   "bangs": ["hair.hair_sheet", "hair.hair_guides", "hair.hair_cards"],
   "make bangs": ["hair.hair_sheet", "hair.hair_guides"],
   "make hair": ["hair.hair_sheet", "hair.hair_guides"],
+  "long hair": ["hair.hair_sheet"],
+  "make long hair": ["hair.hair_sheet"],
   "make a ponytail": ["hair.hair_sheet", "curve.curve_gather"],
   "bob": ["hair.hair_sheet"],
   "make a bob": ["hair.hair_sheet"],
@@ -742,6 +744,5 @@
   "upscale a low resolution texture": [],
   "voxel remesh the sculpt": [],
   "walk cycle animation": [],
-  "water droplets running down the skin": [],
-  "cut a mesh in two with a plane": []
+  "water droplets running down the skin": []
 }

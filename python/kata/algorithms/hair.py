@@ -479,7 +479,7 @@ def hair_cards(  # noqa: PLR0913
 
     `report["diagnostics"]` measures the swept mesh without judging it: `max_segment_turn_deg` of the guides,
     `max_normal_step_m` and `max_lateral_step_m` of one section column across one station interval, `zones`
-    (`"body"`, `"crown"`, `"fork_stitch"`, `"release"`, `"root_cap"`, `"tip"`) with `max_fold_deg`,
+    (`"body"`, `"fork_stitch"`, `"release"`, `"root_cap"`, `"tip"`) with `max_fold_deg`,
     `min_ring_dihedral_deg`, `inverted_faces` and `first_inverted`, and `open_boundary_loops`,
     `open_boundary_edges` and `nonmanifold_edges`. Every extreme holds its `value` and its place: `strand` (-1 when
     nothing qualified), `segment`, `station`, `curve_u` and `column`. `report["forks"]` has one record per Y-split
@@ -544,7 +544,7 @@ def hair_sheet(  # noqa: PLR0913
     custom_closed: bool = True,
     custom_creases: Sequence[NonNegativeInt] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Make hair lock by lock, as bangs, a bob, a ponytail or twin tails, each from two edge curves and a crest.
+    """Make hair lock by lock, as bangs, a bob, long hair, a ponytail or twin tails, each from two edges and a crest.
 
     Loft two edge rails and an optional third crest rail for varying thickness and ridge position.
 
