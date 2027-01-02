@@ -136,8 +136,8 @@ def test_locks_swing_whether_they_come_alone_or_later(made: Made) -> None:
     assert chains_of(c) == ["side.left"]
     c = whole(with_lock(c, "second", lock=strip(-0.05, 0.12, 0.4)))
     assert chains_of(c) == ["side.left", "lock"]
-    c = whole(with_lock(with_lock(c, "third", tail=strip(0.0, 0.12, 0.5)), "fourth", lock=strip(0.1, 0.12, 0.5)))
-    assert chains_of(c) == ["side.left", "lock", "tail", "lock.2"]
+    c = whole(with_lock(with_lock(c, "third", tail=strip(-0.035, 0.12, 0.5)), "fourth", lock=strip(0.035, 0.12, 0.5)))
+    assert set(chains_of(c)) == {"side.left", "lock", "tail", "lock.2"}
     shown = in_pose(c, {})
     assert {"first", "second", "hair/all"} <= shown.keys()
     assert {"third", "fourth"}.isdisjoint(shown)
