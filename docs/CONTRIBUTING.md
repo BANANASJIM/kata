@@ -17,6 +17,7 @@ Read [architecture.md](architecture.md) before writing code. Style and the rules
 | Before the merge, on a machine of your own | `pixi run check-changed`: every static check, and the tests that the change can affect, with those for the GPU and the solver |
 | On the pull request, on GitHub | The same without the GPU, solver, external-tool and Rust unit tests |
 | On `main`, on GitHub | Every fast test, for each commit that changes more than documentation |
+| On `main` and `windows`, on GitHub | Kata built on Windows, and the tests of the core there. It is not required. A pull request runs it only if it changes what differs between systems. |
 | On `main`, on a machine of your own | `pixi run check`, the full check, after a merge or after a few of them |
 
 `pixi.toml` defines every task. [tools/dev/affected_tests.py](../tools/dev/affected_tests.py) picks the tests by following imports, and for a page or a tool those that name it. For Rust, build files, data, and the parts of `kata` that everything uses, it picks all of them.

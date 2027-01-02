@@ -123,6 +123,7 @@ mod tests {
 
     #[test]
     #[ignore = "a program for the other tests"]
+    #[expect(clippy::zombie_processes, reason = "the test is whether it is stopped from outside")]
     fn starts_another_and_sleeps() {
         // It inherits stdout, which stays open for as long as it runs.
         Command::new(env::current_exe().expect("the test binary"))
