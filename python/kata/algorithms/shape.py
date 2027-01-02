@@ -759,14 +759,10 @@ def place(geometry: Geometry, result: Data, *, update_normals: bool = True) -> t
         hint = " (pass them in Data(arrays={'id': ..., 'position': ...}), not in Data.value)" if in_value else ""
         message = f"result.arrays is missing {', '.join(repr(k) for k in missing_keys)}{hint}; arrays: {found}"
         raise ValueError(message)
-    ids = packing.parse_uint64_ids(result.arrays["id"], name="wanted")
-    raw_positions = np.asarray(result.arrays["position"])
-    if (
-        raw_positions.dtype == np.bool_
-        or raw_positions.dtype.kind not in ("i", "u", "f")
-        or contains_bool(raw_positions)
-    ):
-        message = "result.arrays['position'] must be a numeric array, not bool"
+    ids = packing.parse_uint64_ids(result.arrays["id"], name="result.arrays['id']")
+    raw_positions = result.arrays["position"]
+    if raw_positions.dtype.kind not in ("i", "u", "f"):
+        message = f"result.arrays['position'] must have a real numeric dtype, got {raw_positions.dtype}"
         raise TypeError(message)
     positions = np.asarray(raw_positions, dtype=np.float32)
     if positions.shape != (len(ids), _XYZ):

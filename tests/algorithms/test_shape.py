@@ -1659,8 +1659,13 @@ def test_place_validates_result_arrays_and_documents_data_arrays() -> None:
         shape.place(tri, kata.Data({}, arrays={"id": [0]}))
     with pytest.raises(ValueError, match=r"result\.arrays\['position'\] must have shape \(1, 3\)"):
         shape.place(tri, kata.Data({}, arrays={"id": [0], "position": [[0, 0, 1], [1, 0, 0]]}))
-    with pytest.raises(TypeError, match=r"result\.arrays\['position'\].*numeric"):
+    with pytest.raises(TypeError, match=r"result\.arrays\['position'\].*real numeric dtype.*bool"):
         shape.place(tri, kata.Data({}, arrays={"id": [0], "position": np.array([[True, False, True]])}))
+    with pytest.raises(TypeError, match=r"result\.arrays\['position'\].*real numeric dtype") as str_err:
+        shape.place(tri, kata.Data({}, arrays={"id": [0], "position": np.array([["a", "b", "c"]])}))
+    assert "not bool" not in str(str_err.value)
+    with pytest.raises(TypeError, match=r"result\.arrays\['id'\]"):
+        shape.place(tri, kata.Data({}, arrays={"id": [], "position": []}))
     assert "arrays" in kata.spec("place")["doc"]
     assert ">>>" in kata.spec("place")["doc"]
 
