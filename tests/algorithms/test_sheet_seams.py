@@ -59,6 +59,32 @@ def test_faint_crests_on_curved_surface_still_lower_the_rim() -> None:
         hair.hair_sheet(g)
 
 
+@pytest.mark.parametrize("ridge_m", [0, 0.0002, 0.004])
+def test_every_groove_on_a_ball_goes_inward(ridge_m: float) -> None:
+    """Six strips round a ball, with crests from flat to high. Outward would make a ridge of the groove."""
+    heights = np.linspace(1.1, -0.3, 8)
+
+    def line(turn: float, lift: float = 0) -> list[list[float]]:
+        across = np.cos(heights)
+        return ((0.1 + lift) * np.stack([across * np.sin(turn), np.sin(heights), across * np.cos(turn)], 1)).tolist()
+
+    guides: dict[str, Any] = {}
+    for i in range(6):
+        left, right = i * np.pi / 3, (i + 1) * np.pi / 3
+        guides[f"ball/edge/{i}"] = {"points": line(left)[:5]}
+        guides[f"ball/{i}/A"] = {"parent": f"ball/edge/{i}", "points": line(left + 0.05)[5:]}
+        guides[f"ball/{i}/B"] = {"parent": f"ball/edge/{(i + 1) % 6}", "points": line(right - 0.05)[5:]}
+        guides[f"ball/{i}/T"] = {"points": line((left + right) / 2, ridge_m)}
+    rails = hair.hair_guides(guides=guides)
+    grooves = {f"ball/edge/{i}": 0.001 for i in range(6)}
+    mesh, report = hair.hair_sheet(rails, pairs="named", groove_m=grooves)
+    assert report["seams"].keys() == grooves.keys()
+    for i in range(6):
+        for place in line(i * np.pi / 3)[:5]:
+            away = np.linalg.norm(mesh.point["position"] - np.array(place) * 0.99, axis=1).min()
+            assert away < 1e-4
+
+
 def test_named_rows_sort_by_number() -> None:
     g = hair.hair_guides(
         guides={
