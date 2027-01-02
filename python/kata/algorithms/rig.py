@@ -2,7 +2,7 @@
 
 import itertools
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Annotated, Any, Literal, NamedTuple, Required, TypedDict
 
 import numpy as np
@@ -27,6 +27,7 @@ from kata.core.arguments import (
 from kata.core.value import Data, Geometry, Skeleton
 from kata.geometry import move
 from kata.kernels import limb as limb_kernel
+from kata.kernels import loose as loose_kernel
 from kata.kernels import native
 from kata.kernels import pose_driver as pose_driver_kernel
 from kata.kernels import skin as skin_kernel
@@ -524,22 +525,125 @@ def _strands_of_chains(
     return masks, [strand for strand, mask in regions.items() if not (mask & moved).any()]
 
 
+def _runs(edge: NDArray[np.uint32]) -> list[NDArray[np.intp]]:
+    """The points of each strand from root to tip."""
+    after = dict(edge.tolist())
+    roots = sorted(after.keys() - set(after.values()))
+    out = []
+    for root in roots:
+        run = [root]
+        while run[-1] in after:
+            run.append(after[run[-1]])
+        out.append(np.asarray(run, dtype=np.intp))
+    return out
+
+
+def _held_surface(on: Geometry, parent: str) -> Geometry:
+    """The part of a body that goes with `parent`, or all of it without weights."""
+    if "skin_joint" not in on.point or parent not in on.whole.get("joints", ()):
+        return on
+    share = (on.point["skin_weight"] * (on.point["skin_joint"] == on.whole["joints"].index(parent))).sum(axis=1)
+    faces = (
+        np.minimum.reduceat(share[on.corner["point"]], np.r_[0, np.cumsum(on.face["size"], dtype=np.intp)[:-1]]) > _HALF
+    )
+    if not faces.any():
+        return on
+    corners = on.corner["point"][np.repeat(faces, on.face["size"])]
+    return Geometry.polygons(on.point["position"], corners, on.face["size"][faces])
+
+
+def _free_name(chain: str, joints: Sequence[str], others: Collection[str] = ()) -> str:
+    """The name of a chain, with a number if another part has a chain of this name."""
+    names = itertools.chain([chain], (f"{chain}.{k}" for k in itertools.count(2)))
+    return next(
+        name for name in names if name not in others and not any(joint.endswith(f".{name}.01") for joint in joints)
+    )
+
+
+def _loose_chains(  # noqa: PLR0913
+    lines: _StrandLines,
+    on: Geometry,
+    skeleton: Skeleton,
+    *,
+    parent: str,
+    most: int,
+    prefix: str,
+    symmetry_axis: Literal["x", "y", "z"] | None,
+) -> tuple[dict[str, Skeleton | Data], dict[str, Any]]:
+    """Chains for the strands that hang free of `on`, each along the middle of a bunch."""
+    surface = _held_surface(on, parent)
+    pivot = _world_matrices(skeleton)[skin_kernel.joint_index(skeleton.names, parent), :3, 3]
+    used = np.unique(surface.corner["point"])
+    size = float(np.median(np.linalg.norm(surface.point["position"][used] - pivot, axis=1)))
+    runs = _runs(lines.edge)
+    faces = np.arange(len(packing.triangles(surface)))
+    gaps = native.closest_points(packing.from_geometry(surface), lines.position, faces)["distance"]
+    places = [lines.position[run].astype(np.float64) for run in runs]
+    names = _names_of_curves(lines, runs, ())
+    if "unnamed" in names:
+        message = "the strands need names to choose those that swing: name their guides, or give `chains`"
+        raise ValueError(message)
+    axis = None if symmetry_axis is None else "xyz".index(symmetry_axis)
+    mirror = None if axis is None else (axis, float(pivot[axis]))
+    found, still = loose_kernel.bunches(names, places, [gaps[run] for run in runs], size=size, most=most, mirror=mirror)
+    before = skeleton.names
+    table: dict[str, Any] = {}
+    told: dict[str, Any] = {}
+    for bunch in found:
+        strands = [names[k] for k in bunch.strands]
+        chain = _free_name(strands[0].replace("/", "."), before, table)
+        along = np.arange(len(bunch.line) - 1, dtype=np.uint32)
+        raw, (row,) = native.cluster_chains(
+            bunch.line.astype(np.float32),
+            [0.0] * len(bunch.line),
+            np.stack([along, along + 1], axis=1),
+            _columns(skeleton),
+            parent,
+            count=1,
+            joints_per_chain=bunch.joints,
+            name=f"{prefix}.{chain}",
+            symmetry_axis=None,
+            start=0.0,
+            structures=None,
+        )
+        skeleton = packing.appended_skeleton(skeleton, raw)
+        kept = {int(lines.structure[runs[k][0]]) for k in bunch.strands} - {-1}
+        table[chain] = {"joints": row["joints"], "parent": parent, "strands": strands} | {
+            "regions": sorted(strands),
+            "structures": sorted(kept),
+        }
+        told[chain] = {"strands": sorted(strands), "curve_count": len(strands), "length_m": row["length_m"]}
+    warnings = [] if found else [f"no strand hangs free of {parent}, so none swings"]
+    still_names = sorted(names[k] for k in still)
+    report = {"chains": told, "still": still_names, "warnings": warnings}
+    return {"skeleton": skeleton, "chains": Data(table)}, report
+
+
 @register(id="cluster_chains")
 def cluster_chains(  # noqa: PLR0913
     curves: Geometry,
     skeleton: Skeleton,
     *,
     parent: str,
-    chains: Mapping[str, ChainSpec],
-    prefix: str = "spring.hair",
+    chains: Mapping[str, ChainSpec] | None = None,
+    on: Geometry | None = None,
+    most: PositiveInt = 16,
+    prefix: str | None = None,
     symmetry_axis: Literal["x", "y", "z"] | None = "x",
 ) -> tuple[dict[str, Skeleton | Data], dict[str, Any]]:
     """Choose which locks of hair, ribbons or parts of a skirt move, and make a chain of bones for each.
 
     `curves` are curves that run from root to tip, or the finished cards of `hair.hair_cards`, joined with
-    `mesh.combine` where they lie in several slots. Strands have the names they were cut or drawn with. `chains` says
-    which of them move, and everything it does not name stays with `parent`. Part tags added by `mesh.combine`
-    are excluded from strand names. Short members of a `curve_structure` contribute only along their span.
+    `mesh.combine` where they lie in several slots. Strands have the names they were cut or drawn with.
+
+    **Without `chains` it chooses by itself**: give `on`, the skin that the strands grow on. What hangs free of the skin
+    of `parent` swings, in bunches of strands that run side by side, `most` of them at most. The rest stays. With
+    `symmetry_axis` a strand named `.L` never goes with one named `.R`, nor with its own mirror image. The value
+    `chains` has what was chosen, to change and give back.
+
+    `chains` says which of them move, and everything it does not name stays with `parent`. Part tags added by
+    `mesh.combine` are excluded from strand names. Short members of a `curve_structure` contribute only along their
+    span.
 
     - `strands`: names, where `*` stands for anything: `"tail*.L"`, `["a.*", "b.*"]`. One entry may leave it out and
       take what the others leave.
@@ -553,6 +657,8 @@ def cluster_chains(  # noqa: PLR0913
     `Live` in `skin.bind_chains`, `rig.fit_colliders` and `rig.spring_bones`, and all of them follow the strands.
     Joints are called `{prefix}.tail.01` to `{prefix}.tail.end`, or `{prefix}.back.L.1.01` where an entry has several
     chains: with `symmetry_axis` those of one side never take strands of the other, and mirrored ones share a number.
+    `prefix` is `spring.hair` on the head and `spring.cloth` elsewhere. Give `spring.body` for a tail. Where another
+    part has a chain of that name already, this one is called `tail.2`.
 
     The report counts each chain's curves in `curve_count`, lists unique `strands` and says on which `side` they lie,
     `both` where one chain serves two sides, and how far the farthest of them is from it, `farthest_m`. `still` names
@@ -569,10 +675,18 @@ def cluster_chains(  # noqa: PLR0913
     ('spring.hair.side.01', 'spring.hair.side.end', ['top'])
     """
     lines = _strand_lines(curves)
+    if prefix is None:
+        prefix = "spring.hair" if parent == "head" else "spring.cloth"
+    if chains is None:
+        if on is None:
+            message = "give chains, or on: the skin that the strands grow on, to choose those that hang free of it"
+            raise ValueError(message)
+        return _loose_chains(lines, on, skeleton, parent=parent, most=most, prefix=prefix, symmetry_axis=symmetry_axis)
     masks, still = _strands_of_chains(chains, lines.region, len(lines.edge))
     table: dict[str, Any] = {}
     told: dict[str, Any] = {}
     warnings: list[str] = []
+    before = skeleton.names
     for name, spec in chains.items():
         patterns = spec.get("strands", ())
         asked = selection.names_like(patterns, lines.region)[0]
@@ -587,7 +701,7 @@ def cluster_chains(  # noqa: PLR0913
             parent,
             count=spec.get("count", 1),
             joints_per_chain=spec.get("joints", _CHAIN_JOINTS),
-            name=f"{prefix}.{name}",
+            name=f"{prefix}.{_free_name(name, before, chains.keys() - {name})}",
             symmetry_axis=symmetry_axis,
             start=spec.get("start", 0.0),
             structures=lines.structure[points].tolist(),
@@ -1403,8 +1517,8 @@ def fit_colliders(  # noqa: PLR0913
 
     joint_subsets = _joint_subsets(geometry, skeleton, joints, regions, float(min_weight))
     table = {} if clear is None else strand_kernel.rows(clear.value if isinstance(clear, Data) else clear)
-    if by_reach := bool(table) and joints is None and regions is None:
-        joint_subsets = _joints_in_reach(geometry, skeleton, joint_subsets, table)
+    if by_reach := clear is not None and joints is None and regions is None:
+        joint_subsets = _joints_in_reach(geometry, skeleton, joint_subsets, table) if table else {}
         if not joint_subsets:
             nothing = {"colliders": {}, "collider_groups": {}} if base is None else _unwrap_plain_mapping(base, "base")
             told = {"collider_count": 0, "per_collider": {}, "cleared": {}, "clear_offenders": {}, "warnings": []}
@@ -1628,9 +1742,19 @@ def spring_bones(  # noqa: PLR0913
     - `hit_radius` (0.02 m, or what there is room for at rest): how far the joints keep from colliders. Give the bound
       `strands`, and it reaches as far towards the body as the cards around the joint do, up to 0.06 m.
 
-    `center` names a joint whose own motion does not make the chains swing. `base` holds springs and colliders to add
-    these to. Give the `skeleton` in its rest pose: the names are checked against it, the report has `rest_shift_m`,
-    how far each chain moves from its modelled shape as soon as the springs work, and a warning says why.
+    `limits` keeps joints from bending far: `{"kind": "cone", "angle": 30}` lets them go 30 degrees to all sides,
+    `"hinge"` to the front and back only. `"angle": [25, 50]` goes from root to tip. One for all, one for each joint,
+    or a mapping by the names of chains.
+
+    `center` names a joint whose own motion, moving and turning, does not make the chains swing. Without one, long hair
+    trails behind a character that only walks. With `pelvis` it hangs as the character walks and still swings when the
+    head, the neck or the trunk turns, but not when the whole body does. A chain on the center itself never swings:
+    leave `center` out for a tail on the pelvis, and a warning tells of it. `base` holds springs and colliders to add
+    these to, first of the hair, then of a skirt, and each part keeps to its own colliders. Without anything the value
+    is empty, for a first `base`.
+
+    Give the `skeleton` in its rest pose: the names are checked against it, the report has `rest_shift_m`, how far each
+    chain moves from its modelled shape as soon as the springs work, and a warning says why.
 
     >>> from kata.algorithms.rig import append_chains, spring_bones
     >>> s = append_chains(chains=[[("root", [0, 1, 0]), ("c0", [0, 0.9, 0]), ("c1", [0.1, 0.7, 0])]])
@@ -1638,9 +1762,6 @@ def spring_bones(  # noqa: PLR0913
     >>> round(rep["rest_shift_m"]["strand"], 6), [j["stiffness"] for j in sb.value["springs"][0]["joints"]]
     (0.0, [1.2, 0.4])
     """
-    if chains is None and colliders is None and base is None:
-        message = "provide at least one of chains, colliders, or base"
-        raise ValueError(message)
     if chains is None and center is not None:
         message = "center can only be set when building springs from chains"
         raise ValueError(message)
@@ -1674,6 +1795,15 @@ def spring_bones(  # noqa: PLR0913
             _, settled = native.spring_settle(_columns(skeleton), sb, {})
             report["rest_shift_m"] = settled["displacement_m"]
             report["warnings"] = _rest_warnings(settled["displacement_m"], spring_kernel.pushed_at_rest(sb, worlds))
+        parents = [None if row < 0 else skeleton.names[row] for row in skeleton.joint["parent"].tolist()]
+        rows = {} if chains is None else strand_kernel.rows(chains.value if isinstance(chains, Data) else chains)
+        if center is not None and (
+            fixed := [n for n, row in rows.items() if parents[skeleton.names.index(row["joints"][0])] == center]
+        ):
+            report["warnings"].append(
+                f"{', '.join(fixed)} hang on {center}, which is the center too, so its motion never makes them swing; "
+                "give center=None for these"
+            )
     return Data(sb), report
 
 

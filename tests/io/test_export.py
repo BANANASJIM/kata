@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import shutil
 import struct
 import subprocess
@@ -3204,7 +3205,7 @@ def test_export_vrm_and_glb_round_trip_plane_collider_and_cone_hinge_limits(tmp_
         chains={"skirt": ["Skirt.01", "Skirt.02", "Skirt.end"]},
         colliders=plane_col,
         center="Hips",
-        limits=[{"kind": "cone", "angle": 0.6}, {"kind": "hinge", "angle": 0.4}],
+        limits=[{"kind": "cone", "angle": math.degrees(0.6)}, {"kind": "hinge", "angle": math.degrees(0.4)}],
     )
     values["spring_bones"] = sb
 
