@@ -3834,3 +3834,38 @@ def test_find_lines_tells_which_lines_go_round_a_place() -> None:
     assert mesh.find_lines(g, near="ring1.L")[0]["name"] == "ring1.L"
     assert [line["name"] for line in mesh.find_lines(g, closed=False)] == ["seam"]
     assert [line["name"] for line in mesh.find_lines(g, names="*.L")] == [f"ring{y}.L" for y in range(4)]
+
+
+def test_sheets_replay_named_curves_in_both_directions(tmp_path: Path) -> None:
+    paths = {"start": [[0, 0, 0], [0, 2, 0]], "end": [[1, 0, 0], [1, 2, 0]]}
+    curves = [line["curve"] for line in surface.curve_fit(paths).values()]
+    a, _ = mesh.sheets({"patch": {"rails": curves, "count": 3}})
+    b, _ = mesh.sheets({"patch": {"sections": curves, "count": 3}})
+    np.testing.assert_allclose(
+        a.point["position"].reshape(3, 2, 3), b.point["position"].reshape(2, 3, 3).transpose(1, 0, 2)
+    )
+    assert len(a.face["id"]) == 4
+    with pytest.raises(ValueError, match="just one"):
+        mesh.sheets({"patch": {"rails": curves, "rows": list(paths.values()), "count": 3}})
+    with pytest.raises(ValueError, match="sample count"):
+        mesh.sheets({"patch": {"rails": curves, "count": 1}})
+
+    # The same rails can wrap around a tapered tube at a different resolution.
+    x = np.array([0.0, 0.03, 0.06])
+    radius = np.array([0.01, 0.009, 0.004])
+    sections = {
+        f"rail{i}": np.column_stack([x, radius * np.cos(t), radius * np.sin(t)])
+        for i, t in enumerate(np.arange(8) * np.pi / 4)
+    }
+    lines = [v["curve"] for v in surface.curve_fit(sections).values()]
+    lib = kata.Library(tmp_path / "lib")
+    grid = {"rails": lines, "closed": True, "count": 5}
+    c = kata.Character(lib).apply(mesh.sheets, "part", id="draw", grids={"tube": grid})
+    kata.save(c, tmp_path / "tube", cache="none")
+    fresh = kata.open(tmp_path / "tube", lib)
+    finer = fresh.revise("draw", grids={"tube": {**grid, "count": 9}})
+    for item, count in ((fresh, 5), (finer, 9)):
+        g = item["part"]
+        assert isinstance(g, kata.Geometry)
+        assert len(g.point["id"]) == count * len(lines)
+        assert len(mesh.boundary_loops(g)) == 2

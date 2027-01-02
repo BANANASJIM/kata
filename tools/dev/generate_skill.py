@@ -229,6 +229,13 @@ def render_skill() -> str:
             "or `c.trace(hit['slot'], hit['points'], follow_inputs=False)` for just the edits in that slot |"
         ),
         (
+            "| Replay a strip from two rails | Fit each line outside the recipe with "
+            '`a = surface.curve_fit([[0,0,0],[1,0,0]])["curve"]` and '
+            '`b = surface.curve_fit([[0,1,0],[1,1,0]])["curve"]`. '
+            'Pass `grids={"strip": {"rails": [a, b], "count": 16}}` to `mesh.sheets`. '
+            "For one curve per row use `sections`. Revise `count` to change the sample density. |"
+        ),
+        (
             "| Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right, each curve "
             "paired with a line of the cage -> read its warnings, render the drawing of `surface.subd_measure` -> "
             "`surface.subd_evaluate`. With a reference, draw only the lines that matter, give it as `target` outside "

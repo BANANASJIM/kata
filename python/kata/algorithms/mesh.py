@@ -40,6 +40,7 @@ from kata.kernels.mesh import topology as mesh_topology
 
 TRIANGLE = mesh_topology.TRIANGLE
 _XYZ = 3
+_MIN_SAMPLES = 2
 _FEW = 8
 # How much `locate` shows of what is round a patch, in sizes of it.
 _SEEN = 3.0
@@ -169,6 +170,27 @@ def flip_faces(
     return geometry.replace(**changes), {"faces": int(turned.sum())}
 
 
+def _sample_grid(grid: Mapping[str, Any]) -> Mapping[str, Any]:
+    if "rails" not in grid and "sections" not in grid:
+        return grid
+    if sum(k in grid for k in ("rows", "rails", "sections")) != 1:
+        message = "Choose just one of rows, rails or sections for each grid"
+        raise ValueError(message)
+    spec = dict(grid)
+    key = "rails" if "rails" in spec else "sections"
+    curves = spec.pop(key)
+    count = spec.pop("count", None)
+    if not isinstance(count, int) or count < _MIN_SAMPLES or not curves:
+        message = "Provide curves and a sample count of at least two"
+        raise ValueError(message)
+    rows = []
+    for curve in curves:
+        result = native.curve_sample(curve, None, count, None, None)
+        rows.append([item["point"] for item in result["samples"]])
+    spec["rows"] = np.stack(rows, axis=1 if key == "rails" else 0)
+    return spec
+
+
 @register(id="sheets")
 def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
     """Turn grids of points that you computed into one mesh.
@@ -182,11 +204,15 @@ def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
     cap triangles and pairs opposing front/back diagonals on even-column strips. Writes `corner["uv"]`,
     `corner["normal"]`, `point["morph/<state>"]` and `face["region/<name>"]`, and returns `(geometry, {"charts": ...})`.
 
+    Instead of `rows`, pass `sections` (one curve per row) or `rails` (one per column) and `count`.
+    Supply the curves in order, each as the `curve` from `curve_fit`. Each is sampled at `count`
+    equally spaced arc lengths. Use open sections across a strip or rails down a closed tube.
+
     >>> g, report = sheets({"tile": {"rows": [[[0, 1, 0], [1, 1, 0]], [[0, 0, 0], [1, 0, 0]]]}})
     >>> len(g.face["size"]), sorted(report["charts"])
     (2, ['tile'])
     """
-    built = native.sheets(grids)
+    built = native.sheets({name: _sample_grid(grid) for name, grid in grids.items()})
     return packing.to_geometry(mesh_topology.sheets_pack_dict(built)), {"charts": built["charts"]}
 
 
