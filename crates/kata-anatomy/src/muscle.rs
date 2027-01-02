@@ -103,10 +103,20 @@ impl TwoEnds {
             }
         }
         let out = displace_mesh(mesh, Centres::Stay, &|i, _| taper.local[i].as_vec3()).unwrap_or_else(|| mesh.clone());
+        let moved = mesh
+            .positions
+            .iter()
+            .zip(out.positions.iter())
+            .filter(|&(&before, &after)| Vec3::from(before) != Vec3::from(after))
+            .count();
         Ok((
             out,
-            json!({"width_axis":taper.across.to_array(), "depth_axis":taper.normal.to_array(),
-            "peak_move_m":taper.local.iter().map(|d|d.length()).fold(0_f64,f64::max)}),
+            json!({
+                "width_axis": taper.across.to_array(),
+                "depth_axis": taper.normal.to_array(),
+                "moved": moved,
+                "peak_move_m": taper.local.iter().map(|d| d.length()).fold(0_f64, f64::max),
+            }),
         ))
     }
 

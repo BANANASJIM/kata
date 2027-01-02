@@ -3,14 +3,25 @@
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import PointRows, points_from, query, register
-from kata.core.arguments import Finite, NonNegative, NonNegativeInt, Positive, UnitInterval, real
+from kata.core.arguments import (
+    EulerTurn,
+    Finite,
+    Length,
+    NonNegative,
+    NonNegativeInt,
+    Positive,
+    Turn,
+    UnitInterval,
+    Vec3,
+    real,
+)
 from kata.core.value import Data, Geometry, contains_bool, point_maximum
 from kata.geometry import move, reach, transfer
 from kata.geometry.folds import check_folds
@@ -118,6 +129,8 @@ def _missing(ids: Any, found: Any) -> list[int]:
 
 _MAT4_SHAPE = (4, 4)
 _XYZ = 3
+# The pivot that means the center of the whole mesh.
+_WHOLE = "*"
 
 
 def _parse_transform_matrix(matrix: Any) -> NDArray[np.float64]:
@@ -132,12 +145,68 @@ def _parse_transform_matrix(matrix: Any) -> NDArray[np.float64]:
     if not bool(np.isfinite(mat).all()):
         message = "matrix must be finite"
         raise ValueError(message)
+    singular = np.linalg.svd(mat[:_XYZ, :_XYZ], compute_uv=False)
+    if singular[0] == 0.0 or singular[-1] <= singular[0] * np.finfo(np.float64).eps * _XYZ:
+        message = "matrix has a singular 3x3 linear part (zero scale or collapsed axis); pass an invertible transform"
+        raise ValueError(message)
+    return mat
+
+
+def _move_matrix(
+    geometry: Geometry, move_m: Any, turn: Any, scale: float | Sequence[float] | None, pivot: Any
+) -> NDArray[np.float64]:
+    """The matrix that scales along the axes and then turns, both about the pivot, and then moves."""
+    linear = np.eye(_XYZ) if turn is None else geom_kernel.rotation_matrix("turn", turn)
+    factors = np.broadcast_to(1.0 if scale is None else np.asarray(scale, dtype=np.float64), _XYZ)
+    if not (factors > 0).all():
+        message = f"scale must be above 0, got {scale}. Use mesh.mirror for the other side"
+        raise ValueError(message)
+    linear = linear * factors
+    at = np.zeros(_XYZ)
+    if isinstance(pivot, str) and pivot == _WHOLE:
+        places = geometry.point["position"].astype(np.float64)
+        if not len(places):
+            message = "pivot '*' is the center of the mesh, and this one has no points"
+            raise ValueError(message)
+        at = (places.min(axis=0) + places.max(axis=0)) / 2
+    elif pivot is not None:
+        at = selection.place_of(geometry, pivot, label="pivot")
+    mat = np.eye(_MAT4_SHAPE[0])
+    mat[:3, :3] = linear
+    mat[:3, 3] = at - linear @ at + np.asarray((0.0, 0.0, 0.0) if move_m is None else move_m)
     return mat
 
 
 @register(id="transform", parallel=True)
-def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> Geometry:
-    """Scale, rotate or move a whole mesh by a 4 by 4 matrix (row-major, applied to column vectors).
+def transform(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    move_m: Vec3 | None = None,
+    turn: Turn | EulerTurn | None = None,
+    scale: Finite | Annotated[Sequence[Finite], Length(3)] | None = None,
+    pivot: str | Sequence[float] | selection.Row | selection.Selector | None = None,
+    matrix: Any = None,
+    update_rest: bool = False,
+) -> Geometry:
+    """Move up, turn or scale a whole mesh, as a head, hat or prop, about the model's origin, its center or a `pivot`.
+
+    Give one or more of these. The mesh is scaled first, then turned, then moved:
+
+    - `move_m`: how far along x, y and z, in metres. +X is the left of the character, +Y up and +Z the front.
+    - `turn`: in degrees about axes of the model, as in `rig.pose_skeleton`: `{"y": 90}`, several such angles, which
+      turn about x, then y, then z, or `{"axis": [0, 1, 1], "degrees": 30}`.
+    - `scale`: one number above 0, or three for x, y and z. `0.5` is half as big, `2` twice.
+
+    `pivot` is the place that a turn and a scale leave where it is: `[x, y, z]`, `"*"` for the center of the whole mesh,
+    or the name of a landmark, a line or a face region on it, such as the line round a neck, for the middle of that. A
+    selector or a row works as well, and `{"union": [12, 15, 20]}` for points by ID. Without it that place is the
+    origin of the model, which lies between the feet of a character, so a head that is scaled also goes up or down.
+
+    Only the mesh changes. A skeleton that it is bound to stays where it is: move the mesh before it is bound, or pose
+    it with `rig.pose_skeleton`.
+
+    For anything else, such as a shear, `matrix` takes a 4 by 4 matrix in place of all of these, row by row, for column
+    vectors. Use `mesh.mirror` for the other side.
 
     Transforms `point["morph/*"]`, `point["hinge"]`, `corner["tangent"]`, and `point["tangent"]` (flipping handedness
     `w` on reflections) by the linear part and renormalizes `point["normal"]`, `corner["normal"]`,
@@ -147,10 +216,20 @@ def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> 
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> transform(g, move_m=[0, 0.1, 0]).point["position"][1].round(3).tolist()
+    [1.0, 0.10000000149011612, 0.0]
+    >>> transform(g, turn={"z": 90}, scale=2, pivot=[1, 0, 0]).point["position"][0].round(3).tolist()
+    [1.0, -2.0, 0.0]
     >>> transform(g, matrix=[[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 5], [0, 0, 0, 1]]).point["position"][1].tolist()
     [2.0, 0.0, 5.0]
     """
-    mat = _parse_transform_matrix(matrix)
+    if (move_m is None and turn is None and scale is None) == (matrix is None):
+        message = "give a matrix, or one or more of move_m, turn and scale"
+        raise ValueError(message)
+    if pivot is not None and turn is None and scale is None:
+        message = "pivot goes with turn or scale: a move is the same about any place, and a matrix holds its own"
+        raise ValueError(message)
+    mat = _move_matrix(geometry, move_m, turn, scale, pivot) if matrix is None else _parse_transform_matrix(matrix)
     return move.by_matrix(geometry, mat[:3, :3], mat[:3, 3], update_rest=update_rest)
 
 
@@ -244,34 +323,56 @@ def morph(geometry: Geometry, **shapes: Geometry) -> tuple[Geometry, dict[str, A
     return geometry.replace(point=columns), {"moved": moved} | ({"warnings": warnings} if warnings else {})
 
 
+def _has_edges(geometry: Geometry) -> bool:
+    return "point" in geometry.edge and len(geometry.edge["point"]) > 0
+
+
+def _face_mismatch(before: Geometry, after: Geometry, *, by_id: bool) -> str | None:
+    if len(before.face["size"]) != len(after.face["size"]):
+        return f"face count differs ({len(before.face['size'])} vs {len(after.face['size'])})"
+    if not np.array_equal(before.face["size"], after.face["size"]):
+        return "polygon face sizes differ"
+    left, right = before.corner["point"], after.corner["point"]
+    if by_id:
+        left, right = before.point["id"][left], after.point["id"][right]
+    if not np.array_equal(left, right):
+        return "corner vertex indices or polygon winding differ"
+    return None
+
+
+def _edge_mismatch(before: Geometry, after: Geometry, *, by_id: bool) -> str | None:
+    left, right = before.edge["point"], after.edge["point"]
+    if len(left) != len(right):
+        return f"edge count differs ({len(left)} vs {len(right)})"
+    if by_id:
+        left, right = before.point["id"][left], after.point["id"][right]
+    if not np.array_equal(left, right):
+        return "edge vertex indices differ"
+    return None
+
+
 def _topology_mismatch(before: Geometry, after: Geometry, *, by_id: bool = False) -> str | None:
     if len(before.point["position"]) != len(after.point["position"]):
         return f"point count differs ({len(before.point['position'])} vs {len(after.point['position'])})"
-    has_before = packing.has_faces(before)
-    has_after = packing.has_faces(after)
+    has_before, has_after = packing.has_faces(before), packing.has_faces(after)
     if has_before != has_after:
         return "one geometry has faces and the other does not"
     if has_before:
-        if len(before.face["size"]) != len(after.face["size"]):
-            return f"face count differs ({len(before.face['size'])} vs {len(after.face['size'])})"
-        if not np.array_equal(before.face["size"], after.face["size"]):
-            return "polygon face sizes differ"
-        left, right = before.corner["point"], after.corner["point"]
-        if by_id:
-            left, right = before.point["id"][left], after.point["id"][right]
-        if not np.array_equal(left, right):
-            return "corner vertex indices or polygon winding differ"
-    return None
+        return _face_mismatch(before, after, by_id=by_id)
+    before_edges, after_edges = _has_edges(before), _has_edges(after)
+    if before_edges != after_edges:
+        return "one geometry has edges and the other does not"
+    return _edge_mismatch(before, after, by_id=by_id) if before_edges else None
 
 
 def _capture_pairs(before: Geometry, after: Geometry, match: str) -> list[tuple[int, int, int]]:
     before_ids = before.point["id"]
     before_rows = packing.rows_by_id(before_ids)
 
-    def _topology_pairs() -> list[tuple[int, int, int]]:
+    def _topology_pairs(hint: str = "") -> list[tuple[int, int, int]]:
         mismatch = _topology_mismatch(before, after)
         if mismatch is not None:
-            message = f"capture_offset (match={match!r}) requires identical topology: {mismatch}"
+            message = f"capture_offset (match={match!r}) requires identical topology: {mismatch}{hint}"
             raise ValueError(message)
         seen: set[int] = set()
         pairs: list[tuple[int, int, int]] = []
@@ -293,19 +394,24 @@ def _capture_pairs(before: Geometry, after: Geometry, match: str) -> list[tuple[
     if match == "id":
         return [(pid, before_rows[pid][0], after_rows[pid][0]) for pid in common]
 
-    # match == "auto": prefer stable ID match unless IDs do not overlap or look like stripped sequential 0..N-1 IDs
-    # on an identical-topology external mesh whose upstream `before` carries custom stable IDs.
-    if has_after_ids:
-        after_ids = after.point["id"]
-        stripped_sequential = (
-            len(after_ids) == len(before_ids)
-            and bool(np.array_equal(after_ids, np.arange(len(after_ids), dtype=np.uint64)))
-            and not bool(np.array_equal(before_ids, after_ids))
-            and _topology_mismatch(before, after) is None
-        )
-        if common and not stripped_sequential:
-            return [(pid, before_rows[pid][0], after_rows[pid][0]) for pid in common]
-    return _topology_pairs()
+    # match == "auto": match by stable ID when all IDs and topology agree (allowing reordered rows),
+    # otherwise fall back to row-for-row matching on identical topology (e.g. stripped external IDs).
+    has_topo = packing.has_faces(before) or _has_edges(before)
+    if (
+        has_after_ids
+        and before_rows.keys() == after_rows.keys()
+        and _topology_mismatch(before, after, by_id=True) is None
+    ):
+        if not has_topo and not np.array_equal(before_ids, after.point["id"]):
+            message = (
+                "capture_offset (match='auto') cannot tell whether point clouds without faces or edges "
+                "reordered rows with stable IDs or stripped IDs; pass match='id' only if after preserved "
+                "before's point IDs, or match='topology' to match row-for-row"
+            )
+            raise ValueError(message)
+        return [(pid, before_rows[pid][0], after_rows[pid][0]) for pid in common]
+    hint = "; pass match='id' only if after preserved before's point IDs" if common else ""
+    return _topology_pairs(hint)
 
 
 @query(id="capture_offset")
@@ -316,9 +422,11 @@ def capture_offset(
 
     Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors.
 
-    Matches points by stable `point["id"]` when preserved (`match="id"` or `"auto"`), or falls back to
-    row-for-row matching on identical topology (`match="topology"` or `"auto"` when an external tool stripped
-    custom point IDs), rejecting mismatched topology cleanly. Returns a dict with keys `ids`, `delta`, `world`,
+    In `match="auto"` (default), requires identical face or edge topology: pairs by stable `point["id"]` when all IDs
+    and topology match (including rows in a different order), or falls back to row-for-row matching when an external
+    tool stripped custom point IDs (point clouds without faces or edges require explicit `match` if their ID order
+    changes). Use `match="topology"` to force row-for-row matching, or `match="id"` when `after` preserved `before`'s
+    point IDs across differing topologies. Returns a dict with keys `ids`, `delta`, `world`,
     `anchors`, and `frame` that replays directly via `shape.offset(geometry, **captured)`.
 
     >>> from kata.core.value import Geometry
@@ -629,17 +737,44 @@ def offset(  # noqa: PLR0913
 def place(geometry: Geometry, result: Data, *, update_normals: bool = True) -> tuple[Geometry, dict[str, Any]]:
     """Apply point positions from a solver or a measurement: `result` holds the stable `id` and `position` of each.
 
+    Pass `result` as `Data(arrays={"id": ids, "position": positions})` where `"id"` is a 1D array of stable
+    uint64 point IDs and `"position"` is a `(K, 3)` float array of world positions in metres.
     Every row of a split ID moves to that position. `moved` counts rows. IDs the geometry no longer has are
     left out and listed in the report as `missing`. When `update_normals=True`,
     local SO(3) rotations carry `point["normal"]`, `corner["normal"]`, `corner["shading_normal"]`,
     `point["outline_normal"]`, `point["curve_normal"]`, `corner["tangent"]`, `point["tangent"]`, and
     `point["morph/*"]` with the deformed pose while leaving `point["rest"]` untouched.
+
+    >>> from kata.core.value import Data, Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 20, 30])
+    >>> solved = Data(arrays={"id": [10, 20], "position": [[0, 0, 0.5], [1, 0, 0.5]]})
+    >>> out, report = place(g, solved)
+    >>> out.point["position"][0].tolist(), report["moved"]
+    ([0.0, 0.0, 0.5], 2)
     """
-    ids = packing.parse_uint64_ids(result.arrays["id"], name="wanted")
+    missing_keys = [key for key in ("id", "position") if key not in result.arrays]
+    if missing_keys:
+        found = sorted(result.arrays)
+        in_value = isinstance(result.value, Mapping) and any(key in result.value for key in missing_keys)
+        hint = " (pass them in Data(arrays={'id': ..., 'position': ...}), not in Data.value)" if in_value else ""
+        message = f"result.arrays is missing {', '.join(repr(k) for k in missing_keys)}{hint}; arrays: {found}"
+        raise ValueError(message)
+    ids = packing.parse_uint64_ids(result.arrays["id"], name="result.arrays['id']")
+    raw_positions = result.arrays["position"]
+    if raw_positions.dtype.kind not in ("i", "u", "f"):
+        message = f"result.arrays['position'] must have a real numeric dtype, got {raw_positions.dtype}"
+        raise TypeError(message)
+    positions = np.asarray(raw_positions, dtype=np.float32)
+    if positions.shape != (len(ids), _XYZ):
+        message = f"result.arrays['position'] must have shape ({len(ids)}, {_XYZ}), got {positions.shape}"
+        raise ValueError(message)
+    if not bool(np.isfinite(positions).all()):
+        message = "result.arrays['position'] must be finite"
+        raise ValueError(message)
     targets = geometry.point["id"]
     rows, matched = selection.match_ids(ids, targets)
     position = geometry.point["position"].copy()
-    position[matched] = result.arrays["position"][rows]
+    position[matched] = positions[rows]
     point, corner = move.turned(geometry, position) if update_normals else ({}, {})
     return geometry.replace(point={"position": position} | point, corner=corner), {
         "moved": len(rows),
@@ -653,15 +788,20 @@ def _polygon_edges(geometry: Geometry) -> NDArray[np.uint32]:
     return symmetry_kernel.polygon_edges(geometry.corner["point"], geometry.face["size"])
 
 
-def _parse_fair_operator(mode: str, radius_m: float | None, relax: float | None) -> tuple[str, float, float]:
+def _default_fair_radius_m(geometry: Geometry, triangles: NDArray[Any]) -> float:
+    edges = relief_kernel.edge_pairs(triangles, _polygon_edges(geometry))
+    return _DEFAULT_RADIUS_MULT * relief_kernel.mean_edge_length(geometry.point["position"].astype(np.float64), edges)
+
+
+def _parse_fair_operator(
+    geometry: Geometry, triangles: NDArray[Any], mode: str, radius_m: float | None, relax: float | None
+) -> tuple[str, float, float]:
     if mode == "cotangent":
-        if radius_m is None:
-            message = "radius_m is required when mode='cotangent'"
-            raise ValueError(message)
         if relax is not None:
             message = "relax is only valid when mode='uniform'; omit relax for mode='cotangent'"
             raise ValueError(message)
-        return mode, float(radius_m), 0.5
+        radius = _default_fair_radius_m(geometry, triangles) if radius_m is None else float(radius_m)
+        return mode, radius, 0.5
     if radius_m is not None:
         message = "radius_m is only valid when mode='cotangent'; omit radius_m for mode='uniform'"
         raise ValueError(message)
@@ -681,19 +821,23 @@ def _around(geometry: Geometry, near: Any, widths: float) -> NDArray[np.float64]
     return np.asarray(fade * fade * (3 - 2 * fade))
 
 
-def _resolve_fair_weights(
+def _resolve_fair_weights(  # noqa: PLR0913
     geometry: Geometry,
     ids: str | Sequence[int] | selection.Row | selection.Selector | None,
+    region: str | None,
     weights: Mapping[str, Any] | ArrayLike | None,
     reach_widths: float | None,
     *,
     mirror: bool,
 ) -> tuple[NDArray[np.float32], list[int]]:
-    if ids is not None and weights is not None:
-        message = "give ids or weights, not both"
+    if sum(item is not None for item in (ids, region, weights)) > 1:
+        message = "give at most one of ids, region, or weights"
         raise ValueError(message)
+    if region is not None:
+        selection.region_face_mask(geometry, region)
+        ids = {"union": [region]}
     if (reach_widths is not None or mirror) and ids is None:
-        message = "reach_widths and mirror go with ids, such as the name of a line"
+        message = "reach_widths and mirror go with ids or region, such as the name of a line or face region"
         raise ValueError(message)
     sides = [ids, mesh_mirror.swap_sides(ids)] if mirror else [ids]
     if reach_widths is not None:
@@ -722,6 +866,7 @@ def fair(  # noqa: PLR0913
     mode: Literal["cotangent", "uniform"] = "cotangent",
     relax: UnitInterval | None = None,
     ids: str | Sequence[int] | selection.Row | selection.Selector | None = None,
+    region: str | None = None,
     reach_widths: Positive | None = None,
     mirror: bool = False,
     weights: Mapping[str, Any] | ArrayLike | None = None,
@@ -735,9 +880,10 @@ def fair(  # noqa: PLR0913
 
     Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation.
 
-    In `mode="cotangent"` (default), `radius_m` sets the implicit smoothing length scale in meters. In
-    `mode="uniform"`, each iteration applies a simultaneous Jacobi step of factor `relax` (default `0.5`, in
-    `[0, 1]`) toward the average of original polygon 1-ring neighbors (without triangulation diagonals).
+    In `mode="cotangent"` (default), `radius_m` sets the implicit smoothing length scale in meters (defaulting to
+    `1.5` times the mean polygon edge length, as in `shape.capture_relief`). In `mode="uniform"`, each iteration
+    applies a simultaneous Jacobi step of factor `relax` (default `0.5`, in `[0, 1]`) toward the average of
+    original polygon 1-ring neighbors (without triangulation diagonals).
     Passing `radius_m` with `mode="uniform"` or `relax` with `mode="cotangent"` raises `ValueError`. When
     `preserve_volume > 0`, a second pass restores low-frequency volume in both modes. In `mode="uniform"`,
     `solver_iters` records the explicit iteration count and `solver_residual` is `0.0`.
@@ -747,14 +893,15 @@ def fair(  # noqa: PLR0913
     names, IDs, groups of IDs or nested selectors, resolved on the current geometry. `mirror=True` takes those of
     the other side too, by the `.L` and `.R` in names.
 
-    With `reach_widths`, the surface around `ids` is smoothed as well, in full near them and less farther off, up to
-    that many times the width of the line in `ids`. So a shoulder or a hip is made round in a pose, for
-    `skin.skin_correctives`: `fair(posed, mode="uniform", iterations=30, ids="arm_top.L", reach_widths=1.6)`.
+    With `reach_widths`, the surface around `ids` or `region` is smoothed as well, in full near them and less
+    farther off, up to that many times the width of the selected region. So a shoulder or a hip is made round in a
+    pose, for `skin.skin_correctives`: `fair(posed, mode="uniform", iterations=30, ids="arm_top.L", reach_widths=1.6)`.
 
-    Give at most one of `ids` (stable point IDs or names of lines and landmarks, weighted at 1) or `weights` (`{ids,
-    weights}` as returned by `soft_select`, or a dense 1D array of length N in `[0, 1]`); omit both to fair the whole
-    geometry. Welds UV seams before solving so split seams never tear, preserves `morph/*`, `corner["normal"]`, and
-    soft-body `point["rest"]`, and reports moved/active counts, volume delta, solver stats, missing IDs, and folds.
+    Give at most one of `ids` (stable point IDs or names of lines and landmarks, weighted at 1), `region` (a face
+    region name, weighted at 1), or `weights` (`{ids, weights}` as returned by `soft_select`, or a dense 1D array of
+    length N in `[0, 1]`); omit all three to fair the whole geometry. Welds UV seams before solving so split seams
+    never tear, preserves `morph/*`, `corner["normal"]`, and soft-body `point["rest"]`, and reports moved/active
+    counts, volume delta, solver stats, missing IDs, and folds.
     For a subdivision cage whose smooth surface has to lose its dents while named lines stay, use `surface.subd_fair`.
     See also: `sculpt.sculpt`.
 
@@ -769,8 +916,9 @@ def fair(  # noqa: PLR0913
     >>> bool(0.0 <= out.point["position"][4, 2] < 0.2), report["moved"]
     (True, 1)
     """
-    fair_mode, radius, relax_f = _parse_fair_operator(mode, radius_m, relax)
-    dense_w, missing = _resolve_fair_weights(geometry, ids, weights, reach_widths, mirror=mirror)
+    triangles = packing.triangles_if_any(geometry)
+    fair_mode, radius, relax_f = _parse_fair_operator(geometry, triangles, mode, radius_m, relax)
+    dense_w, missing = _resolve_fair_weights(geometry, ids, region, weights, reach_widths, mirror=mirror)
     warnings: list[str] = []
     if missing:
         warnings.append(f"{len(missing)} selected point(s) no longer exist; see report['missing']")
@@ -778,7 +926,7 @@ def fair(  # noqa: PLR0913
     polygon_sizes = geometry.face["size"] if packing.has_faces(geometry) else None
     deltas_f32, stats = native.fair(
         geometry.point["position"],
-        packing.triangles_if_any(geometry),
+        triangles,
         dense_w,
         radius_m=radius,
         mode=fair_mode,
@@ -789,9 +937,16 @@ def fair(  # noqa: PLR0913
         fix_boundary=boundary == "fixed",
     )
     report: dict[str, Any] = {**stats, "missing": missing}
-    active_param = radius if fair_mode == "cotangent" else relax_f
-    if stats["active"] == 0 and active_param > 0.0 and iterations > 0:
-        warnings.append("fair selected no free vertices")
+    explicit_zero = (fair_mode == "cotangent" and radius_m == 0.0) or (fair_mode == "uniform" and relax_f == 0.0)
+    if stats["active"] == 0 and not explicit_zero and iterations > 0:
+        if not packing.has_faces(geometry):
+            warnings.append("geometry has no faces, so fair moved nothing (fair smooths polygon meshes)")
+        elif fair_mode == "cotangent" and radius == 0.0:
+            warnings.append(
+                "default radius_m is 0 because the mesh has no positive-length polygon edges, so fair moved nothing"
+            )
+        else:
+            warnings.append("fair selected no free vertices")
     if stats["moved"] == 0 or not deltas_f32.any():
         return geometry, report | ({"warnings": warnings} if warnings else {})
 
@@ -974,6 +1129,39 @@ def _symmetrize_sources(
     return {"geometry": found}
 
 
+def _symmetrize_warning(
+    counts: tuple[int, int, int],
+    *,
+    has_targets: bool,
+    pairs: Mapping[str, Any] | ArrayLike | None,
+    plane: tuple[str, float, float],
+) -> str:
+    unmatched, active, total = counts
+    axis, center, tolerance_m = plane
+    noun = "selected point(s)" if active < total else "point(s)"
+    if pairs is None:
+        return (
+            f"{unmatched} of {active} {noun} were unmatched within tolerance_m={tolerance_m:g} "
+            f"about {axis}={center:g}; raise tolerance_m, set center, or pass pairs from mesh.symmetry_map"
+        )
+    if isinstance(pairs, Mapping) and pairs.get("midline") is not None:
+        if not has_targets:
+            return (
+                f"{unmatched} of {active} {noun} were left unmatched (pairs and pairs['midline'] are empty); "
+                "set center or tolerance_m in mesh.symmetry_map"
+            )
+        return f"{unmatched} of {active} {noun} were left unmatched (not in pairs or pairs['midline'])"
+    if not has_targets:
+        return (
+            f"{unmatched} of {active} {noun} were left unmatched (pairs is empty and no midline points were within "
+            f"tolerance_m={tolerance_m:g} about {axis}={center:g}); set center or tolerance_m in mesh.symmetry_map"
+        )
+    return (
+        f"{unmatched} of {active} {noun} were left unmatched (not in pairs or midline within "
+        f"tolerance_m={tolerance_m:g}); pass pairs from mesh.symmetry_map or raise tolerance_m"
+    )
+
+
 @register(id="symmetrize", point_sources=_symmetrize_sources)
 def symmetrize(  # noqa: PLR0913
     geometry: Geometry,
@@ -1016,8 +1204,26 @@ def symmetrize(  # noqa: PLR0913
     n_pts = len(geometry.point["id"])
     unmatched_count = n_pts - _PAIR_COLS * len(pair_rows) - len(midline_rows)
     eff_weights = blend * dense_w
-    old_pos = geometry.point["position"]
     has_targets = len(pair_rows) > 0 or len(midline_rows) > 0
+    matched_mask = np.zeros(n_pts, dtype=bool)
+    if len(pair_rows) > 0:
+        matched_mask[pair_rows.reshape(-1)] = True
+    if len(midline_rows) > 0:
+        matched_mask[midline_rows] = True
+    active_mask = eff_weights > 0.0
+    active_unmatched = int((active_mask & ~matched_mask).sum())
+    warnings: list[str] = []
+    if active_unmatched > 0:
+        warnings.append(
+            _symmetrize_warning(
+                (active_unmatched, int(active_mask.sum()), n_pts),
+                has_targets=has_targets,
+                pairs=pairs,
+                plane=(axis, center, tolerance_m),
+            )
+        )
+    old_pos = geometry.point["position"]
+    warn_entry: dict[str, Any] = {"warnings": warnings} if warnings else {}
 
     if n_pts == 0 or blend == 0.0 or not has_targets or not bool((eff_weights > 0.0).any()):
         residual = symmetry_kernel.symmetry_residual(old_pos, pair_rows, midline_rows, col=col, center=center)
@@ -1028,7 +1234,7 @@ def symmetrize(  # noqa: PLR0913
             "moved": 0,
             "max_delta_m": 0.0,
             "residual_error_m": residual,
-        }
+        } | warn_entry
 
     spec = symmetry_kernel.SymmetrySpec(pair_rows, midline_rows, eff_weights, col, center, source)
     out, new_pos = _symmetrize_attributes(geometry, spec, update_rest=bool(update_rest))
@@ -1042,13 +1248,13 @@ def symmetrize(  # noqa: PLR0913
         "moved": moved,
         "max_delta_m": float(deltas.max()),
         "residual_error_m": residual,
-    }
+    } | warn_entry
 
 
 _RELIEF_KIND = "relief"
 _RELIEF_VERSION = 1
 _RELIEF_FRAMES = frozenset({"tangent", "normal", "world"})
-_RELIEF_DEFAULT_RADIUS_MULT = 1.5
+_DEFAULT_RADIUS_MULT = 1.5
 _RELIEF_DEFAULT_SMOOTH_ITERS = 2
 _RELIEF_MM_PER_M = 1000.0
 _VEC3_SHAPE = (3,)
@@ -1166,7 +1372,7 @@ def capture_relief(  # noqa: PLR0913
             raise ValueError(message)
         if radius_m is None:
             edges = relief_kernel.edge_pairs(mesh.triangles, mesh.polygon_edges)
-            radius_m = _RELIEF_DEFAULT_RADIUS_MULT * relief_kernel.mean_edge_length(mesh.positions, edges)
+            radius_m = _DEFAULT_RADIUS_MULT * relief_kernel.mean_edge_length(mesh.positions, edges)
         iters = _RELIEF_DEFAULT_SMOOTH_ITERS if smooth_iters is None else smooth_iters
         settings.update(source="fair", radius_m=radius_m, smooth_iters=iters, preserve_volume=preserve_volume)
         base_pos = mesh.positions

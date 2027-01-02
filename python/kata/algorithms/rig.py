@@ -13,11 +13,13 @@ from kata.core.algorithm import query, register
 from kata.core.arguments import (
     AT_LEAST_ZERO,
     UNIT,
+    EulerTurn,
     Finite,
     NonNegative,
     Positive,
     PositiveInt,
     Range,
+    Turn,
     UnitInterval,
     Vec3,
     real,
@@ -1852,24 +1854,6 @@ def retarget(
         joints,
     )
     return geometry.replace(point=skin, whole={"joints": target.names})
-
-
-type AxisName = Literal["x", "y", "z"]
-
-
-class Turn(TypedDict):
-    """A turn about an axis (`[x, y, z]` or `"x"`, `"y"`, `"z"`) in degrees, on top of what its parents do."""
-
-    axis: Sequence[float] | AxisName
-    degrees: float
-
-
-class EulerTurn(TypedDict, total=False):
-    """Angles in degrees about `x`, `y`, `z` (`R_z * R_y * R_x`, X then Y then Z). Give one or more."""
-
-    x: float
-    y: float
-    z: float
 
 
 type Rotation = Turn | Sequence[float]

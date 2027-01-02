@@ -86,12 +86,21 @@ pub struct SkeletonReport {
     pub warnings: Vec<String>,
 }
 
+struct SkinSamples {
+    shifts: Vec<Vec3>,
+    unskinned_pairs: usize,
+    matched_samples: usize,
+}
+
 // A bone can cover the whole limb. Estimate motion at its pivot from nearby
 // skin, weighting by skin influence and distance relative to the closest row.
-pub(super) fn skin_pairs(pairs: &[(&Mesh, &Mesh)], worlds: &[Mat4], tolerance: f32) -> Result<Vec<Vec3>, FieldError> {
+fn skin_pairs(pairs: &[(&Mesh, &Mesh)], worlds: &[Mat4], tolerance: f32) -> Result<SkinSamples, FieldError> {
     let mut samples = vec![Vec::new(); worlds.len()];
+    let mut unskinned_pairs = 0;
+    let mut matched_samples = 0;
     for &(before, after) in pairs {
         let (Some(joints), Some(weights)) = (&before.joints, &before.weights) else {
+            unskinned_pairs += 1;
             continue;
         };
         let same_rows = before.positions.len() == after.positions.len() && before.point_keys() == after.point_keys();
@@ -132,11 +141,12 @@ pub(super) fn skin_pairs(pairs: &[(&Mesh, &Mesh)], worlds: &[Mat4], tolerance: f
                     }
                     let r2 = p.distance_squared(worlds[j].w_axis.truncate());
                     samples[j].push((r2, w, delta));
+                    matched_samples += 1;
                 }
             }
         }
     }
-    Ok(samples
+    let shifts = samples
         .iter()
         .map(|rows| {
             let nearest = rows.iter().map(|r| r.0).fold(f32::INFINITY, f32::min);
@@ -154,7 +164,12 @@ pub(super) fn skin_pairs(pairs: &[(&Mesh, &Mesh)], worlds: &[Mat4], tolerance: f
                 (sum / total).as_vec3()
             }
         })
-        .collect())
+        .collect();
+    Ok(SkinSamples {
+        shifts,
+        unskinned_pairs,
+        matched_samples,
+    })
 }
 
 /// Move joints to follow nearby skinned mesh edits and update inverse bind matrices.
@@ -173,7 +188,8 @@ pub fn follow_skeleton(
         }
     }
     let before = crate::worlds(skeleton);
-    let skin = skin_pairs(pairs, &before, tolerance)?;
+    let skin_samples = skin_pairs(pairs, &before, tolerance)?;
+    let skin = &skin_samples.shifts;
     let mut shifts = vec![Vec3::ZERO; skin.len()];
     for (j, name) in skeleton.names.iter().enumerate() {
         let allowed = allowed_joints.is_none_or(|names| names.contains(name));
@@ -184,6 +200,25 @@ pub fn follow_skeleton(
     }
     let moved_rig = move_joints(skeleton, &shifts);
     let mut report = SkeletonReport::default();
+    if skin_samples.unskinned_pairs > 0 {
+        if skin_samples.unskinned_pairs == pairs.len() {
+            report.warnings.push(
+                "input geometry has no skin weights (point['skin_joint'] / point['skin_weight']), so no joints could be moved; bind the mesh with skin.bind_skin or skin.bind_rigid first".into(),
+            );
+        } else {
+            report.warnings.push(format!(
+                "{} of {} input mesh(es) had no skin weights and were skipped",
+                skin_samples.unskinned_pairs,
+                pairs.len()
+            ));
+        }
+    }
+    if skin_samples.unskinned_pairs < pairs.len() && skin_samples.matched_samples == 0 {
+        report.warnings.push(
+            "no vertices matched between before and after with positive skin weights, so no joints could be moved"
+                .into(),
+        );
+    }
     for (j, now) in crate::worlds(&moved_rig).iter().enumerate() {
         let actual = (now.w_axis - before[j].w_axis).truncate();
         if actual.length() > tolerance {
