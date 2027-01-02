@@ -4,7 +4,7 @@ import fnmatch
 import functools
 import itertools
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, TypedDict, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -170,30 +170,84 @@ def flip_faces(
     return geometry.replace(**changes), {"faces": int(turned.sum())}
 
 
-def _sample_grid(grid: Mapping[str, Any]) -> Mapping[str, Any]:
-    if "rails" not in grid and "sections" not in grid:
+class SheetGrid(TypedDict, total=False):
+    """One sheet patch with explicit rows or an ordered set of shape curves."""
+
+    rows: ArrayLike
+    rails: Sequence[Mapping[str, Any]]
+    sections: Sequence[Mapping[str, Any]]
+    count: Annotated[int, Range(ge=2)]
+    closed: bool
+    cap_ends: bool
+    flip: bool
+    mirror: bool
+    states: Mapping[str, ArrayLike]
+    normals: ArrayLike
+    state_normals: Mapping[str, ArrayLike]
+    uvs: ArrayLike
+
+
+def _sheet_line(item: Mapping[str, Any], count: int, label: str, *, rail: bool) -> tuple[list[Any], bool]:
+    curve = item.get("curve", item) if isinstance(item, Mapping) else None
+    if not isinstance(curve, Mapping):
+        msg = f"{label} needs a curve or a curve_fit result"
+        raise TypeError(msg)
+    closed = bool(curve.get("closed", False))
+    if rail and closed:
+        msg = f"{label} is closed. Use sections for closed curves, or open rails with closed=True around the strip"
+        raise ValueError(msg)
+    try:
+        result = native.curve_sample(curve, None, count, None, None)
+    except (ValueError, TypeError, OverflowError) as error:
+        msg = f"{label}: {error}"
+        raise type(error)(msg) from error
+    return [sample["point"] for sample in result["samples"]], closed
+
+
+def _sample_grid(name: str, grid: SheetGrid, warnings: list[str]) -> Mapping[str, Any]:
+    label = f"grids[{name!r}]"
+    if sum(key in grid for key in ("rows", "rails", "sections")) != 1:
+        msg = f"{label}: choose just one of rows, rails or sections"
+        raise ValueError(msg)
+    if "rows" in grid:
+        if "count" in grid:
+            msg = f"{label}: count only applies to curves"
+            raise ValueError(msg)
         return grid
-    if sum(k in grid for k in ("rows", "rails", "sections")) != 1:
-        message = "Choose just one of rows, rails or sections for each grid"
-        raise ValueError(message)
-    spec = dict(grid)
+    spec: dict[str, Any] = dict(grid)
     key = "rails" if "rails" in spec else "sections"
     curves = spec.pop(key)
-    count = spec.pop("count", None)
-    if not isinstance(count, int) or count < _MIN_SAMPLES or not curves:
-        message = "Provide curves and a sample count of at least two"
-        raise ValueError(message)
+    if not isinstance(curves, Sequence) or isinstance(curves, str | bytes) or len(curves) < _MIN_SAMPLES:
+        msg = f"{label}.{key} needs an ordered list of at least two curves"
+        raise ValueError(msg)
+    if "count" not in spec:
+        msg = f"{label}: give a sample count for {key}"
+        raise ValueError(msg)
+    count = int(spec.pop("count"))
     rows = []
-    for curve in curves:
-        result = native.curve_sample(curve, None, count, None, None)
-        rows.append([item["point"] for item in result["samples"]])
-    spec["rows"] = np.stack(rows, axis=1 if key == "rails" else 0)
+    for index, item in enumerate(curves):
+        line = f"{label}.{key}[{index}]"
+        samples, closed = _sheet_line(item, count, line, rail=key == "rails")
+        if key == "sections" and spec.setdefault("closed", closed) != closed:
+            msg = f"{line}: sections must be all open or all closed and agree with the grid's closed flag"
+            raise ValueError(msg)
+        rows.append(samples)
+    samples_grid = np.asarray(rows)
+    if key == "rails":
+        directions = samples_grid[:, -1] - samples_grid[:, 0]
+        opposed = np.flatnonzero(np.sum(directions[1:] * directions[:-1], axis=1) < 0)
+        warnings.extend(
+            f"{label}.rails[{i + 1}] runs opposite to rails[{i}]. Check the ends and reverse one if needed"
+            for i in opposed
+        )
+        samples_grid = samples_grid.transpose(1, 0, 2)
+    spec["rows"] = samples_grid
     return spec
 
 
 @register(id="sheets")
-def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
-    """Turn grids of points that you computed into one mesh.
+def sheets(grids: Mapping[str, SheetGrid]) -> tuple[Geometry, dict[str, Any]]:
+    """Build a sheet or ribbon mesh from named curves, rails, sections or point grids.
 
     Connect named sample grids into one triangulated Geometry with station-based stable IDs.
 
@@ -204,16 +258,28 @@ def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
     cap triangles and pairs opposing front/back diagonals on even-column strips. Writes `corner["uv"]`,
     `corner["normal"]`, `point["morph/<state>"]` and `face["region/<name>"]`, and returns `(geometry, {"charts": ...})`.
 
-    Instead of `rows`, pass `sections` (one curve per row) or `rails` (one per column) and `count`.
-    Supply the curves in order, each as the `curve` from `curve_fit`. Each is sampled at `count`
-    equally spaced arc lengths. Use open sections across a strip or rails down a closed tube.
+    For a strip, give only the curves that define the shape, such as the two edges, a ridge and turns.
+    Use ordered open `rails` running along it, or `sections` across it. Each line can be a curve or an entire
+    `curve_fit` result. `count` samples each curve at equal arc lengths. The spans between lines are straight.
+    Use `surface_loft` for smooth interpolation across them. Do not fit curves to every row or column of
+    an existing mesh.
+
+    Sections must agree on closure. Closed sections automatically close the seam and need at least three
+    samples. With open rails use `closed=True` to join the last rail back to the first. The report warns
+    about neighbouring rails with opposing end-to-end directions. Unequal lengths can put matching features
+    at different stations. Increasing `count` cannot fix that skew. Use `surface_loft` with alignment marks.
+    `states` and other per-sample arrays have fixed dimensions. Rebuild them when changing `count`.
 
     >>> g, report = sheets({"tile": {"rows": [[[0, 1, 0], [1, 1, 0]], [[0, 0, 0], [1, 0, 0]]]}})
     >>> len(g.face["size"]), sorted(report["charts"])
     (2, ['tile'])
     """
-    built = native.sheets({name: _sample_grid(grid) for name, grid in grids.items()})
-    return packing.to_geometry(mesh_topology.sheets_pack_dict(built)), {"charts": built["charts"]}
+    warnings: list[str] = []
+    built = native.sheets({name: _sample_grid(name, grid, warnings) for name, grid in grids.items()})
+    report = {"charts": built["charts"]}
+    if warnings:
+        report["warnings"] = warnings
+    return packing.to_geometry(mesh_topology.sheets_pack_dict(built)), report
 
 
 @query(id="vertex_normals")

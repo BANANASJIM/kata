@@ -30,6 +30,20 @@ kata.spec("standard")  # the part slots, joints, expressions and landmarks a fin
 
 These skills beside this one each begin with an example that runs without any files: [head](../kata-head/SKILL.md), [body, hands and feet](../kata-body/SKILL.md), [clothes](../kata-garment/SKILL.md), [hair](../kata-hair/SKILL.md). To make a body move, see [rigging and posing](../kata-rig/SKILL.md). [Comparing with a reference](references/compare.md) tells how to judge the result.
 
+## Replay a strip from two rails
+
+Fit only the edges, ridges and turns that define the shape. Spans between curves are straight. Use `surface.surface_loft` for smooth interpolation across them. Do not fit a curve to every row or column of an existing mesh.
+
+```python
+from kata.algorithms import mesh, surface
+
+a = surface.curve_fit([[0, 0, 0], [1, 0, 0]], "left")
+b = surface.curve_fit([[0, 1, 0], [1, 1, 0]], "right")
+strip, report = mesh.sheets({"strip": {"rails": [a["curve"], b["curve"]], "count": 16}})
+```
+
+Use `sections` for cross sections. Their curves must all be open or all closed. Closed sections close the seam automatically. Rails must be open and run in the same direction. Unequal arc lengths can misalign landmarks. Change `count` to vary density along the curves. Rebuild fixed grids such as `states` and UVs at the new density.
+
 ## Common Chains
 
 | Workflow | Chain |
@@ -43,7 +57,6 @@ These skills beside this one each begin with an example that runs without any fi
 | Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |
 | Revise shared junctions | Name a point in `surface.curve_set` and set its position in `anchors`. Write the result to `guides`, use `curves=kata.Live('guides')` in `surface.subd_fit` and `curve=kata.Live('guides'), curve_name='line'` in `sculpt.stroke`. Measure with `surface.subd_measure(c['fit'], curves=c['guides'])` |
 | Trace a visible point | `hit = picture.pick(x, y)` -> `c.trace_details(hit['slot'], hit['points'])` for slots, step IDs and sources, or `c.trace(hit['slot'], hit['points'], follow_inputs=False)` for just the edits in that slot |
-| Replay a strip from two rails | Fit each line outside the recipe with `a = surface.curve_fit([[0,0,0],[1,0,0]])["curve"]` and `b = surface.curve_fit([[0,1,0],[1,1,0]])["curve"]`. Pass `grids={"strip": {"rails": [a, b], "count": 16}}` to `mesh.sheets`. For one curve per row use `sections`. Revise `count` to change the sample density. |
 | Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right, each curve paired with a line of the cage -> read its warnings, render the drawing of `surface.subd_measure` -> `surface.subd_evaluate`. With a reference, draw only the lines that matter, give it as `target` outside the recipe, look at `subd_measure`, and `surface.subd_curves` finds the other lines. To change a line later, add a `subd_fit` step with that curve alone and `reach_m` |
 | Assemble a character | Collect the steps for all its parts and run `c = c.apply_steps(steps)` once. For each garment append `(surface.surface_panels, slot, dict(id=cut, **drawing))` and then `(surface.subd_evaluate, outer, dict(cage=kata.Live(slot), level=1))`, using distinct names. Later use `c.revise(cut, anchors=anchors)` to edit one cut. Check the finished parts with `mesh.intersecting_pairs(parts, detail=True)` and the declared contacts with `skin.attachment_gaps(parts, links, tolerance_m=gap)` |
 | Fit hands, feet and a head already in place | `g, report = mesh.combine(stitch='body', body=body, head=head, mirror=True, **{'hand.L': hand, 'foot.L': foot})` fits and welds the closest open rings of equal size. `report['warnings']` names a part left too far from its opening and any sharp turn. After shaping or subdivision, `mesh.extract_faces(g, part='hand.R')` returns the hand with its own point and face IDs |
@@ -348,7 +361,7 @@ Combine, cut, mirror, weld, name and check meshes; find crossings, holes and loo
 | `seam_sync` | step | Close the gap or step where two parts meet, as at a neck or wrist, by moving only one of them to the other. | `position_blend: float [0, 1]`, `transition_rings: int >= 0`, `max_distance_m: float >= 0` |
 | `set_deliver` | step | Leave a part out of exported files, such as a helper mesh (`False`), or mark it as finished (`True`). | — |
 | `set_landmarks` | step | Name places on a mesh, such as the chin or the tip of the nose, by point ID, name or nearest position. | — |
-| `sheets` | step | Turn grids of points that you computed into one mesh. | — |
+| `sheets` | step | Build a sheet or ribbon mesh from named curves, rails, sections or point grids. | `SheetGrid.count: int >= 2` |
 | `stitch_seam` | step | Weld a part onto another along their open edges, as a hand to an arm, with matching normals, weights, UVs. | `align: Literal['similarity', 'rigid', 'none']`, `mode: Literal['weld', 'keep_split']`, `balance: float [0, 1]`, `normal_mode: Literal['average', 'host', 'part']`, `skin_mode: Literal['blend', 'host', 'part']`, `transition_rings: int >= 0` |
 | `symmetry_map` | query | Find the twin of each point on the other side of a mesh, and check whether the mesh is symmetric. | `axis: Literal['x', 'y', 'z']`, `center: float finite`, `tolerance_m: float > 0` |
 | `tag_region` | step | Name a group of faces or a line of edges (a region, like a vertex group), for later steps to take by name. | — |
