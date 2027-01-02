@@ -58,6 +58,32 @@ def normalize_turn(label: str, turn: Any) -> dict[str, Any] | list[float]:
     raise ValueError(message)
 
 
+def rotation_matrix(label: str, turn: Any) -> NDArray[np.float64]:
+    """The matrix of a turn as `normalize_turn` takes it. It turns column vectors."""
+    given = normalize_turn(label, turn)
+    if isinstance(given, list):
+        about_x, about_y, about_z = (_about_axis(axis, angle) for axis, angle in zip(np.eye(3), given, strict=True))
+        return np.asarray(about_z @ about_y @ about_x, dtype=np.float64)
+    axis = given["axis"]
+    return _about_axis(np.eye(3)[_EULER_KEYS.index(axis.lower())] if isinstance(axis, str) else axis, given["degrees"])
+
+
+def _about_axis(axis: ArrayLike, degrees: float) -> NDArray[np.float64]:
+    way = np.asarray(axis, dtype=np.float64)
+    ax, ay, az = way / float(np.linalg.norm(way))
+    rad = math.radians(degrees)
+    c, s = math.cos(rad), math.sin(rad)
+    t = 1.0 - c
+    return np.array(
+        [
+            [t * ax * ax + c, t * ax * ay - s * az, t * ax * az + s * ay],
+            [t * ax * ay + s * az, t * ay * ay + c, t * ay * az - s * ax],
+            [t * ax * az - s * ay, t * ay * az + s * ax, t * az * az + c],
+        ],
+        dtype=np.float64,
+    )
+
+
 def closest_rotation(linear: NDArray[np.float64]) -> NDArray[np.float64]:
     """Project the linear part of each transform `(..., 3, 3)` onto a proper rotation."""
     u, _, vt = np.linalg.svd(linear)

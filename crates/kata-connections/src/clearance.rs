@@ -9,13 +9,13 @@ use crate::{
     shells::component_maps,
 };
 use glam::{DVec3, Vec3};
-use kata_kernel::field::{DEFAULT_GAP, Transport, curve_edges, displace_mesh_arrays, referenced};
+use kata_kernel::field::{DEFAULT_GAP, Transport, curve_edges, displace_mesh_arrays};
 use kata_kernel::fit::rows_by_id;
 use kata_kernel::fold::Policy;
 use kata_lib::bvh::Aabb;
 use kata_lib::clearance::{AuditResolve, ObstacleSet};
 use kata_lib::laplacian::{FreeLaplacian, Vec3PcgScratch};
-use kata_model::{Level, Mesh, Values};
+use kata_model::{Mesh, Values};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -585,41 +585,6 @@ fn solve_shell_clearance(
     disp
 }
 
-/// Applies displacements directly to unreferenced (isolated) vertices that `displace_mesh_arrays` skips.
-pub fn shift_isolated_vertices(out: &mut Mesh, mesh: &Mesh, displacements: &[[f32; 3]], update_rest: bool) {
-    let used = referenced(mesh);
-    if used.iter().all(|&u| u) {
-        return;
-    }
-    let mut positions = out.positions.to_vec();
-    let mut moved_any = false;
-    let nonzero = |d: [f32; 3]| d.iter().any(|&c| c.to_bits() != 0);
-    for ((pos, &is_used), &disp) in positions.iter_mut().zip(&used).zip(displacements) {
-        if !is_used && nonzero(disp) {
-            *pos = (Vec3::from(*pos) + Vec3::from(disp)).to_array();
-            moved_any = true;
-        }
-    }
-    if !moved_any {
-        return;
-    }
-    out.positions = positions.into();
-    if update_rest
-        && let Some(attr) = out.attributes.get_mut("rest")
-        && attr.level == Level::Point
-        && attr.width == 3
-        && let Values::F32(values) = &mut attr.values
-    {
-        let mut next = values.to_vec();
-        for ((chunk, &is_used), &disp) in next.as_chunks_mut::<3>().0.iter_mut().zip(&used).zip(displacements) {
-            if !is_used && nonzero(disp) {
-                *chunk = (Vec3::from(*chunk) + Vec3::from(disp)).to_array();
-            }
-        }
-        *values = next.into();
-    }
-}
-
 /// Restores positions, normals, morphs, and vector point/corner attributes bit-for-bit on frozen vertices.
 pub fn restore_frozen_vertices(out: &mut Mesh, original: &Mesh, frozen: &[bool]) {
     if !frozen.iter().any(|&f| f) {
@@ -873,7 +838,6 @@ fn resolve_vertices(
     let (mut out, mesh_report) =
         displace_mesh_arrays(&working, &shifts, Transport::Surface, Policy::default(), DEFAULT_GAP)
             .map_err(|e| e.to_string())?;
-    shift_isolated_vertices(&mut out, &working, &shifts, opts.update_rest);
     restore_frozen_vertices(&mut out, mesh, &frozen);
     if let Some(rest) = saved_rest {
         out.attributes.insert("rest".into(), rest);
@@ -901,7 +865,7 @@ fn resolve_vertices(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kata_model::{Attribute, Carry, Morph};
+    use kata_model::{Attribute, Carry, Level, Morph};
 
     fn plane_grid(nx: usize, ny: usize, x_range: [f64; 2], y_range: [f64; 2], z_pos: f64) -> Mesh {
         let mut positions = Vec::with_capacity(nx * ny);

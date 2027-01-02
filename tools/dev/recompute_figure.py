@@ -55,10 +55,6 @@ def muscle() -> kata.Geometry:
     return turned(0.018 * belly + 0.0015, MUSCLE_FROM + MUSCLE_LONG * along, 0.004 + 0.030 * belly)
 
 
-def stretch(factor: float) -> list[list[float]]:
-    return [[1, 0, 0, 0], [0, factor, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
-
-
 def arm(folder: str) -> kata.Character:
     library = kata.Library(folder)
     c = kata.Character(library, cache=None)
@@ -66,7 +62,7 @@ def arm(folder: str) -> kata.Character:
         asset = library.add(name, made, kind="geometry", source=__file__, author="Kata", license="GPL-3.0-or-later")
         c = c.apply(source.load, f"body/{name}", value=asset)
     c = c.apply(connect.bind, "bind/muscle", id="bind", driven="body/muscle", bone="body/bone")
-    c = c.apply(shape.transform, "body/bone", id="length", matrix=stretch(1))
+    c = c.apply(shape.transform, "body/bone", id="length", scale=[1, 1, 1])
     bound = kata.At("bind/muscle", "bind")
     c = c.apply(connect.follow, "body/muscle", id="follow", binding=bound, bone=kata.Live("body/bone"))
     point = kata.core.value.require_geometry(c["body/muscle"], "body/muscle").point
@@ -79,7 +75,7 @@ def arm(folder: str) -> kata.Character:
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         short = arm(folder)
-        long = short.revise("length", matrix=stretch(1.3))
+        long = short.revise("length", scale=[1, 1.3, 1])
         print(long.receipt)  # noqa: T201
         after = kata.render(long, [25, 8], look=LOOK, size=SIZE)
         before = kata.render(short, after.camera, look=LOOK, size=SIZE)

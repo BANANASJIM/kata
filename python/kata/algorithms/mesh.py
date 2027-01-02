@@ -1575,12 +1575,7 @@ def find_lines(
     [('rim', True, 0.0), ('low', False, 1.0)]
     """
     places = geometry.point["position"].astype(np.float64)
-    target = None
-    if isinstance(near, str | Mapping):
-        ids = selection.point_ids(geometry, near, label="near", allow_face_regions=True)
-        target = places[selection.lookup_ids(geometry.point["id"], ids)[0]].mean(axis=0)
-    elif near is not None:
-        target = np.asarray(near, dtype=np.float64)
+    target = None if near is None else selection.place_of(geometry, near, label="near")
     wanted = [names] if isinstance(names, str) else list(names)
     found = []
     for name in selection.region_names(geometry.edge):
