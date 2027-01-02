@@ -263,7 +263,7 @@ def brow_rig(
 
     Mark `brow.L.inner`, `brow.L.mid`, `brow.L.outer` and their right counterparts, or name open edge
     regions `brow.L` and `brow.R`. Alternatively give `brows={"rest": line}` from the inner end to the tail
-    in metres. Points are [x, y] in front view or [x, y, z]. The left line mirrors across X. Use
+    in metres. Points are [x, y] in front view or [x, y, z]. The left line mirrors across the face's X center. Use
     `rest.L` or `rest.R` for one side. Pass the report's `brows` and `design` back to edit them.
     The face remembers supplied curves and preserves sculpted changes to its morphs on rebuild.
 
@@ -1225,6 +1225,28 @@ def _gaze_scale(expressions: Data | None, pitch_scale_deg: float | None) -> tupl
     return pitch_scale_deg, (pitch_scale_deg if morph_gaze else None)
 
 
+_GAZE_JOINT_KEYS = frozenset({"eye.L", "eye.R", "head"})
+
+
+def _gaze_eye_joints(skeleton: Skeleton, joints: Mapping[str, str] | None) -> dict[str, str]:
+    clean_joints = _validate_str_mapping(joints, "joints")
+    if unknown := set(clean_joints) - _GAZE_JOINT_KEYS:
+        message = (
+            f"unknown joints key(s) {sorted(unknown)}; "
+            "expected 'eye.L', 'eye.R', and/or 'head' mapping to skeleton joint names"
+        )
+        raise ValueError(message)
+    eyes = {side: clean_joints.get(f"eye.{side}", f"eye.{side}") for side in ("L", "R")}
+    for joint in eyes.values():
+        if joint not in skeleton.names:
+            message = (
+                f"skeleton has no eye joint {joint!r} (available: {list(skeleton.names)}); "
+                "add eye joints with eye_rig or map them with joints={'eye.L': ..., 'eye.R': ...}"
+            )
+            raise ValueError(message)
+    return eyes
+
+
 @register(id="eye_gaze")
 def eye_gaze(  # noqa: PLR0913
     skeleton: Skeleton,
@@ -1244,9 +1266,11 @@ def eye_gaze(  # noqa: PLR0913
     `expressions` is the table from `eye_rig`; without it only the joints turn. Pass the pose to `rig.pose_skeleton` and
     then to `skin.pose_skin` for every part, which moves each morph of the names in it. `blink` is one number or `(left,
     right)`. `mix` puts other expressions of the table on top, by name: `{"eye.smile": 1}`, or `"eye.smile.L"` for one
-    eye. What `eye_rig` made of the lids gives way to a blink, whatever its name. The lids follow in full at
-    `pitch_scale_deg`, which is what `eye_rig` was given as `turn_deg`. Follow fades smoothly as each lid
-    closes. In morph mode the iris travels independently of the lids up to the fitted angle on each axis.
+    eye. What `eye_rig` made of the lids gives way to a blink, whatever its name. Pass `joints={"eye.L": ...,
+    "eye.R": ...}` (optional `"head"` is also accepted, matching `eye_rig`) when the skeleton uses custom eye joint
+    names. The lids follow in full at `pitch_scale_deg`, which is what `eye_rig` was given as `turn_deg`. Follow fades
+    smoothly as each lid closes. In morph mode the iris travels independently of the lids up to the fitted angle on each
+    axis.
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("eye.L",[1,0,0])],[("eye.R",[-1,0,0])]])
@@ -1262,6 +1286,7 @@ def eye_gaze(  # noqa: PLR0913
     if target is not None and (yaw or pitch):
         message = "choose either target or yaw and pitch"
         raise ValueError(message)
+    eyes = _gaze_eye_joints(skeleton, joints)
     blink_l, blink_r, symmetric_blink = (blink, blink, True) if isinstance(blink, float) else (*blink, False)
     world = native.world_matrices(packing.from_skeleton(skeleton))
     turns = {}
@@ -1275,7 +1300,6 @@ def eye_gaze(  # noqa: PLR0913
         weights["eye.blink"] = blink_l
     else:
         weights.update({f"eye.blink.{side}": value for side, value in blinks.items()})
-    eyes = {side: (joints or {}).get(f"eye.{side}", f"eye.{side}") for side in ("L", "R")}
     for side, joint in eyes.items():
         rest = world[skeleton.names.index(joint)]
         forward = _unit(rest[:3, :3] @ np.asarray(forward_axis, float))
