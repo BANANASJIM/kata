@@ -4027,6 +4027,12 @@ def test_faceless_curve_weld_tag_region_and_face_only_errors() -> None:
     assert mesh.find_lines(tagged)[0]["name"] == "strand"
 
     # Face-only operations reject faceless curves with clear ValueError instead of bare KeyError.
+    no_id_curve = kata.Geometry(
+        point={"position": np.array([[0, 0, 0], [1, 0, 0]], dtype=np.float32)},
+        edge={"point": np.array([[0, 1]], dtype=np.uint32)},
+    )
+    with pytest.raises(ValueError, match=r"point\['id'\]"):
+        mesh.tag_region(no_id_curve, "bad", line=[0, 1])
     with pytest.raises(ValueError, match="faces"):
         mesh.tag_region(curve, "bad", faces=[0])
     with pytest.raises(ValueError, match="faces"):

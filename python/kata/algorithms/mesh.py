@@ -520,10 +520,13 @@ def seam_check(  # noqa: PLR0913
 
     Extracts open polygon boundary loops when `loop_a` or `loop_b` is omitted, aligns full closed loops by
     default (`partial=False`), or inspects shared partial boundary chains when `partial=True` (for example a
-    mirrored half-mesh with an open rim). Explicit loops are names of lines, edge `Selector` expressions, or
+    mirrored half-mesh with an open rim). Duplicate-vertex UV seams are matched across coincident edges without
+    welding them first. Explicit loops are names of lines, edge `Selector` expressions, or
     ordered stable point IDs as `boundary_loops` returns.
-    Checks positions, normals, UVs, joint-name skin weights, simulated weld topology (including `expected_open_loops`
-    when provided), and optional Catmull-Clark boundary agreement.
+    Returns `compatible`, `counts`, `position_gap_m`, `normal_angle_deg`, `uv_gap`, `uv_classification`,
+    `uv_oriented`, `skin`, `subd_gap_m`, and `issues`, checking positions, normals, UVs, joint-name skin weights,
+    simulated weld topology (including `expected_open_loops` when provided), and optional Catmull-Clark boundary
+    agreement.
 
     `uv_classification` distinguishes shared, disjoint and mixed UV islands. Marked seams are cuts. Unmarked
     UV edges are shared when their endpoints match in either order within the weld tolerance. `uv_oriented`
@@ -584,7 +587,7 @@ def seam_sync(  # noqa: PLR0913
 
     Performs one-sided synchronization (leaving `source` untouched): automatically pairs the closest open boundary
     loops (or uses `source_loop` / `target_loop`, each a named line, edge `Selector` expression, or ordered stable
-    point IDs), supporting exact 1:1
+    point IDs), moving duplicate-vertex UV-seam copies together without welding the UV seam. Supports exact 1:1
     vertex-count parity and integer subdivision parity (such as `30v <-> 120v`) evaluated along the smooth closed
     Catmull-Clark limit curve of `source`, including its `corner_sharpness` and creases. Optionally blends boundary
     positions (`position_blend`, updating `point["rest"]` consistently when present) and gives the seam the
@@ -681,8 +684,9 @@ def stitch_seam(  # noqa: PLR0913
     Align, blend, unify normals, skin weights and UV orientation, and weld or keep-split `part` onto `host`.
 
     Pairs open boundary loops automatically (or resolves explicit `host_loop` / `part_loop` named lines, edge
-    `Selector` expressions, or stable point IDs) with manifold winding alignment, supporting 1:1 parity and `2^k`
-    Catmull-Clark parity in
+    `Selector` expressions, or stable point IDs) with manifold winding alignment, preserving longitudinal
+    duplicate-vertex UV seams while welding across the joined rim (so `welded_points` counts all welded raw rows,
+    including UV-seam copies at shared rim positions). Supports 1:1 parity and `2^k` Catmull-Clark parity in
     `mode="keep_split"` with `check_subd=True`. Fits a proper `"rigid"` or `"similarity"` 4x4 transform mapping
     `part_loop` onto `host_loop` (returned in `report["transform"]` for `rig.attach_joints` and rigid accessories),
     blends boundary positions by `balance` (`0.0` keeps `host` fixed, `0.5` meets at the midpoint) over
@@ -782,6 +786,7 @@ def cap_holes(geometry: Geometry, *, region: str = "cap") -> tuple[Geometry, dic
     """Fill the holes of a mesh: close every open boundary loop with triangles.
 
     Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding.
+    Duplicate-vertex UV seams are kept split and are not treated as open holes.
 
     Preserves all existing point, corner, face, edge and whole attributes, assigns fresh stable IDs to the
     added cap vertices and faces, and tags cap faces under `face["region/<region>"]`. A cap has its own normals and
@@ -1648,6 +1653,9 @@ def cull_faces(  # noqa: PLR0913
 def _line_pairs(
     geometry: Geometry, line: str | Sequence[int | str] | selection.Selector | selection.Row, *, closed: bool
 ) -> NDArray[np.intp]:
+    if "id" not in geometry.point:
+        message = "tag_region(..., line=...) requires point['id'] on the geometry"
+        raise ValueError(message)
     ids, closed = selection.chain_ids(geometry, line, closed=closed, label="line")
     rows, _ = selection.lookup_ids(geometry.point["id"], ids, name="line", label="point", allow_empty=False)
     if len(rows) < 2:  # noqa: PLR2004
@@ -1767,7 +1775,8 @@ def tag_region(  # noqa: PLR0913
 
     - `line`: stable point IDs in order, such as `point_ids` from `topology.trace_loop`, one from `mesh.boundary_loops`,
       named line(s), a row beside one such as `{"beside": "elbow", "rows": 2, "toward": "wrist"}`, or an edge
-      `Selector`, each joined to the next by an edge, and the last to the first when `closed`.
+      `Selector`, each joined to the next by an edge, and the last to the first when `closed`. Works on both polygon
+      meshes and faceless curves carrying `point["id"]` and `edge["point"]`.
       It is written to `edge["region/<name>"]`.
     - `border`: lines, by name or edge `Selector`, that together close off some faces, such as the rims of an ear or of
       a panel. The faces on the smaller side are written to `face["region/<name>"]`, or those on the side of `points`
