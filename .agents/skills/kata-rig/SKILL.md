@@ -59,7 +59,7 @@ kata.sheet({"looks left": in_pose(c, LOOK_LEFT)}, {"front": (0, 0), "side": (90,
 `python whole.py out body.start_feixiao head.start_nelly` does this from the command line, for any two of the library. It draws seven poses and exports the character.
 
 - **The recipe `rig.character`** moves the head onto the neck, scales it until the two open rims fit, closes the skin, and does all that `rig.body` does. The body is still `body/cage` and `body/skin`, now with the head.
-- **The recipe `rig.on_head`** takes one part along that was made on the head: hair, an eyeball, teeth, a hat. `whole` uses it for every finished part without weights. For one that you add later: `c.use(library.get("rig.on_head"), id="hat", prefix="hat/", outer={"part": "hat"})`. Make it on the head where that was, in `start/cage`. It moves in one piece, so a long ponytail stays stiff.
+- **The recipe `rig.on_head`** takes one part along that was made on the head: hair, an eyeball, teeth, a hat. `whole` uses it for every finished part without weights, so put on clothes only afterwards. For one that you add later: `c.use(library.get("rig.on_head"), id="hat", prefix="hat/", outer={"part": "hat"})`. Make it on the head where that was, in `start/cage`. It moves in one piece, so a long ponytail stays stiff.
 - **Change the face, the hair or the body** before the step `rig`, as above, and all of it goes along.
 
 Steps of the body are now one level down, such as `rig/body/arms`. The turns are in the table below.
