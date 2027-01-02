@@ -270,7 +270,7 @@ def test_a_lock_of_your_own_lies_on_the_scalp() -> None:
     assert above.min() > 1
     c = lines.apply_layer(kata.Character(kata.Library(BASE)), "rim", {"rim": lock})
     rails = geometry(c, "rails/rim")
-    narrowed, _ = curve.curve_edit(rails, edits={"rim": {"width": 0.5}})
+    narrowed, _ = curve.curve_edit(rails, edits={"rim": {"width_scale": 0.5}})
     i = len(lock[0]) // 2
     np.testing.assert_allclose(narrowed.point["position"][i] * 1000, (3 * lock[0][i] + lock[1][i]) / 4, atol=1e-5)
 
@@ -278,7 +278,7 @@ def test_a_lock_of_your_own_lies_on_the_scalp() -> None:
 def test_a_wrong_name_is_answered_with_the_right_ones() -> None:
     c = hair_demo.opened()
     with pytest.raises(ValueError, match="did you mean 'heart'"):
-        curve.curve_edit(geometry(c, "rails/outer"), edits={"hart": {"width": 0.5}})
+        curve.curve_edit(geometry(c, "rails/outer"), edits={"hart": {"width_scale": 0.5}})
     model = {
         "part/skin": head_demo.someone_else(kata.Library(BASE)),
         "joints": {"hand.L": [0, 0, 0], "index1.L": [0, 1, 0]},
@@ -303,9 +303,9 @@ def test_narrow_a_fitted_strip_with_an_off_centre_crest(tmp_path: Path) -> None:
     row = {"start": [[0, 0.2, 0]], "through": [[[0, 0.1, 0]]], "end": [[0, 0, 0]], "count": 1, "profiles": [profile]}
     c = c.apply(surface.surface_trace_guides, "lines", id="trace", surface=kata.Live("skin"), rows={"fan": row})
     with pytest.raises(ValueError, match="fan/0"):
-        curve.curve_edit(geometry(c, "lines"), edits={"fan/8": {"width": 0.8}})
+        curve.curve_edit(geometry(c, "lines"), edits={"fan/8": {"width_scale": 0.8}})
     for width in (0.8, 0.6):
-        g, _ = curve.curve_edit(geometry(c, "lines"), edits={"fan/0": {"width": [1, width, width]}})
+        g, _ = curve.curve_edit(geometry(c, "lines"), edits={"fan/0": {"width_scale": [1, width, width]}})
         hair.hair_sheet(g, pairs="named")
         edges = g.edge["point"][g.edge["region/fan/0/T"]]
         crest = g.point["position"][edges[len(edges) // 2, 0]]

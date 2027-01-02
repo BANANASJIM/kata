@@ -44,14 +44,16 @@ from kata.algorithms import curve
 library = kata.Library("library")  # from the root of the clone
 c = kata.Character(library).use(library.get("hair.start_changli"), id="style")
 slot = "rails/outer"
-edit = {"move_m": [[0.5, 0, 0, 0], [1, 0.020, 0.006, 0]], "width": [1, 1, 1.15, 0.7, 0.7]}
+edit = {"move_m": [[0.5, 0, 0, 0], [1, 0.020, 0.006, 0]], "width_scale": [1, 1, 1.15, 0.7, 0.7]}
 c = c.apply(curve.curve_edit, slot, id="sweep", curves=kata.At(slot), edits={"heart": edit})
 ```
 
 - For a layer (`inner`, `middle`, `outer`, `fine`) edit `rails/<layer>` and inspect `hair/<layer>`. The loft reads the latest lines with `kata.Live(slot)`. To find lock names, list `[k[7:-2] for k in c[slot].edge if k.startswith("region/") and k.endswith("/T")]`.
 - Each move gives a fraction of length (root 0, tip 1) and XYZ in **metres**. +X is the character's left, +Y up, +Z forward. The first and last shifts extend to the ends. To hold the root, start with a zero shift. To move the whole lock, give one row.
-- `width` and crest `height` are factors, one number or a list at equal fractions along the length. To make the whole lock 20% narrower, use `"width": 0.8`. To reshape the tip alone, start the move near the end. Name just one line, e.g. `heart/T`, to move it alone.
-- A strip edit skips [shared sections](references/draw.md#large-parts-locks-that-share-an-edge). Check `c.report("sweep")["shared"]`. To move both neighbours, name their common edge.
+- `width_scale` and `height_scale` are factors, one number or a list at equal fractions of length. Use `"width_scale": 0.8` to narrow by 20%. Keep `width` in metres for drawing new guides. Start a large tip bend around halfway so the lock has room to turn.
+- To move just a rim, name `heart/A` or `heart/B`. The crest follows. Name `heart/T` to move the crest alone. See [how to close a gap](references/draw.md#close-a-long-gap).
+- On a [shared row](references/draw.md#large-parts-locks-that-share-an-edge), a strip or rim stays fixed up to the fork. The change grows smoothly from there to the tip. Only a shared edge name moves both neighbours.
+- Inspect `c.report("sweep")` for `changed` strips, `changed_lines`, counts of fixed sections in `shared` and `warnings`.
 - Adjust with `c = c.revise("sweep", edits={"heart": edit})` or undo with `c = c.remove("sweep")`. To redraw the lock from scratch, change its original guides.
 
 ## Where the method comes from
