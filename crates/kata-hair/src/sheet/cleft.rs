@@ -49,7 +49,7 @@ impl RimRow {
 
 /// Emits the wall `[a.out, b.out, b.in, a.in]`, a triangle where `b` has closed its rim.
 ///
-/// The strips beside the wall already measure its rims, so it belongs to no event.
+/// The strips beside the wall already measure its rims, so it belongs to no fork.
 pub fn side_wall(builder: &mut CardBuilder, span: &WallSpan<'_>, [a, b]: [&RimRow; 2], side: usize, slot: &CleftSlot) {
     let (top, bottom) = (a.corners(builder, side, slot), b.corners(builder, side, slot));
     builder.set_zone(span.zone, None);

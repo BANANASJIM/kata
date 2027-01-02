@@ -216,7 +216,9 @@ def test_the_steps_for_drawing_hair_run_one_after_another(tmp_path: Path, monkey
     assert not c.warnings
     assert (tmp_path / "lock.png").exists()
     assert (tmp_path / "tied.png").exists()
-    assert c.report("join")["seams"]["back/edge/1"]["paths"] == ["back/0/B", "back/1/A"]
+    seams = c.report("sheets_loft")["seams"]
+    assert len(seams) == 12  # all round, the last lock with the first
+    assert seams["back/edge/0"]["paths"] == ["back/11/B", "back/0/A"]
 
 
 def test_hair_covers_the_head_and_one_lock_changes_alone(tmp_path: Path) -> None:

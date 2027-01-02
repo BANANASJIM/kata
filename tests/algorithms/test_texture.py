@@ -277,10 +277,11 @@ def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
     px_u8 = np.zeros((8, 20, 4), dtype=np.uint8)
     px_u8[:, :8] = [255, 0, 0, 255]
     px_u8[:, 12:] = [0, 0, 255, 255]
-    bled_u8, rep_u8 = texture.uv_bleed(Image(px_u8, "srgb"), mesh, pixels=4)
+    bled_u8, rep_u8 = texture.uv_bleed(Image(px_u8, "srgb"), mesh, bleed_px=4)
     assert bled_u8.colorspace == "srgb"
     assert bled_u8.pixels.dtype == np.uint8
     assert bled_u8.pixels.shape == (8, 20, 4)
+    assert rep_u8["bleed_px"] == 4
     assert rep_u8["dilated_pixels"] == 32
     assert rep_u8["stitched_pixels"] == 0
     # Columns 8, 9 are strictly closer to left island (col 7); columns 10, 11 to right island (col 12).
@@ -288,7 +289,7 @@ def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
     assert bool(np.all(bled_u8.pixels[:, 10:] == [0, 0, 255, 255]))
 
     # Radius 1 leaves center gap columns 9, 10 untouched.
-    short_u8, _ = texture.uv_bleed(Image(px_u8, "srgb"), mesh, pixels=1)
+    short_u8, _ = texture.uv_bleed(Image(px_u8, "srgb"), mesh, bleed_px=1)
     assert short_u8.pixels[4, 8].tolist() == [255, 0, 0, 255]
     assert short_u8.pixels[4, 9].tolist() == [0, 0, 0, 0]
     assert short_u8.pixels[4, 10].tolist() == [0, 0, 0, 0]
@@ -298,7 +299,7 @@ def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
     px_f32 = np.zeros((8, 20, 3), dtype=np.float32)
     px_f32[:, :8] = [1.0, 0.25, 0.0]
     px_f32[:, 12:] = [0.0, 0.5, 1.0]
-    bled_f32, _ = texture.uv_bleed(Image(px_f32, "linear"), mesh, pixels=4)
+    bled_f32, _ = texture.uv_bleed(Image(px_f32, "linear"), mesh, bleed_px=4)
     assert bled_f32.colorspace == "linear"
     assert bled_f32.pixels.dtype == np.float32
     assert bled_f32.pixels.shape == (8, 20, 3)
@@ -309,16 +310,16 @@ def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
         bled_f32.pixels[:, 11], np.broadcast_to(np.array([0.0, 0.5, 1.0], dtype=np.float32), (8, 3))
     )
 
-    with pytest.raises(ValueError, match=r"pixels.*integer >= 0, got -1"):
-        texture.uv_bleed(Image(px_u8, "srgb"), mesh, pixels=-1)
+    with pytest.raises(ValueError, match=r"bleed_px.*integer >= 0, got -1"):
+        texture.uv_bleed(Image(px_u8, "srgb"), mesh, bleed_px=-1)
     with pytest.raises(ValueError, match="unsupported dtype"):
-        texture.uv_bleed(Image(px_f32.astype(np.float64), "linear"), mesh, pixels=2)
+        texture.uv_bleed(Image(px_f32.astype(np.float64), "linear"), mesh, bleed_px=2)
 
     for bad_val in (np.nan, np.inf, -np.inf):
         bad_px = px_f32.copy()
         bad_px[0, 0, 0] = bad_val
         with pytest.raises(ValueError, match="non-finite"):
-            texture.uv_bleed(Image(bad_px, "linear"), mesh, pixels=2)
+            texture.uv_bleed(Image(bad_px, "linear"), mesh, bleed_px=2)
 
 
 def test_uv_template_query_wireframe_and_fill() -> None:
@@ -357,7 +358,7 @@ def test_character_procedural_svg_bleed_texture_renders_cleanly(tmp_path: Path) 
         .apply(source.load, "panel", id="load_panel", value=panel)
         .apply(shading.assign_material, "panel", id="assign_mat", material="material/panel")
         .apply(texture.image_from_svg, "image/svg", id="draw_svg", svg=svg, width=32, height=32)
-        .apply(texture.uv_bleed, "image/albedo", id="bleed_albedo", image="image/svg", geometry="panel", pixels=4)
+        .apply(texture.uv_bleed, "image/albedo", id="bleed_albedo", image="image/svg", geometry="panel", bleed_px=4)
         .apply(
             shading.material_set,
             "material/panel",
@@ -526,7 +527,7 @@ def test_concave_uv_polygon_ear_clipping_invariant_across_cyclic_permutations() 
             corner={"uv": l_uv[order]},
         )
         mask = texture.uv_mask(geom, width=4, height=4)
-        baked = texture.bake_attribute(geom, "val", width=4, height=4, bleed_radius=0, background=0.0, dtype="float32")
+        baked = texture.bake_attribute(geom, "val", width=4, height=4, bleed_px=0, background=0.0, dtype="float32")
         assert int(np.count_nonzero(mask.pixels)) == 12
         assert int(np.count_nonzero(baked.pixels > 0.5)) == 12
         if ref_mask is None:
@@ -586,7 +587,7 @@ def test_bake_threshold_map_analytical_sweep_monotonicity_and_bleed() -> None:
     bled_u16, bled_rep = texture.bake_threshold_map(
         bad_masks,
         mask=Image(island, "linear"),
-        bleed_radius=4,
+        bleed_px=4,
         dtype="uint16",
     )
     assert bled_u16.pixels.dtype == np.uint16
@@ -637,10 +638,10 @@ def test_bake_threshold_map_rejects_nan_masks_float_bleed_and_1d_images() -> Non
             [0.0, 1.0],
             uv_mask=np.full((4, 4), np.nan, dtype=np.float32),
         )
-    with pytest.raises(TypeError, match=r"bleed_radius.*integer >= 0"):
-        texture.bake_threshold_map([m0, m1], bleed_radius=1.5)
-    with pytest.raises(TypeError, match=r"bleed_radius.*integer >= 0"):
-        texture.bake_threshold_map([m0, m1], bleed_radius=True)
+    with pytest.raises(TypeError, match=r"bleed_px.*integer >= 0"):
+        texture.bake_threshold_map([m0, m1], bleed_px=1.5)
+    with pytest.raises(TypeError, match=r"bleed_px.*integer >= 0"):
+        texture.bake_threshold_map([m0, m1], bleed_px=True)
     bad_1d = Image(np.ones((4,), dtype=np.float32), "linear")
     with pytest.raises(ValueError, match="2D or 3D"):
         texture.bake_threshold_map([bad_1d, bad_1d])
@@ -754,7 +755,7 @@ def test_paint_goes_on_past_the_edge_of_an_island_and_faces_as_the_state_does() 
 def test_paint_tells_what_is_wrong_with_what_it_got() -> None:
     dot = '<circle cx="0.03" cy="0.04" r="0.005" fill="#ff0000"/>'
     for given, words in (
-        ({"svg": '<circle cx="0.3" cy="0.04" r="0.005"/>'}, "from x -0.05 to 0.05 and y 0 to 0.05 metres"),
+        ({"svg": '<circle cx="0.3" cy="0.04" r="0.005"/>'}, r"-0\.05 to 0\.05 horizontally and 0 to 0\.05 vertically"),
         ({"svg": f"<svg>{dot}</svg>"}, "inside an <svg>"),
         ({"svg": dot, "state": {"shut": 1}}, r"no state 'shut'.*'lift'"),
         ({"svg": dot, "region": "nose"}, "nose"),
@@ -771,30 +772,103 @@ def test_paint_tells_how_much_of_a_drawing_landed() -> None:
     assert report["landed"] == pytest.approx(0.2, abs=0.02)
     (warning,) = report["warnings"]
     assert warning.startswith("only 20% of the drawing")
-    # On the right side with mirror there is nothing of it, and a drawing in millimetres is far away.
-    right = '<circle cx="-0.03" cy="0.02" r="0.005"/>'
-    with pytest.raises(ValueError, match="from x 0 up with mirror"):
-        texture.paint(_panel(), svg=right, mirror=True, **wide)
+    # Drawing only on the negative side with mirror=True now mirrors cleanly onto both sides.
+    right = '<circle cx="-0.03" cy="0.02" r="0.005" fill="#ff0000"/>'
+    neg_img, neg_rep = texture.paint(_panel(), svg=right, base=[1, 1, 1], mirror=True, **wide)
+    assert neg_rep["landed"] == pytest.approx(1.0, abs=0.02)
+    assert neg_rep["warnings"] == []
+    assert _painted(neg_img, -30, 20) == _painted(neg_img, 30, 20) == [255, 0, 0, 255]
     with pytest.raises(ValueError, match=r"metres.*millimetres.*scale\(\.001\)"):
         texture.paint(_panel(), svg='<circle cx="30" cy="20" r="5"/>', **wide)
-    # Half of it on the right is told of, unless it is what mirror makes of the left.
+    # Half of it on the opposite side is told of, unless it matches the primary side.
     pair = right + right.replace('cx="-', 'cx="')
     for svg, count in ((right.replace("0.02", "0.04") + right.replace('cx="-', 'cx="'), 1), (pair, 0)):
         _, report = texture.paint(_panel(), svg=svg, mirror=True, **wide)
         assert report["landed"] == pytest.approx(1, abs=0.01)
         assert len([text for text in report.get("warnings", ()) if text.startswith("50% of the drawing")]) == count
-    # One over an opening is not beside the face.
+    # One over an opening gives a generic error without eye/face jargon.
     panel = _panel()
     middle = panel.point["position"][panel.corner["point"].reshape(-1, 4)].mean(axis=1)
     kept = np.repeat(np.linalg.norm(middle[:, :2] - [0.03, 0.02], axis=1) > 0.012, 4)
     window = Geometry.polygons(panel.point["position"], panel.corner["point"][kept], 4)
     window = window.replace(corner={"uv": panel.corner["uv"][kept]})
-    with pytest.raises(ValueError, match=r"Over an open eye there is none.*eye\.blink"):
+    with pytest.raises(ValueError, match=r"falls on no surface visible.*state="):
         texture.paint(window, svg='<circle cx="0.03" cy="0.02" r="0.005"/>', **wide)
     scaled = '<g transform="scale(.001)"><circle cx="30" cy="20" r="5"/></g>'
     one, _ = texture.paint(_panel(), svg=scaled, **wide)
     other, _ = texture.paint(_panel(), svg='<circle cx="0.03" cy="0.02" r="0.005"/>', **wide)
     assert np.abs(one.pixels.astype(int) - other.pixels).max() <= 1
+
+
+def test_paint_camera_views_and_shifted_mirror() -> None:
+    red, white = [255, 0, 0, 255], [255, 255, 255, 255]
+    # 1. Back-facing panel (-Z normal): front view fails, back camera=[180, 0] and orbit_camera succeed.
+    panel = _panel()
+    back_corners = panel.corner["point"].reshape(-1, 4)[:, ::-1].reshape(-1)
+    back_uv = panel.corner["uv"].reshape(-1, 4, 2)[:, ::-1, :].reshape(-1, 2)
+    back_panel = Geometry.polygons(panel.point["position"], back_corners, 4).replace(corner={"uv": back_uv})
+    # In back view ([180, 0]), right = -X, so x = -0.03 maps to horizontal view coordinate u = +0.03.
+    spot = '<circle cx="0.03" cy="0.04" r="0.005" fill="#ff0000"/>'
+    img_back, rep_back = texture.paint(back_panel, svg=spot, camera=[180, 0], base=[1, 1, 1], width=200, height=100)
+    assert rep_back["landed"] == pytest.approx(1.0, abs=0.02)
+    assert _painted(img_back, -30, 40) == red
+    assert _painted(img_back, 30, 40) == white
+
+    # 2. Perspective orbit_camera from behind matches the same look_at plane coordinates.
+    persp_cam = kata.orbit_camera([0.0, 0.025, 0.0], azimuth_deg=180.0, distance_m=0.5, fov_deg=35.0)
+    img_persp, rep_persp = texture.paint(back_panel, svg=spot, camera=persp_cam, base=[1, 1, 1], width=200, height=100)
+    assert rep_persp["landed"] == pytest.approx(1.0, abs=0.02)
+    assert _painted(img_persp, -30, 40) == red
+    assert _painted(img_persp, 30, 40) == white
+
+    # 3. Side-facing panel (+X normal): camera=[90, 0] paints on it cleanly.
+    pos_x = np.column_stack(
+        [np.zeros(len(panel.point["position"])), panel.point["position"][:, 1], -panel.point["position"][:, 0]]
+    ).astype(np.float32)
+    side_panel = panel.replace(point={"position": pos_x})
+    img_side, rep_side = texture.paint(side_panel, svg=spot, camera=[90, 0], base=[1, 1, 1], width=200, height=100)
+    assert rep_side["landed"] == pytest.approx(1.0, abs=0.02)
+    assert _painted(img_side, 30, 40) == red
+
+    # 4. Mesh shifted far off x=0 (x in [99.95, 100.05]): mirror=True auto-centers around x=100 and mirrors both halves.
+    shifted = panel.replace(point={"position": panel.point["position"] + np.array([100.0, 0.0, 0.0], dtype=np.float32)})
+    shift_dot = '<circle cx="100.03" cy="0.04" r="0.005" fill="#ff0000"/>'
+    img_shift, rep_shift = texture.paint(shifted, svg=shift_dot, mirror=True, base=[1, 1, 1], width=200, height=100)
+    assert rep_shift["landed"] == pytest.approx(1.0, abs=0.02)
+    assert _painted(img_shift, 30, 40) == _painted(img_shift, -30, 40) == red
+
+    # 5. Explicit mirror_center reflects across that chosen plane.
+    img_mc, _ = texture.paint(
+        panel,
+        svg='<circle cx="0.03" cy="0.04" r="0.005" fill="#ff0000"/>',
+        mirror=True,
+        mirror_center=0.01,
+        base=[1, 1, 1],
+        width=200,
+        height=100,
+    )
+    assert _painted(img_mc, 30, 40) == _painted(img_mc, -10, 40) == red
+    assert _painted(img_mc, -30, 40) == white
+
+    # 6. Mirrored paint on a lopsided mesh reports both-sides landing share and warns when mirrored side misses.
+    lopsided = Geometry.polygons(
+        [[-0.01, 0, 0], [0.10, 0, 0], [0.10, 0.05, 0], [-0.01, 0.05, 0]],
+        [0, 1, 2, 3],
+        4,
+    ).replace(corner={"uv": [[0, 1], [1, 1], [1, 0], [0, 0]]})
+    _, lop_rep = texture.paint(
+        lopsided,
+        svg='<circle cx="0.05" cy="0.025" r="0.005" fill="#ff0000"/>',
+        mirror=True,
+        width=100,
+        height=100,
+    )
+    assert lop_rep["landed"] == pytest.approx(0.5, abs=0.05)
+    assert any("mirrored side" in w for w in lop_rep.get("warnings", ()))
+
+    # 7. Passing mirror_center without mirror=True raises ValueError rather than silently ignoring it.
+    with pytest.raises(ValueError, match="mirror_center requires mirror=True"):
+        texture.paint(panel, svg='<circle cx="0.03" cy="0.04" r="0.005" fill="#ff0000"/>', mirror_center=0.01)
 
 
 def test_paint_on_sides_that_share_their_uvs() -> None:

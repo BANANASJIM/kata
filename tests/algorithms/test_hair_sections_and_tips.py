@@ -51,7 +51,7 @@ def _signed_volume(geom: Geometry) -> float:
 
 def _assert_clean_uvs(geom: Geometry, label: str, *, max_stretch_l2: float = 25.0) -> None:
     for uv_set in ("uv", "uv1"):
-        stats = texture.uv_inspect(geom, uv_set=uv_set, resolution=1024)
+        stats = texture.uv_inspect(geom, uv=uv_set, resolution=1024)
         assert stats["flipped_triangles"] == 0, f"{label} {uv_set} flipped: {stats}"
         assert math.isfinite(stats["stretch_l2"])
         assert stats["stretch_l2"] < max_stretch_l2, f"{label} {uv_set} stretch={stats['stretch_l2']}"
@@ -136,7 +136,7 @@ def test_sculpted_sections_concave_underside_ridge_creases_and_uvs(section: Any)
 
 
 @pytest.mark.parametrize("section", ["blade", "m_ridge", "wedge"])
-def test_new_sections_work_across_y_splits_canopy_and_sheet(section: Any) -> None:  # noqa: ANN401
+def test_new_sections_work_across_y_splits_and_sheet(section: Any) -> None:  # noqa: ANN401
     # Y-split
     forked = hair.hair_guides(
         guides={
@@ -163,24 +163,6 @@ def test_new_sections_work_across_y_splits_canopy_and_sheet(section: Any) -> Non
     assert fork_rep["diagnostics"]["nonmanifold_edges"] == 0
     assert all(z["inverted_faces"] == 0 for z in fork_rep["diagnostics"]["zones"])
     _assert_clean_uvs(fork_cards, f"y_split/{section}")
-
-    # Canopy
-    canopy_guides = hair.hair_guides(
-        guides={
-            f"g{i}": {
-                "points": [[(i - 1) * 0.035, 0.2, 0], [(i - 1) * 0.035, 0.1, 0.01], [(i - 1) * 0.035, 0, 0.015]],
-                "width": 0.03,
-                "thickness": 0.01,
-                "normal": [0, 0, 1],
-            }
-            for i in range(3)
-        }
-    )
-    canopy_mesh, canopy_rep = hair.hair_canopy(canopy_guides, split_u=0.35, section=section, tip="welded_point")
-    assert canopy_rep["diagnostics"]["open_boundary_edges"] == 0
-    assert canopy_rep["diagnostics"]["nonmanifold_edges"] == 0
-    assert all(z["inverted_faces"] == 0 for z in canopy_rep["diagnostics"]["zones"])
-    _assert_clean_uvs(canopy_mesh, f"canopy/{section}")
 
     # Sheet
     rails = hair.hair_guides(
@@ -390,7 +372,7 @@ def test_feathered_multi_tooth_cuts_sharp_manifold_open_hollows_and_clean_uvs(
             assert len(hits["point"]) == 0
 
 
-def test_feathered_cut_works_on_surface_strips_and_canopy() -> None:
+def test_feathered_cut_works_on_surface_strips() -> None:
     # Surface strip with curve_outside + feathered 3-tooth bang + root_flatness.
     xs = np.linspace(-0.04, 0.04, 5)
     ys = np.linspace(0.2, 0.0, 5)
@@ -408,25 +390,6 @@ def test_feathered_cut_works_on_surface_strips_and_canopy() -> None:
     assert rep["diagnostics"]["nonmanifold_edges"] == 0
     assert all(z["inverted_faces"] == 0 for z in rep["diagnostics"]["zones"])
     _assert_clean_uvs(cards, "surface strip blade feathered")
-
-    # Canopy with feathered multi-tooth lock end.
-    canopy_guides = hair.hair_guides(
-        guides={
-            f"g{k}": {
-                "points": [[0.03 * k, 0.2, 0], [0.03 * k, 0.1, 0.01], [0.03 * k, 0, 0.015]],
-                "width": 0.03,
-                "thickness": 0.01,
-                "normal": [0, 0, 1],
-                **({"cut": [[0.0, 1.0], [0.5, 0.82], [1.0, 0.95]]} if k == 1 else {}),
-            }
-            for k in range(3)
-        }
-    )
-    canopy_mesh, c_rep = hair.hair_canopy(canopy_guides, section="blade", cut_tip="feathered")
-    assert c_rep["diagnostics"]["open_boundary_edges"] == 0
-    assert c_rep["diagnostics"]["nonmanifold_edges"] == 0
-    assert all(z["inverted_faces"] == 0 for z in c_rep["diagnostics"]["zones"])
-    _assert_clean_uvs(canopy_mesh, "canopy blade feathered")
 
 
 def test_determinism_and_strict_negative_input_validation() -> None:
@@ -568,7 +531,7 @@ def test_feathered_cuts_with_grooves_no_self_intersection(section: Any) -> None:
 
 
 @pytest.mark.parametrize("section", ["crescent", "diamond", "blade", "m_ridge", "wedge"])
-def test_feathered_cuts_arched_wide_and_canopy_no_self_intersection(section: Any) -> None:  # noqa: ANN401
+def test_feathered_cuts_arched_and_wide_no_self_intersection(section: Any) -> None:  # noqa: ANN401
     cuts: tuple[tuple[str, list[list[float]]], ...] = (
         ("slant", [[0.0, 1.0], [1.0, 0.85]]),
         ("two_tooth", [[0.0, 1.0], [0.5, 0.80], [1.0, 0.96]]),
@@ -586,24 +549,6 @@ def test_feathered_cuts_arched_wide_and_canopy_no_self_intersection(section: Any
             assert rep["diagnostics"]["nonmanifold_edges"] == 0
             _assert_clean_uvs(card, f"feathered/{glabel}/{section}/{cname}")
             _assert_no_self_intersections(card, f"feathered/{glabel}/{section}/{cname}")
-
-    canopy_guides = hair.hair_guides(
-        guides={
-            f"g{i}": {
-                "points": [[0.035 * i, 0.25 * (1.0 - k / 6.0), 0.025 * math.sin(math.pi * k / 6.0)] for k in range(7)],
-                "width": 0.035,
-                "thickness": 0.012,
-                "normal": [0, 0, 1],
-                "cut": [[0.0, 1.0], [0.5, 0.80], [1.0, 0.96]],
-            }
-            for i in range(3)
-        }
-    )
-    canopy_mesh, c_rep = hair.hair_canopy(canopy_guides, section=section, cut_tip="feathered", root_flatness=0.7)
-    assert c_rep["diagnostics"]["open_boundary_edges"] == 0
-    assert c_rep["diagnostics"]["nonmanifold_edges"] == 0
-    _assert_clean_uvs(canopy_mesh, f"canopy_arch_feathered/{section}")
-    _assert_no_self_intersections(canopy_mesh, f"canopy_arch_feathered/{section}")
 
 
 def test_sheet_crest_moves_across_the_lock_and_preserves_corresponding_edges() -> None:

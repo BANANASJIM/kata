@@ -411,8 +411,10 @@ def _principal_axis(positions: NDArray[np.float64]) -> NDArray[np.float64]:
     return -vec if vec[0] < 0.0 else vec
 
 
-def resolve_align_axis(positions: NDArray[np.float64], axis_spec: Sequence[float] | str) -> NDArray[np.float64]:
-    """Resolve an `align_axis` specification (`'+y'`, `'+z'`, `'principal'`, or 3D vector) to a unit 3D vector."""
+def resolve_align_axis(
+    positions: NDArray[np.float64], axis_spec: Sequence[float] | str, *, name: str = "align_axis"
+) -> NDArray[np.float64]:
+    """Resolve an axis specification (`'+y'`, `'+z'`, `'principal'`, or 3D vector) to a unit 3D vector."""
     if isinstance(axis_spec, str):
         key = axis_spec.strip().lower()
         if key in _CARDINAL_AXES:
@@ -420,19 +422,19 @@ def resolve_align_axis(positions: NDArray[np.float64], axis_spec: Sequence[float
         if key == _PRINCIPAL_AXIS:
             return _principal_axis(positions)
         allowed = sorted([*_CARDINAL_AXES, _PRINCIPAL_AXIS])
-        message = f"unknown align_axis {axis_spec!r}; expected a 3D vector or one of {allowed}"
+        message = f"unknown {name} {axis_spec!r}; expected a 3D vector or one of {allowed}"
         raise ValueError(message)
 
     if isinstance(axis_spec, bool) or len(axis_spec) != _VEC3_DIM:
-        message = f"align_axis vector must have length 3, got {axis_spec!r}"
+        message = f"{name} vector must have length 3, got {axis_spec!r}"
         raise ValueError(message)
     vec = np.asarray(axis_spec, dtype=np.float64)
     if not bool(np.all(np.isfinite(vec))):
-        message = f"align_axis vector must be finite, got {axis_spec!r}"
+        message = f"{name} vector must be finite, got {axis_spec!r}"
         raise ValueError(message)
     norm = float(np.linalg.norm(vec))
     if norm <= _NORM_EPS:
-        message = "align_axis vector must be non-zero"
+        message = f"{name} vector must be non-zero"
         raise ValueError(message)
     return np.asarray(vec / norm, dtype=np.float64)
 

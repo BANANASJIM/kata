@@ -6,13 +6,13 @@ import json
 import math
 import struct
 import warnings
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import curve, hair, mesh, rig, simulate, skin, source, texture
+from kata.algorithms import curve, hair, mesh, rig, simulate, skin, source, surface, texture
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import strands
 from kata.kernels.spring import clearances
@@ -188,14 +188,8 @@ def test_a_chain_between_two_bunches_is_told_and_one_inside_a_bunch_is_not() -> 
     assert rigged(cards(**{f"t{k}": at for k, at in enumerate(round_)}), {"t": {}})[2]["warnings"] == []
 
 
-def test_more_chains_than_strands_and_strands_of_a_canopy_are_counted_right() -> None:
-    guides = {
-        name: {"points": [[x, 0.5 - 0.05 * k, 0] for k in range(9)], "width": 0.04, "normal": [0, 0, 1]}
-        for name, x in (("a", 0.05), ("b", 0.09), ("c", 0.13))
-    }
-    canopy, _ = hair.hair_canopy(hair.hair_guides(guides=guides), split_u=0.35)
-    _, _, report = rigged(canopy, {"h": {"count": 5}})
-    # The strand in the middle is grown into both others, and its two walls are still one strand.
+def test_more_chains_than_strands_is_told() -> None:
+    _, _, report = rigged(cards(a=(0.05, 0), b=(0.09, 0), c=(0.13, 0)), {"h": {"count": 5}})
     assert sorted(row["strands"] for row in report["chains"].values()) == [["a"], ["b"], ["c"]]
     assert report["warnings"] == ["h has 3 chains and not 5: that is all its strands give"]
 
@@ -689,25 +683,6 @@ def test_rings_are_found_on_forks_and_where_strands_are_grown_together() -> None
     assert len(np.unique(rings)) == len(sheet)
 
 
-def test_the_crown_of_a_canopy_is_not_taken_for_one_wide_strand() -> None:
-    angles = np.linspace(-1.2, 1.2, 6)
-    guides = {
-        f"s{k}": {"points": [[0.12 * math.sin(a), 0.5 - 0.04 * i, 0.12 * math.cos(a)] for i in range(9)], "width": 0.05}
-        for k, a in enumerate(angles)
-    }
-    canopy, _ = hair.hair_canopy(hair.hair_guides(guides=guides), split_u=0.4)
-    chains = {f"s{k}": {"strands": f"s{k}"} for k in range(6)}
-    skeleton, table, _ = rigged(canopy, chains)
-    for k, a in enumerate(angles):
-        root = pivot(skeleton, f"spring.hair.s{k}.01")
-        assert math.atan2(root[0], root[2]) == pytest.approx(a, abs=0.1)
-    bound, _ = skin.bind_chains(canopy, skeleton, chains=table)
-    tips = canopy.point["position"][:, 1] < 0.25
-    for k in range(6):
-        own = np.setdiff1d(points_of(bound, f"s{k}"), np.flatnonzero(~tips))
-        assert weight_of(bound, list(table.value[f"s{k}"]["joints"]))[own].min() > 0.99
-
-
 def test_part_tags_do_not_move_unmatched_strands_even_after_another_combine() -> None:
     group, _ = mesh.combine(tail_piece=cards(tail0=(0.1, 0), cap=(0.12, 0)), other=cards(still=(0.2, 0)))
     joined, _ = mesh.combine(tail_all=group, last=cards(end=(0, 0.1)))
@@ -779,3 +754,85 @@ def test_truncation_keeps_mirror_pairs_and_warns_about_lost_weight() -> None:
     assert weight_of(bound, list(left))[middle].max() > 0.1
     for a, b in zip(left, right, strict=True):
         np.testing.assert_allclose(weight_of(bound, [a])[middle], weight_of(bound, [b])[middle], atol=1e-6)
+
+
+def test_it_finds_the_hair_that_hangs_free_and_leaves_the_rest() -> None:
+    turn = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    rings = [
+        [[0.1 * np.sin(b) * np.cos(a), 0.1 * np.cos(b), 0.1 * np.sin(b) * np.sin(a)] for a in turn]
+        for b in np.linspace(0.05, 3.09, 14)
+    ]
+    skull = surface.subd_cage(rings, closed=True)
+    place = rig.append_chains(chains=[[("neck", [0, -0.1, 0]), ("head", [0, 0, 0])]])
+
+    def over(angle: float) -> list[float]:
+        return [0.11 * float(np.sin(angle)), 0.11 * float(np.cos(angle)), 0.0]
+
+    down = [[0, -0.08 * k, -0.13] for k in range(6)]
+    guides = {
+        "cap": [over(a) for a in np.linspace(0, 1.4, 9)],
+        "tail": [[0, 0.06, -0.085], [0, 0.07, -0.12], *down],
+        "tail2": [[0.01, 0.06, -0.085], [0.01, 0.07, -0.12], *([x + 0.01, y, z] for x, y, z in down)],
+        "tuft": [[0, -0.41, -0.13], [0, -0.5, -0.13], [0, -0.6, -0.13]],
+        "lock.L": [over(1.4), [0.115, -0.1, 0], [0.12, -0.2, 0], [0.12, -0.3, 0]],
+    }
+    locks = hair.hair_guides(guides={n: {"points": p, "width": 0.02} for n, p in guides.items()})
+    out, report = rig.cluster_chains(locks, place, parent="head", on=skull)
+    assert report["still"] == ["cap"]
+    assert {name: row["strands"] for name, row in report["chains"].items()} == {
+        "tail": ["tail", "tail2", "tuft"],
+        "lock.L": ["lock.L"],
+    }
+    skeleton, table = out["skeleton"], out["chains"]
+    assert isinstance(skeleton, Skeleton)
+    assert isinstance(table, Data)
+    assert pivot(skeleton, table.value["tail"]["joints"][-1])[1] < -0.55, "the tail goes on into its tuft"
+    bound, _ = skin.bind_chains(hair.hair_cards(locks)[0], skeleton, chains=table)
+    assert weight_of(bound, ["head"])[points_of(bound, "cap")].min() == 1
+    with pytest.raises(ValueError, match="give chains, or on"):
+        rig.cluster_chains(locks, place, parent="head")
+    short, report = rig.cluster_chains(
+        hair.hair_guides(guides={"cap": {"points": guides["cap"]}}), place, parent="head", on=skull
+    )
+    assert report["warnings"] == ["no strand hangs free of head, so none swings"]
+    cap, report = skin.bind_chains(locks, place, chains=short["chains"], root_joint="head")
+    assert weight_of(cap, ["head"]).min() == 1
+    assert rig.fit_colliders(skin.bind_rigid(skull, place, joint="head"), place, clear=short["chains"])[1]["note"]
+
+
+def test_left_and_right_never_swing_as_one_and_names_stay_apart() -> None:
+    skull = surface.subd_cage(
+        [
+            [[0.1 * np.sin(b) * np.cos(a), 0.1 * np.cos(b), 0.1 * np.sin(b) * np.sin(a)] for a in np.arange(24) / 3.82]
+            for b in np.linspace(0.05, 3.09, 14)
+        ],
+        closed=True,
+    )
+    place = rig.append_chains(chains=[[("hips", [0, -0.5, 0]), ("head", [0, 0, 0])]])
+
+    def down(x: float) -> dict[str, Any]:
+        return {"points": [[x, 0.03, -0.09], *([x, -0.05 * k, -0.13] for k in range(8))], "width": 0.02}
+
+    def chosen(names: dict[str, float], axis: Literal["x"] | None = "x") -> dict[str, list[str]]:
+        locks = hair.hair_guides(guides={name: down(x) for name, x in names.items()})
+        report = rig.cluster_chains(locks, place, parent="head", on=skull, symmetry_axis=axis)[1]
+        return {name: row["strands"] for name, row in report["chains"].items()}
+
+    twins = {"tail.L": 0.02, "tail.R": -0.02, "tail.L/thin": 0.03}
+    assert sorted(chosen(twins).values()) == [["tail.L", "tail.L/thin"], ["tail.R"]]
+    assert len(chosen({"a": 0.02, "b": -0.02})) == 2, "one is the mirror image of the other"
+    assert len(chosen({"a": 0.02, "b": -0.02}, axis=None)) == 1
+    assert set(chosen({"side/a": 0.13, "side/b": -0.13})) == {"side.a", "side.b"}
+
+    tail = hair.hair_guides(guides={"tail": down(0)})
+    first, _ = rig.cluster_chains(tail, place, parent="hips", chains={"tail": {"strands": "tail"}})
+    bones = first["skeleton"]
+    assert isinstance(bones, Skeleton)
+    assert "spring.cloth.tail.01" in bones.names
+    for how in ({"on": skull}, {"chains": {"tail": {"strands": "tail"}}}):
+        second, report = rig.cluster_chains(tail, bones, parent="head", **how)
+        assert list(report["chains"]) == ["tail.2"]
+        assert isinstance(second["skeleton"], Skeleton)
+        assert "spring.hair.tail.2.01" in second["skeleton"].names
+    _, report = rig.spring_bones(bones, chains=first["chains"], center="hips")
+    assert "never makes them swing" in report["warnings"][0]

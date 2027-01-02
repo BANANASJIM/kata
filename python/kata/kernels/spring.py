@@ -20,11 +20,15 @@ _PAIR_LEN = 2
 _VEC3_LEN = 3
 _QUAT_LEN = 4
 _TINY = 1e-12
+_HALF_TURN = 180.0
 _REACHED_M = 1e-4
 # The cards around a joint count for its radius up to here; more would hold a wide bunch off a raised arm.
 _WIDEST_HIT_M = 0.06
 # Without gravity a style hangs at rest as it was modelled, which is how hair is commonly set up.
 _STIFFNESS, _DRAG, _GRAVITY, _HIT_RADIUS_M = 1.0, 0.4, 0.0, 0.02
+# A pose is taken from the rest in this time and then held until the springs hang still. Set down in the pose at once,
+# a braid on the chest would start inside the body and come out behind.
+INTO_REST = {"over_s": 1.0, "at_s": 3.0}
 _LIMIT_KINDS = frozenset({"cone", "hinge"})
 _LIMIT_KEYS = frozenset({"kind", "angle", "rotation"})
 
@@ -94,7 +98,7 @@ def _for_each_chain(value: Profiles | None, chains: Sequence[str], default: Any,
 
 
 def parse_joint_limit(raw: Any, label: str) -> dict[str, Any] | None:
-    """Validate and normalize a `VRMC_springBone_limit` 1.0 cone or hinge joint limit dictionary."""
+    """The limit of a joint as `VRMC_springBone_limit` 1.0 has it, in radians, from one in degrees."""
     if raw is None:
         return None
     if not isinstance(raw, Mapping):
@@ -108,11 +112,11 @@ def parse_joint_limit(raw: Any, label: str) -> dict[str, Any] | None:
         msg = f"{label}.kind must be 'cone' or 'hinge', got {kind!r}"
         raise ValueError(msg)
     if "angle" not in raw:
-        msg = f"{label} requires 'angle' in radians in [0, pi]"
+        msg = f"{label} requires 'angle' in degrees in [0, 180]"
         raise ValueError(msg)
     angle = parse_finite_real(raw["angle"], f"{label}.angle")
-    if not (0.0 <= angle <= math.pi):
-        msg = f"{label}.angle must be in [0, pi] radians, got {angle!r}"
+    if not (0.0 <= angle <= _HALF_TURN):
+        msg = f"{label}.angle must be in [0, 180] degrees, got {angle!r}"
         raise ValueError(msg)
     raw_rot = raw.get("rotation", (0.0, 0.0, 0.0, 1.0))
     if isinstance(raw_rot, str | bytes | bytearray) or not isinstance(raw_rot, Sequence | np.ndarray):
@@ -126,7 +130,7 @@ def parse_joint_limit(raw: Any, label: str) -> dict[str, Any] | None:
     if norm <= _TINY:
         msg = f"{label}.rotation must be a non-zero quaternion"
         raise ValueError(msg)
-    return {"kind": kind, "angle": angle, "rotation": [v / norm for v in rot]}
+    return {"kind": kind, "angle": math.radians(angle), "rotation": [v / norm for v in rot]}
 
 
 def resolve_joint_limits(value: LimitProfile, count: int, label: str) -> list[dict[str, Any] | None]:
@@ -134,6 +138,9 @@ def resolve_joint_limits(value: LimitProfile, count: int, label: str) -> list[di
     if value is None:
         return [None] * count
     if isinstance(value, Mapping):
+        if isinstance(angles := value.get("angle"), list | tuple):
+            ramp = resolve_joint_profile(angles, count, f"{label}.angle")
+            return [parse_joint_limit({**value, "angle": angle}, label) for angle in ramp[:-1]] + [None]
         parsed = parse_joint_limit(value, label)
         return [parsed] * max(count - 1, 0) + ([None] if count > 0 else [])
     if isinstance(value, str | bytes | bytearray) or not isinstance(value, Sequence):
@@ -344,6 +351,26 @@ def _validate_collider_groups(
         raise ValueError(msg)
 
 
+def _beside(sb: Mapping[str, Any], colliders: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    """New colliders and their groups, under names of their own where others of the same name are there.
+
+    A head has one size for the hair that lies on it and another for a cape, and each keeps to its own.
+    """
+    given = dict(colliders.get("colliders", {}))
+    groups = {str(k): [str(c) for c in v] for k, v in colliders.get("collider_groups", {}).items()}
+    if given and not groups:
+        groups = {"default": sorted(given)}
+    taken = sb["colliders"].keys() | sb["collider_groups"].keys()
+    if not any(name in sb["colliders"] and sb["colliders"][name] != row for name, row in given.items()):
+        return given, groups
+    count = next(k for k in itertools.count(2) if taken.isdisjoint(f"{name}.{k}" for name in (*given, *groups)))
+    named = {name: f"{name}.{count}" for name in given}
+    return (
+        {named[name]: row for name, row in given.items()},
+        {f"{group}.{count}": [named.get(name, name) for name in members] for group, members in groups.items()},
+    )
+
+
 def merge_spring_bones(  # noqa: PLR0913
     *,
     chains: Mapping[str, Any] | Sequence[Sequence[str]] | None = None,
@@ -378,10 +405,7 @@ def merge_spring_bones(  # noqa: PLR0913
 
     added_groups: list[str] = []
     if colliders is not None:
-        col_defs = dict(colliders.get("colliders", {}))
-        col_groups = {str(k): [str(c) for c in v] for k, v in colliders.get("collider_groups", {}).items()}
-        if col_defs and not col_groups:
-            col_groups = {"default": sorted(col_defs)}
+        col_defs, col_groups = _beside(sb, colliders)
         sb["colliders"].update(col_defs)
         for gname, members in col_groups.items():
             existing = sb["collider_groups"].get(gname, [])
@@ -391,7 +415,7 @@ def merge_spring_bones(  # noqa: PLR0913
 
     if chains is not None:
         active_groups: Sequence[str] | Mapping[str, Sequence[str]] = (
-            sorted(sb["collider_groups"]) if collider_groups is None else collider_groups
+            (added_groups or sorted(sb["collider_groups"])) if collider_groups is None else collider_groups
         )
         _validate_collider_groups(active_groups, sb["collider_groups"])
         sb["springs"].extend(

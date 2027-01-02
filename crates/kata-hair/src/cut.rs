@@ -6,7 +6,7 @@ use kata_lib::loft::step;
 use crate::builder::{CardBuilder, map_v0};
 use crate::report::Zone;
 use crate::section::{SectionProfile, Wall, hair_config};
-use crate::sheet::row::{RowGroups, WallRow, WallSpan};
+use crate::sheet::row::{WallRow, WallSpan};
 use crate::sweep::{BranchState, SweepContext, SweepRing};
 
 /// The outline of an end: shares of the width from the left rim to the right one, each with the share of the length that
@@ -615,7 +615,7 @@ pub fn finish_feathered_cut(
         let top_row = WallRow {
             points: &top_pts,
             u_s: &ctx.wall_u[wall as usize],
-            groups: RowGroups::PerStrip(groups),
+            groups,
             u0_range: state.u0_range,
             u1_range: uv1_across,
             v0: map_v0(state.v0_range, last_ring.v),
@@ -626,7 +626,7 @@ pub fn finish_feathered_cut(
         let collar_row = WallRow {
             points: &col_pts,
             u_s: &aligned_u_s,
-            groups: RowGroups::PerStrip(groups),
+            groups,
             u0_range: state.u0_range,
             u1_range: uv1_across,
             v0: map_v0(state.v0_range, edge.collar_v_uv),
@@ -637,7 +637,7 @@ pub fn finish_feathered_cut(
         let bot_row = WallRow {
             points: &bot_pts,
             u_s: &aligned_u_s,
-            groups: RowGroups::PerStrip(groups),
+            groups,
             u0_range: state.u0_range,
             u1_range: uv1_across,
             v0: map_v0(state.v0_range, 1.0),
@@ -651,7 +651,7 @@ pub fn finish_feathered_cut(
             strand: state.strand_index,
             regions,
             zone: Zone::Tip,
-            events: [None; 2],
+            fork: None,
         };
         emit_feathered_wall(
             builder,

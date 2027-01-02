@@ -555,6 +555,16 @@ def test_uv_pack_atlas_symmetric_regions_and_validation() -> None:
         texture.uv_pack_atlas({"a": torso}, weights={"a": 0.0})
     with pytest.raises(ValueError, match="at least one part"):
         texture.uv_pack_atlas({})
+    for kwargs, field_name in (
+        ({"docks": {"typo": [0.0, 0.0, 0.5, 0.5]}}, "docks"),
+        ({"weights": {"typo": 2.0}}, "weights"),
+        ({"pinned": ["typo"]}, "pinned"),
+        ({"udim": {"typo": 1002}}, "udim"),
+    ):
+        with pytest.raises(ValueError, match=rf"unknown part or region.*'typo'.*{field_name}.*'a'.*'b'"):
+            texture.uv_pack_atlas({"a": torso, "b": hand_l}, **kwargs)
+    with pytest.raises(ValueError, match=r"unknown part or region.*'missing_reg'.*'body'.*'lower'.*'upper'"):
+        texture.uv_pack_atlas({"body": multi}, weights={"missing_reg": 2.0})
     with pytest.raises(ValueError, match="u0 < u1"):
         texture.uv_unwrap(torso, uv_bounds=[0.6, 0.0, 0.4, 1.0])
     for bad_axis in ("invalid_axis", "pca", "bone"):
@@ -664,11 +674,11 @@ def test_uv_bleed_gutter_dilation_and_cross_seam_cylinder_transfer() -> None:
     img = Image(px, "srgb")
 
     # Cross-seam bleed transfers BLUE into left gutter (cols 14..19) and RED into right gutter (cols 80..85).
-    stitched, rep_s = texture.uv_bleed(img, cyl, pixels=6, stitch_seams=True)
+    stitched, rep_s = texture.uv_bleed(img, cyl, bleed_px=6, stitch_seams=True)
     assert rep_s["seam_edges"] == rows
     assert rep_s["dilated_pixels"] > 0
     assert rep_s["stitched_pixels"] > 0
-    assert rep_s["uv_set"] == "uv"
+    assert rep_s["uv"] == "uv"
 
     # Interior pixels remain exact.
     np.testing.assert_array_equal(stitched.pixels[20:80, 20:80], px[20:80, 20:80])
@@ -681,23 +691,23 @@ def test_uv_bleed_gutter_dilation_and_cross_seam_cylinder_transfer() -> None:
     assert stitched.pixels[17, 65].tolist() == [0, 0, 255]
 
     # Without seam stitching, gutters repeat their own island boundary color.
-    plain, rep_p = texture.uv_bleed(img, cyl, pixels=6, stitch_seams=False)
+    plain, rep_p = texture.uv_bleed(img, cyl, bleed_px=6, stitch_seams=False)
     assert rep_p["stitched_pixels"] == 0
     assert plain.pixels[50, 17].tolist() == [255, 0, 0]
     assert plain.pixels[50, 82].tolist() == [0, 0, 255]
 
-    # Secondary uv_set and 2D grayscale image + zero-pixel no-op work cleanly.
+    # Secondary uv column and 2D grayscale image + zero-pixel no-op work cleanly.
     cyl_uv1 = cyl.replace(corner={"uv1": cyl.corner["uv"]})
     gray = np.zeros((size, size), dtype=np.float32)
     gray[20:80, 20:50] = 0.25
     gray[20:80, 50:80] = 0.75
-    bled_gray, rep_g = texture.uv_bleed(Image(gray, "linear"), cyl_uv1, pixels=4, stitch_seams=True, uv_set="uv1")
-    assert rep_g["uv_set"] == "uv1"
+    bled_gray, rep_g = texture.uv_bleed(Image(gray, "linear"), cyl_uv1, bleed_px=4, stitch_seams=True, uv="uv1")
+    assert rep_g["uv"] == "uv1"
     assert bled_gray.pixels.shape == (size, size)
     assert float(bled_gray.pixels[50, 18]) == pytest.approx(0.75, abs=1e-4)
     assert float(bled_gray.pixels[50, 81]) == pytest.approx(0.25, abs=1e-4)
 
-    noop, rep_zero = texture.uv_bleed(img, cyl, pixels=0)
+    noop, rep_zero = texture.uv_bleed(img, cyl, bleed_px=0)
     assert rep_zero["dilated_pixels"] == 0
     np.testing.assert_array_equal(noop.pixels, px)
 

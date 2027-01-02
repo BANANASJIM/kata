@@ -1,0 +1,14 @@
+{
+ "id": "rig.on_head",
+ "version": 2,
+ "kind": "recipe",
+ "form": "recipe",
+ "sha256": "1c731c889e060ee9fad9e8489c608c8b3f77277cb59b64a2d9b219a4cba27884",
+ "source": "Our own.",
+ "author": "The Kata authors",
+ "license": "MIT",
+ "public": false,
+ "uses": [],
+ "extra": {},
+ "archive_sha256": null
+}

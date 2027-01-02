@@ -329,7 +329,7 @@ def _pair_explicit_stacks(
             raise ValueError(message)
         for tag in group:
             if tag not in by_tag:
-                message = f"stack group references unknown part or region {tag!r}"
+                message = f"stack group references unknown part or region {tag!r}; available: {sorted(by_tag)}"
                 raise ValueError(message)
         leaders = by_tag[group[0]]
         for follower_tag in group[1:]:
@@ -535,6 +535,19 @@ def _validate_stack_offset_tiles(
             raise ValueError(message)
 
 
+def _validate_rule_names(rules: _AtlasRules, known: set[str]) -> None:
+    available = sorted(known)
+    for label, names in (
+        ("docks", rules.docks),
+        ("weights", rules.weights),
+        ("pinned", rules.pinned),
+        ("udim", rules.udim),
+    ):
+        if unknown := sorted(set(names) - known):
+            message = f"unknown part or region {unknown!r} in {label}; available: {available}"
+            raise ValueError(message)
+
+
 def pack_atlas_parts(  # noqa: PLR0913
     part_meshes: Mapping[str, PartMeshInput],
     *,
@@ -551,6 +564,10 @@ def pack_atlas_parts(  # noqa: PLR0913
 ) -> tuple[dict[str, NDArray[np.float32]], dict[str, Any]]:
     """Pack multiple polygon meshes into a shared collision-free `[0, 1]^2` or UDIM atlas."""
     rules = _parse_rules(docks, weights, pinned, udim)
+    known = set(part_meshes) | {
+        region for _, _, _, _, regions in part_meshes.values() for region, mask in regions.items() if bool(mask.any())
+    }
+    _validate_rule_names(rules, known)
     atlas_items: list[_AtlasIsland] = []
     part_corner_maps: dict[str, tuple[list[IslandData], list[tuple[int, int] | None]]] = {}
     for part_name, (pos, sizes, corners, uvs, regions) in part_meshes.items():

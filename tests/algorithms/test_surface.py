@@ -1783,7 +1783,7 @@ def _assert_sheet_disk(geometry: kata.Geometry) -> None:
 
 
 def _assert_atlas(geometry: kata.Geometry, uv_set: str = "uv1") -> dict[str, Any]:
-    stats = texture.uv_inspect(geometry, uv_set=uv_set, resolution=256)
+    stats = texture.uv_inspect(geometry, uv=uv_set, resolution=256)
     assert stats["flipped_triangles"] == 0
     assert stats["exact_overlap_pairs"] == 0
     assert stats["out_of_unit_fraction"] == 0
@@ -1820,7 +1820,7 @@ def test_sheet_forks_compose_with_subdivision_rig_and_shell() -> None:
     np.testing.assert_array_equal(closed.face["id"][closed.face["region/front"]], limit.face["id"])
     np.testing.assert_array_equal(closed.corner["uv"][: len(limit.corner["uv"])], limit.corner["uv"])
     _assert_atlas(closed)
-    repacked, _ = texture.uv_pack_atlas({"closed": closed}, uv_set="uv1", grid_size=256)
+    repacked, _ = texture.uv_pack_atlas({"closed": closed}, uv="uv1", grid_size=256)
     _assert_atlas(repacked["closed"])
 
 
@@ -1902,7 +1902,7 @@ def test_shell_atlas_from_tiled_source_and_open_boundary_runs(tmp_path: Path) ->
     lined = garment.garment_shell(grid, thickness_m=0.02)
     np.testing.assert_array_equal(lined.corner["uv"][: len(grid.corner["uv"])], grid.corner["uv"])
     _assert_atlas(lined)
-    packed, _ = texture.uv_pack_atlas({"lined": lined}, uv_set="uv1", grid_size=256)
+    packed, _ = texture.uv_pack_atlas({"lined": lined}, uv="uv1", grid_size=256)
     _assert_atlas(packed["lined"])
     file = tmp_path / "lined.glb"
     data, _ = kata.export_glb(packed)

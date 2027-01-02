@@ -101,8 +101,8 @@ def structure_masks(
 class Lines(NamedTuple):
     """Lines through the middles of strands: a point for each ring, and edges that run from root to tip.
 
-    `ring` is the ring of each `member`, a point of the mesh. A point where strands are grown together, as on the crown
-    of a canopy, is a member of a ring of each. `width` is how far a ring reaches across.
+    `ring` is the ring of each `member`, a point of the mesh. A point that strands share is a member of a ring of
+    each. `width` is how far a ring reaches across.
     """
 
     ring: NDArray[np.intp]
@@ -134,26 +134,6 @@ def _joined(count: int, pairs: NDArray[np.intp]) -> NDArray[np.intp]:
             np.minimum.at(label, pairs[:, side], low)
 
 
-def _walls_joined(
-    ring: NDArray[np.intp],
-    at: NDArray[Any],
-    outer: NDArray[np.bool_],
-    inner: NDArray[np.bool_],
-) -> NDArray[np.intp]:
-    """Rings with the two walls of a shell as one: a strand grown into its neighbors on both sides has no rim to join
-    them. `at` has the position and the place along the strand of each member, `outer` and `inner` its wall."""
-    count = np.bincount(ring)
-    middle = np.stack([np.bincount(ring, column) / count for column in at.T], axis=1)
-    walls = [np.bincount(ring, mask) > 0 for mask in (outer, inner)]
-    alone, beside = np.flatnonzero(walls[1] & ~walls[0]), np.flatnonzero(walls[0] & ~walls[1])
-    into = np.arange(len(count))
-    for lone in alone:
-        near = beside[np.abs(middle[beside, 3] - middle[lone, 3]) <= _SAME_PLACE]
-        if len(near):
-            into[lone] = near[np.linalg.norm(middle[near, :3] - middle[lone, :3], axis=1).argmin()]
-    return np.asarray(np.unique(into[ring], return_inverse=True)[1], dtype=np.intp)
-
-
 def lines(  # noqa: PLR0913
     position: NDArray[Any],
     along: NDArray[Any],
@@ -162,20 +142,15 @@ def lines(  # noqa: PLR0913
     *,
     strand: NDArray[Any],
     regions: Mapping[str, NDArray[Any]],
-    inner: NDArray[Any] | None = None,
 ) -> Lines:
     """The lines of strands whose points know how far `along` they lie, 0 to 1. `strand` is the number of each face's
-    strand, `regions` are masks of the faces, and `inner` is the mask of the inner wall."""
+    strand, and `regions` are masks of the faces."""
     owned = np.stack((np.asarray(corners, dtype=np.intp), np.repeat(np.asarray(strand, dtype=np.intp), sizes)), axis=1)
     members, corner = np.unique(owned, axis=0, return_inverse=True)
     member = members[:, 0]
     pairs, face = _polygon_edges(corner.reshape(-1), sizes)
     step = np.diff(along[member[pairs]], axis=1)[:, 0]
     ring = _joined(len(member), pairs[np.abs(step) <= _SAME_PLACE])
-    if inner is not None and inner.any():
-        wall = np.repeat(np.asarray(inner, dtype=bool), sizes)
-        outside, inside = (np.bincount(corner.reshape(-1), mask, len(member)) > 0 for mask in (~wall, wall))
-        ring = _walls_joined(ring, np.c_[position[member], along[member]], outside, inside)
     count = np.bincount(ring)[:, None]
     middle = np.stack([np.bincount(ring, position[member, axis]) for axis in range(3)], axis=1) / count
     width = np.zeros(len(middle))

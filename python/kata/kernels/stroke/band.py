@@ -111,7 +111,7 @@ class OnSkin:
         cuts = np.flatnonzero(np.diff(np.r_[False, gap, False])).reshape(-1, 2)
         intervals = at[cuts - [0, 1]].round(4).tolist()
         message = (
-            f"no skin faces the front at {xy.round(4).tolist()}. Nearest valid coordinates "
+            f"no surface faces the camera at {xy.round(4).tolist()}. Nearest valid coordinates "
             f"{np.round(nearest, 6).tolist()}, sampled cut intervals along the stroke {intervals}"
         )
         raise ValueError(message)

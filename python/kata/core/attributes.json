@@ -86,7 +86,9 @@
       "smooth_grazing": {"type": "bool", "transfer": "keep"},
       "brows": {"type": "data", "transfer": "keep"},
       "eyes": {"type": "data", "transfer": "keep"},
-      "mouth": {"type": "data", "transfer": "keep"}
+      "mouth": {"type": "data", "transfer": "keep"},
+      "co_active": {"type": "data", "transfer": "keep"},
+      "arcs": {"type": "data", "transfer": "keep"}
     }
   },
   "skeleton": {

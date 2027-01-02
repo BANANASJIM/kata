@@ -1,54 +1,35 @@
 //! When and how fast a seam opens along the curve parameter.
 
-use crate::blend::{interval_share, sample_profile, smoothstep01};
+use crate::blend::{interval_share, smoothstep01};
 
-/// Share of the welded run after which the groove takes on the section's own profile.
-const NATIVE_ONSET: f64 = 0.55;
 /// Shortest release where the guides leave room for it: its rings stay apart in the single-precision `curve_u`.
 const MIN_RELEASE_DU: f64 = 1e-3;
 
 /// Opening curve of one seam.
 #[derive(Clone, Debug)]
 pub struct SeamSchedule {
-    /// `split_u` of a canopy seam or the junction of a fork.
+    /// The junction of the fork.
     pub u_start: f64,
     /// First parameter at which both sides are free.
     pub u_end: f64,
     /// The guides were too short for the full release length.
     pub clamped: bool,
-    /// Groove depth along the welded run; empty at a fork.
-    pub flute: Vec<f64>,
 }
 
 impl SeamSchedule {
     /// A release over `length_m` of guide, but never longer than `u_room`; `m_per_u` converts the parameter.
-    pub fn new(u_start: f64, length_m: f64, m_per_u: f64, u_room: f64, flute: Vec<f64>) -> Self {
+    pub fn new(u_start: f64, length_m: f64, m_per_u: f64, u_room: f64) -> Self {
         let wanted = length_m / m_per_u;
         Self {
             u_start,
             u_end: u_start + wanted.max(MIN_RELEASE_DU).min(u_room),
             clamped: wanted > u_room,
-            flute,
         }
     }
 
     /// `omega`: 0 while welded, 1 once free, with zero slope at both ends.
     pub fn opening(&self, u: f64) -> f64 {
         smoothstep01(interval_share(self.u_start, self.u_end, u))
-    }
-
-    /// How far the groove has turned from a cosine flute into the section's own profile.
-    pub fn nativeness(&self, u: f64) -> f64 {
-        smoothstep01((u / self.u_start - NATIVE_ONSET) / (1.0 - NATIVE_ONSET))
-    }
-
-    pub fn flute_depth(&self, u: f64) -> f64 {
-        sample_profile(&self.flute, u / self.u_start)
-    }
-
-    /// Whether the seam is opening just below `u`.
-    pub fn releasing(&self, u: f64) -> bool {
-        (self.u_start..self.u_end).contains(&u)
     }
 
     /// Parameters of the `rings` release rings, the last one at `u_end`.
@@ -76,7 +57,7 @@ mod tests {
 
     #[test]
     fn opening_is_monotone_with_flat_ends() {
-        let seam = SeamSchedule::new(0.35, 0.05, 0.4, 0.5, vec![0.3]);
+        let seam = SeamSchedule::new(0.35, 0.05, 0.4, 0.5);
         assert!(!seam.clamped);
         assert!((seam.u_end - 0.475).abs() < 1e-12);
         assert!(seam.opening(seam.u_start).abs() < f64::EPSILON);
@@ -90,7 +71,7 @@ mod tests {
 
     #[test]
     fn a_short_guide_clamps_the_release() {
-        let seam = SeamSchedule::new(0.5, 0.4, 0.4, 0.45, Vec::new());
+        let seam = SeamSchedule::new(0.5, 0.4, 0.4, 0.45);
         assert!(seam.clamped);
         assert!((seam.u_end - 0.95).abs() < 1e-12);
     }
@@ -98,7 +79,7 @@ mod tests {
     #[test]
     fn a_release_without_length_still_takes_some_guide() {
         for length in [0.0, 1e-200] {
-            let seam = SeamSchedule::new(0.5, length, 0.4, 0.45, Vec::new());
+            let seam = SeamSchedule::new(0.5, length, 0.4, 0.45);
             assert!((seam.u_end - seam.u_start - MIN_RELEASE_DU).abs() < 1e-12);
             assert!(!seam.clamped);
         }
@@ -106,7 +87,7 @@ mod tests {
 
     #[test]
     fn a_release_without_room_opens_in_one_step() {
-        let seam = SeamSchedule::new(0.5, 0.1, 0.4, 0.0, Vec::new());
+        let seam = SeamSchedule::new(0.5, 0.1, 0.4, 0.0);
         assert_eq!(
             [0.4, 0.5, 0.6].map(|u| seam.opening(u).to_bits()),
             [0.0, 1.0, 1.0].map(f64::to_bits)

@@ -22,7 +22,7 @@ use crate::uv::bands::CleftBand;
 pub fn cards(curves: &Mesh, spec: &CardsSpec, around: Around<'_>) -> Result<(Mesh, CardsReport), String> {
     let resolved = spec.resolve()?;
     let tip = resolved.tip.mode;
-    let guides = guides(curves, spec, &resolved, |_| 0.0)?;
+    let guides = guides(curves, spec, &resolved)?;
     let ctx = SweepContext::new(&guides, spec, resolved);
     let root_segs = ctx.root_segments();
     let (uv_slots, phys_aspects) = ctx.uv_slots(&root_segs)?;
@@ -72,7 +72,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec, around: Around<'_>) -> Result<(Mes
 
     let outer_faces = builder.outer_face_count();
     let inner_faces = builder.inner_face_count();
-    let measured = measure(&ctx, &builder, 0, totals.forks.len());
+    let measured = measure(&ctx, &builder, totals.forks.len());
     let spans = curves.column(Level::Edge, "point").expect("validated guides").rows();
     let (warnings, cover) = warnings(&ctx, &root_segs, &builder, &measured, spans, around)?;
     let mesh = builder.build()?;

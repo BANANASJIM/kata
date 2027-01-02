@@ -15,13 +15,13 @@ from kata.core import packing
 from tests.algorithms import hair_fixtures
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Iterator
     from pathlib import Path
 
     from kata.core.value import Geometry
 
 # An edge between two zones counts for the later one.
-ZONES = ["body", "crown", "fork_stitch", "release", "root_cap", "tip"]
+ZONES = ["body", "fork_stitch", "release", "root_cap", "tip"]
 
 Report = dict[str, Any]
 
@@ -46,7 +46,6 @@ class MeshSurvey:
                 k = (i + 1) % len(corners)
                 a, b = (i, k) if points[i] < points[k] else (k, i)
                 self.edges[int(points[a]), int(points[b])].append((face, int(corners[a]), int(corners[b])))
-        self.outer_points = {int(p) for face in np.flatnonzero(self.outer) for p in self.points[face]}
         self.zones = [self._zone(face) for face in range(len(self.points))]
 
     def _area_vector(self, points: np.ndarray) -> np.ndarray:
@@ -56,9 +55,7 @@ class MeshSurvey:
     def _zone(self, face: int) -> str:
         low, high = self.u[self.points[face]].min(), self.u[self.points[face]].max()
         if high == 0.0:
-            # Only the wall beside the notch of an open crown has an edge of the outer wall on an inner face.
-            capped = not self.outer[face] and sum(int(p) in self.outer_points for p in self.points[face]) > 1
-            return "crown" if self.report.get("parted") and not capped else "root_cap"
+            return "root_cap"
         if high == 1.0:
             return "tip"
         for fork in self.report["forks"]:
@@ -67,12 +64,7 @@ class MeshSurvey:
                 return "fork_stitch"
             if junction <= low < np.float32(fork["release_end_u"]):
                 return "release"
-        opens = (
-            np.float32(seam["split_u"]) <= low < np.float32(seam["release_end_u"])
-            and self.strand[face] in seam["strands"]
-            for seam in self.report.get("seams", [])
-        )
-        return "release" if any(opens) else "body"
+        return "body"
 
     def max_folds(self) -> dict[str, float]:
         """Largest fold per zone across edges whose two ends shade smoothly."""
@@ -165,7 +157,7 @@ def _extremes(value: object) -> Iterator[Report]:
 def _uv1_overlap(mesh: Geometry) -> float:
     """Check both UV sets for flips and return the overlapping share of UV1."""
     for uv_set in ("uv", "uv1"):
-        stats = texture.uv_inspect(mesh, uv_set=uv_set, resolution=1024)
+        stats = texture.uv_inspect(mesh, uv=uv_set, resolution=1024)
         assert stats["flipped_triangles"] == 0, uv_set
         assert np.isfinite(stats["stretch_l2"]), uv_set
     return float(stats["overlap_fraction"])
@@ -202,33 +194,17 @@ def test_open_boundaries_are_counted(settings: dict[str, Any]) -> None:
 def test_former_defects_are_gone() -> None:
     """Hold each metric that used to show a defect of this geometry to the opposite side.
 
-    In the discrete model the F1 crown folded by 165 degrees with 10 inverted faces, its seams stepped sideways by
-    4.3 mm, and the F5 fork folded by 49 degrees behind 75 mm of stitch.
+    In the discrete model the fork folded by 49 degrees behind 75 mm of stitch.
     """
-    _, _, parted = hair_fixtures.sweep("f1")
-    assert _zone(parted, "crown")["max_fold_deg"]["value"] < 40.0
-    assert _zone(parted, "crown")["inverted_faces"] == 0
-    # 55 mm between neighbors, released over as much guide in 4 rings.
-    assert max(seam["max_lateral_step_m"]["value"] for seam in parted["seams"]) < 1.8e-3
-
-    _, _, short_seam = hair_fixtures.sweep("f2")
-    assert short_seam["parting"]["min_owned_seam_len_m"]["value"] > 1e-3
-    assert all(len(strands) == 4 for strands in short_seam["parting"]["pole_strands"])
-    assert all(zone["inverted_faces"] == 0 for zone in short_seam["diagnostics"]["zones"])
-
-    _, _, forked = hair_fixtures.sweep("f5")
+    _, _, forked = hair_fixtures.sweep("fork")
     # A child's own crescent already folds by 40.6 degrees between two strips.
     assert forked["forks"][0]["max_fold_deg"]["value"] < _zone(forked, "body")["max_fold_deg"]["value"] + 0.5
     # The last trunk interval is 60 mm long; the longest edge is a diagonal of it.
     assert 0.060 < forked["forks"][0]["stitch_span_m"] < 0.063
 
-    _, _, threefold = hair_fixtures.sweep("f6")
+    _, _, threefold = hair_fixtures.sweep("threefold")
     assert threefold["forks"][0]["max_fold_deg"]["value"] < _zone(threefold, "body")["max_fold_deg"]["value"] + 0.5
     assert all(zone["inverted_faces"] == 0 for zone in threefold["diagnostics"]["zones"])
-
-    # One strand twice as thick lifts the ridge by 3 mm in all, no longer in one step.
-    _, _, uneven = hair_fixtures.sweep("f7")
-    assert uneven["parting"]["max_ridge_step_m"]["value"] < 1e-3
 
 
 @pytest.mark.parametrize("name", hair_fixtures.NAMES)
@@ -248,7 +224,6 @@ def test_every_extreme_names_a_place_on_the_mesh(name: str) -> None:
         # A zone without a smooth edge has no extreme; it reports a flat surface at strand -1.
         assert extreme["strand"] in strands or (extreme["strand"] == -1 and extreme["value"] in {0.0, 180.0})
         assert 0.0 <= extreme["curve_u"] <= 1.0
-    assert len(report.get("seams", [])) == report.get("seams_welded", 0)
     assert len(report["forks"]) == report["splits"]
 
 
@@ -269,20 +244,19 @@ def test_steps_and_turns_of_a_known_guide() -> None:
     assert (turn["station"], turn["curve_u"]) == (1, pytest.approx(0.5))
 
 
-@pytest.mark.parametrize("sweep", [hair.hair_cards, hair.hair_canopy])
-def test_release_parameters_are_validated(sweep: Callable[..., tuple[Geometry, Report]]) -> None:
+def test_release_parameters_are_validated() -> None:
     guides = hair_fixtures.fork((-0.04, 0.04), 0.0, 0.0)
     for bad in (0.0, -1.0, float("nan"), float("inf")):
         with pytest.raises(ValueError, match=r"release_aspect.*finite real number > 0"):
-            sweep(guides, release_aspect=bad)
+            hair.hair_cards(guides, release_aspect=bad)
     for bad_count in (0, -4, 65):
         with pytest.raises(ValueError, match=r"release_rings.*integer in \[1, 64\]"):
-            sweep(guides, release_rings=bad_count)
+            hair.hair_cards(guides, release_rings=bad_count)
     for bad_type in (True, 4.0, "4"):
         with pytest.raises(TypeError, match=r"release_rings.*must be an integer"):
-            sweep(guides, release_rings=bad_type)
+            hair.hair_cards(guides, release_rings=bad_type)
     with pytest.raises(TypeError, match=r"release_aspect.*finite real number"):
-        sweep(guides, release_aspect=True)
+        hair.hair_cards(guides, release_aspect=True)
 
 
 def test_a_larger_release_aspect_opens_more_slowly() -> None:
@@ -292,30 +266,6 @@ def test_a_larger_release_aspect_opens_more_slowly() -> None:
     ]
     assert lengths[1] == pytest.approx(2.0 * lengths[0])
     assert lengths[2] == pytest.approx(2.0 * lengths[1])
-
-
-def test_a_release_never_snaps_past_a_junction() -> None:
-    """Put the split of two neighbors just below a junction, near the end of the release that junction bounds."""
-    specs: dict[str, Any] = {
-        name: {"points": [[x, y, 0.0] for y in (1.0, 0.75, 0.5, 0.25, 0.0)], "normal": [0.0, 0.0, 1.0], "width": 0.05}
-        for name, x in (("s1", 0.06), ("s2", 0.12))
-    }
-    trunk = {"points": [[0.0, y, 0.0] for y in (1.0, 0.75, 0.5)], "normal": [0.0, 0.0, 1.0], "width": 0.05}
-    children = {
-        f"child{index}": {
-            "parent": "s0",
-            "branch_at": 2,
-            "points": [[x, 0.25, 0.0], [1.5 * x, 0.0, 0.0]],
-            "normal": [0.0, 0.0, 1.0],
-            "width": 0.025,
-        }
-        for index, x in enumerate((-0.02, 0.02))
-    }
-    guides = hair.hair_guides(guides={"s0": trunk, **specs, **children})
-    mesh, report = hair.hair_canopy(guides, split_u=[0.35, 0.51, 0.51], release_aspect=5.0, release_rings=2)
-    assert report["forks"][0]["junction_u"] == pytest.approx(0.5, abs=1e-3)
-    assert report["seams"][0]["release_end_u"] < report["forks"][0]["junction_u"]
-    assert _uv1_overlap(mesh) == 0.0
 
 
 def test_french_and_dutch_braids_on_curved_spine_sweep_with_zero_inverted_faces() -> None:

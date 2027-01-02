@@ -1,0 +1,19 @@
+{
+ "id": "rig.character",
+ "version": 2,
+ "kind": "recipe",
+ "form": "recipe",
+ "sha256": "fa8ee00b15605493809ac21d66c62fafb29fc659d98bebf96260e701c2ff317a",
+ "source": "Our own. Where the head turns and how wide the neck blends was read beside finished characters in the same poses.",
+ "author": "The Kata authors",
+ "license": "MIT",
+ "public": false,
+ "uses": [
+  [
+   "rig.body",
+   2
+  ]
+ ],
+ "extra": {},
+ "archive_sha256": null
+}

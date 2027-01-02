@@ -582,6 +582,12 @@ def _isolated_groups(
     return isolated, of_chain
 
 
+def _held_by(geometry: Geometry, skeleton: Skeleton, joint: str) -> Geometry:
+    shape = (len(geometry.point["id"]), 1)
+    row = skin_kernel.joint_index(skeleton.names, joint)
+    return _with_skin(geometry, skeleton, np.full(shape, row, np.uint16), np.ones(shape, np.float32))
+
+
 def _chain_groups(
     geometry: Geometry, table: Mapping[str, Mapping[str, Any]], isolate_by: Literal["region", "structure"] | None
 ) -> tuple[NDArray[np.int32], list[list[int]], list[str]]:
@@ -641,7 +647,6 @@ def _strand_lines(geometry: Geometry) -> strand_kernel.Lines | None:
         geometry.face["size"],
         strand=geometry.face.get("curve_index", np.zeros(len(geometry.face["size"]), dtype=np.int32)),
         regions={name: geometry.face[selection.REGION_PREFIX + name] for name in names},
-        inner=geometry.face.get(f"{selection.REGION_PREFIX}inner"),
     )
 
 
@@ -701,10 +706,12 @@ def bind_chains(  # noqa: PLR0913
 
     `chains` is the table that `rig.cluster_chains` makes. Every strand goes with the chains of its entry and with no
     other, so locks that lie side by side do not pull at each other. Strands the table does not name stay with
-    `root_joint`, which is the parent of the chains unless given, and `report["still"]` lists them. Bind each part of
-    the hair with the same table. Within an entry, `isolate_by="region"` restricts binding and smoothing to
-    the named members of each chain. `"structure"` uses matching `curve_structure` IDs instead. Points without
-    a match stay with the parent. The report warns when truncation drops more than 10% of a point's weight.
+    `root_joint`, which is the parent of the chains unless given, and `report["still"]` lists them. With an empty
+    table, as for short hair, all do. Bind each part of the hair with the same table.
+
+    Within an entry, `isolate_by="region"` restricts binding and smoothing to the named members of each chain.
+    `"structure"` uses matching `curve_structure` IDs instead. Points without a match stay with the parent. The report
+    warns when truncation drops more than 10% of a point's weight.
 
     It goes by the distance to a bone. Fingers, toes, elbows and knees take weight from what lies close by and bulge:
     bind those with `bind_lines`, at the lines where they bend.
@@ -743,6 +750,10 @@ def bind_chains(  # noqa: PLR0913
             raise ValueError(message)
         (root_joint,) = parents
     partial = ids is not None or region is not None or weights is not None
+    if isinstance(chains, Data) and not table and not partial:
+        elements = geometry.face if len(geometry.face.get("size", ())) else geometry.edge
+        here = [name for name in selection.authored_regions(geometry, elements) if name not in strand_kernel.SIDES]
+        return _held_by(geometry, skeleton, root_joint), {"still": here, "chains": 0, "warnings": []}
     _check_joint_palette(geometry, skeleton, partial=partial)
     mask_weights, _ = selection.resolve_point_weights(
         geometry, ids=ids, region=region, weights=weights, default_all=False
@@ -1421,8 +1432,7 @@ def bind_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, region: st
         message = f"region {region!r} has no vertices"
         raise ValueError(message)
     if mask is None or mask.all():
-        shape = (len(geometry.point["id"]), 1)
-        return _with_skin(geometry, skeleton, np.full(shape, idx, np.uint16), np.ones(shape, np.float32))
+        return _held_by(geometry, skeleton, joint)
     if "skin_joint" not in geometry.point or "skin_weight" not in geometry.point:
         message = f"region {region!r} leaves {int((~mask).sum())} point(s) unbound, bind the whole geometry first"
         raise ValueError(message)

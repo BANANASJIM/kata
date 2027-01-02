@@ -355,7 +355,7 @@ def test_subdividing_a_closed_surface_keeps_the_numbers_of_its_lines(level: int,
 
 
 def test_curves_come_in_the_order_in_which_the_strips_lie() -> None:
-    """A canopy sews neighboring curves together, so `s10` must not follow `s1`."""
+    """Around the surface and not by name, or `s10` would follow `s1`."""
     strips: Any = {f"s{k}": {"across": [k / 3 - 1 / 3, k / 3]} for k in range(1, 13)}
     strips = {name: strips[name] for name in sorted(strips, reverse=True)}
     curves, _ = surface.surface_grid_curves(arc_shell(), strips=strips)
@@ -703,19 +703,6 @@ def test_taper_from_says_where_a_lock_starts_to_narrow() -> None:
         hair.hair_cards(lock(width=0.03), taper_from=1.0)
 
 
-def test_the_locks_of_a_canopy_keep_their_width_above_the_split() -> None:
-    guides = hair.hair_guides(
-        guides={
-            name: {"points": [[x, 0.2 * (1 - i / 10), 0] for i in range(11)], "normal": [0, 0, 1], "width": 0.02}
-            for name, x in (("a", -0.01), ("b", 0.01))
-        }
-    )
-    canopy, _ = hair.hair_canopy(guides, split_u=0.8, release_aspect=0.2, flute_depth=0.0)
-    at, u = canopy.point["position"], canopy.point["curve_u"]
-    spread = np.array([np.ptp(at[np.abs(u - value) < 1e-4, 0]) for value in np.unique(u.round(4))])
-    np.testing.assert_allclose(spread[np.unique(u.round(4)) < 0.79], 0.04, rtol=1e-3)
-
-
 def test_the_child_of_a_fork_starts_with_its_own_width() -> None:
     trunk = {"points": [[0, 0.3, 0], [0, 0.2, 0], [0, 0.15, 0]], "normal": [0, 0, 1], "width": 0.06}
     child = {"parent": "trunk", "branch_at": 2, "normal": [0, 0, 1], "width": 0.02}
@@ -773,8 +760,6 @@ def test_every_strip_may_narrow_in_its_own_way() -> None:
         if plain is not None:
             assert share(card, 0, plain) == pytest.approx(1, abs=0.05)
             assert share(card, 0, plain + 0.2) < 0.9
-    canopy, _ = hair.hair_canopy(curves, split_u=0.3)
-    assert share(canopy, 1, 0.8) > share(canopy, 0, 0.8) + 0.2
 
 
 def test_a_guide_says_how_its_own_tip_narrows() -> None:
@@ -842,10 +827,6 @@ def test_flat_and_pointed_ends_in_one_layer() -> None:
     chiseled = hair.hair_cards(curves, tip="quad_chisel")[0]
     assert end_width(chiseled, "point")[0] == 0
     assert 0 < end_width(chiseled, "flat")[0] < 0.3
-    canopy = hair.hair_canopy(curves, tip="blunt_cap")[0]
-    assert end_width(canopy, "point")[0] == 0
-    left = [ring_sizes(card, "flat")[1][-1] for card in (canopy, mixed)]
-    assert left[0] == pytest.approx(left[1], rel=0.02)
 
 
 def test_strands_that_say_nothing_of_their_tip_still_say_nothing_beside_others() -> None:
@@ -861,13 +842,6 @@ def test_strands_that_say_nothing_of_their_tip_still_say_nothing_beside_others()
         for name, sizes in alone.items():
             for one, other in zip(ring_sizes(card, name), sizes, strict=True):
                 np.testing.assert_allclose(one, other, atol=1e-6)
-
-
-def test_a_canopy_names_a_curl_that_is_too_tight() -> None:
-    strips: Any = {f"s{k}": {"across": [k, k + 1], "curl_deg": 720 * (k == 1)} for k in range(4)}
-    curves, _ = surface.surface_grid_curves(arc_shell(), strips=strips)
-    (line,) = hair.hair_canopy(curves)[1]["warnings"]
-    assert line.startswith("strand s1 turns 5")
 
 
 def test_an_edge_that_dips_into_the_body_is_named() -> None:
@@ -1113,7 +1087,7 @@ def test_grooves_open_towards_the_tip() -> None:
             hair.hair_cards(lock(width=0.03), section=section, grooves=grooves)
 
 
-def test_grooves_stay_open_across_a_fork_and_a_canopy_release() -> None:
+def test_grooves_stay_open_across_a_fork() -> None:
     def dips(card: Geometry, u: float, region: str | None = None) -> NDArray[Any]:
         faces = card.face["region/outer"] & (True if region is None else card.face[f"region/{region}"])
         outer = np.unique(card.corner["point"][np.repeat(faces, card.face["size"])])
@@ -1147,24 +1121,6 @@ def test_grooves_stay_open_across_a_fork_and_a_canopy_release() -> None:
     release_dips = dips(cards, fork["release_end_u"], "left")
     assert len(release_dips) == 2
     assert (release_dips > 0.003).all()
-
-    pair = hair.hair_guides(
-        guides={
-            name: {
-                "points": [[x, 0.2 * (1 - k / 10), 0] for k in range(11)],
-                "normal": [0, 0, 1],
-                "width": 0.04,
-                "thickness": 0.014,
-            }
-            for name, x in (("a", -0.02), ("b", 0.02))
-        }
-    )
-    canopy, canopy_report = hair.hair_canopy(pair, split_u=0.5, tip="blunt_cap", grooves=2)
-    assert canopy_report["diagnostics"]["open_boundary_edges"] == 0
-    seam_end = canopy_report["seams"][0]["release_end_u"]
-    canopy_dips = dips(canopy, seam_end, "a")
-    assert len(canopy_dips) == 2
-    assert (canopy_dips > 0.003).all()
 
 
 @pytest.mark.parametrize("grooves", [3, 4])
@@ -1205,18 +1161,3 @@ def test_grooves_keep_monotonic_uv_and_zero_inverted_faces(grooves: int) -> None
     assert fork_rep["diagnostics"]["open_boundary_edges"] == 0
     assert fork_rep["diagnostics"]["nonmanifold_edges"] == 0
     assert all(zone["inverted_faces"] == 0 for zone in fork_rep["diagnostics"]["zones"])
-
-    pair = hair.hair_guides(
-        guides={
-            name: {
-                "points": [[x, 0.2 * (1 - k / 10), 0] for k in range(11)],
-                "normal": [0, 0, 1],
-                "width": 0.04,
-                "thickness": 0.014,
-            }
-            for name, x in (("a", -0.02), ("b", 0.02))
-        }
-    )
-    canopy, canopy_rep = hair.hair_canopy(pair, split_u=0.5, tip="blunt_cap", grooves=grooves)
-    assert all(zone["inverted_faces"] == 0 for zone in canopy_rep["diagnostics"]["zones"])
-    assert_outer_uv_monotonic(canopy, 0.8, "a")

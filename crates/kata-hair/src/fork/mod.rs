@@ -7,12 +7,11 @@ use kata_lib::curve::rmf::RmfFrame;
 
 use self::slots::{ChildSlot, child_slots};
 use crate::builder::{CardBuilder, map_v0};
-use crate::diag::Event;
 use crate::report::{Extreme, ForkRecord, Zone};
 use crate::section::{SectionProfile, Wall};
 use crate::sheet::opening::SeamSchedule;
 use crate::sheet::ring::{LobeEnd, LobeRing, RimState, WeldedShape, bridge_lobe, lobe_points, lobe_ring};
-use crate::sheet::row::{RowGroups, WallRow, WallSpan};
+use crate::sheet::row::{WallRow, WallSpan};
 use crate::station::{SampledStation, edge_regions, rotated_frame, sample_segment, segment_edge_at_u, station_dims};
 use crate::sweep::{BranchState, SweepContext, SweepRing};
 use crate::uv::bands::{CleftBand, CleftSlot};
@@ -29,7 +28,8 @@ pub struct Trunk<'a> {
     /// Frame at the junction.
     pub frame: RmfFrame,
     pub regions: &'a [usize],
-    pub event: Event,
+    /// Index of the fork in the report's records.
+    pub index: u32,
 }
 
 /// The trunk's section at the junction.
@@ -178,7 +178,6 @@ fn fork_schedule(ctx: &SweepContext<'_>, junction: &Junction, slots: &[ChildSlot
         ctx.spec.release_aspect * distance,
         m_per_u,
         MAX_RELEASE_SHARE * shortest,
-        Vec::new(),
     );
     (schedule, m_per_u)
 }
@@ -211,28 +210,27 @@ fn child_rings(
                         share: slot.share,
                         advance: ctx.arc_length_to(slot.segment, u),
                     };
-                    let points = lobe_points(&ctx.section, &slice, &native, [opening; 2]);
-                    let carry = native.carry();
+                    let points = lobe_points(&ctx.section, &slice, &native, opening);
                     // The trunk's own side edges stay closed; only the cuts between siblings have two rim points.
                     let right_rim = if k == last || opening >= 1.0 {
                         RimState::Merged
                     } else if opening > 0.0 {
                         RimState::Pair
                     } else {
-                        builder.set_active_root_uv(carry.root_uv);
+                        builder.set_active_root_uv(native.root_uv);
                         let [out, inn] = points.rim(1);
-                        let out = builder.alloc_point(out, u, &carry.morphs);
+                        let out = builder.alloc_point(out, u, &native.morphs);
                         let closed = ctx.section.closed;
                         RimState::Shared([
                             out,
                             if closed {
-                                builder.alloc_point(inn, u, &carry.morphs)
+                                builder.alloc_point(inn, u, &native.morphs)
                             } else {
                                 out
                             },
                         ])
                     };
-                    let ring = lobe_ring(builder, &points, &native, u, [left_rim, right_rim], [&carry; 2]);
+                    let ring = lobe_ring(builder, &points, &native, u, [left_rim, right_rim]);
                     left_rim = right_rim;
                     ring
                 })
@@ -281,7 +279,7 @@ fn stitch(
         let row = |points, u_s, u: f64, s: DVec3, t: DVec3| WallRow {
             points,
             u_s,
-            groups: RowGroups::PerStrip(groups),
+            groups,
             u0_range: state.u0_range,
             u1_range,
             v0: map_v0(state.v0_range, u),
@@ -295,11 +293,11 @@ fn stitch(
             strand: state.strand_index,
             regions: trunk.regions,
             zone: Zone::ForkStitch,
-            events: [Some(trunk.event); 2],
+            fork: Some(trunk.index),
         };
         let above = row(&top, wall_u, trunk.ring.v, trunk.ring.s, trunk.ring.t);
         let below = row(&points, &u_s, junction.u, junction.s, junction.t);
-        span.zip(builder, &above, &below, [false; 2]);
+        span.zip(builder, &above, &below);
     }
 }
 
@@ -321,7 +319,7 @@ fn part_child(
         .map(|ring| LobeEnd {
             ring,
             uv: slot.uv(trunk.state, schedule.opening(ring.u)),
-            groups: groups.map(RowGroups::PerStrip),
+            groups,
         })
         .collect();
     for pair in ends.windows(2) {
@@ -332,7 +330,7 @@ fn part_child(
             strand: trunk.state.strand_index,
             regions: &edge_regions(ctx, segment_edge_at_u(ctx, slot.segment, u_mid)),
             zone: Zone::Release,
-            events: [Some(trunk.event); 2],
+            fork: Some(trunk.index),
         };
         let walls = walls.each_ref().map(Option::as_ref);
         bridge_lobe(builder, &span, [&pair[0], &pair[1]], &ctx.wall_u, walls);
