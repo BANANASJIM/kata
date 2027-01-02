@@ -1387,7 +1387,7 @@ def bevel(  # noqa: PLR0913
     `vertices` is the name of the line, or point IDs such as `trace_loop(cage, seed_edge)["point_ids"]`. Use
     `segments=1` on closed loops or open lines from border to border; `segments=2` keeps the line in the middle and ends
     it with quads inside the mesh. Set `mirror=True` on an X=0 symmetric cage to bevel both sides symmetrically.
-    The report includes `clamped_vertices` and `max_width_m` and appends a warning when `width_m` exceeds local
+    The report includes `clamped_offsets` and `max_width_m` and appends a warning when `width_m` exceeds local
     face span and is clamped.
 
     >>> from kata import Geometry

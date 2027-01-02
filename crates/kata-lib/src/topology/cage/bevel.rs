@@ -15,14 +15,14 @@ const EPS_SQ: f32 = 1e-10;
 const CLAMP_TOL: f32 = 1e-5;
 
 struct ClampTracker {
-    clamped_vertices: usize,
+    clamped_offsets: usize,
     max_width_m: f32,
 }
 
 impl ClampTracker {
     const fn new() -> Self {
         Self {
-            clamped_vertices: 0,
+            clamped_offsets: 0,
             max_width_m: f32::INFINITY,
         }
     }
@@ -31,7 +31,7 @@ impl ClampTracker {
         let limit = half_width_limit.max(0.0);
         self.max_width_m = self.max_width_m.min(2.0 * limit);
         if degenerate || half_width > limit * (1.0 + CLAMP_TOL) {
-            self.clamped_vertices += 1;
+            self.clamped_offsets += 1;
         }
     }
 }
@@ -665,7 +665,7 @@ struct BevelOutput {
     center_vertices: Vec<u64>,
     flank_vertices: Vec<u64>,
     bevel_faces: Vec<u64>,
-    clamped_vertices: usize,
+    clamped_offsets: usize,
     max_width_m: f32,
 }
 
@@ -679,14 +679,14 @@ fn build_bevel_details(out: &BevelOutput, width_m: f32) -> serde_json::Value {
         "center_vertices": out.center_vertices,
         "flank_vertices": out.flank_vertices,
         "bevel_faces": out.bevel_faces,
-        "clamped_vertices": out.clamped_vertices,
+        "clamped_offsets": out.clamped_offsets,
         "max_width_m": max_width_m,
     });
-    if out.clamped_vertices > 0 {
+    if out.clamped_offsets > 0 {
         let msg = format!(
-            "bevel width_m ({width_m:.6} m) exceeded local face span at {} vertex(es) and was clamped; \
+            "bevel width_m ({width_m:.6} m) exceeded local face span at {} offset(s) and was clamped; \
              max unclamped width_m is {max_width_m:.6} m",
-            out.clamped_vertices
+            out.clamped_offsets
         );
         details["warnings"] = json!([msg]);
     }
@@ -801,7 +801,7 @@ fn bevel_single(
         center_vertices,
         flank_vertices: state.flank_vertices,
         bevel_faces: state.bevel_faces,
-        clamped_vertices: state.clamp.clamped_vertices,
+        clamped_offsets: state.clamp.clamped_offsets,
         max_width_m: state.clamp.max_width_m,
     })
 }
@@ -858,7 +858,7 @@ pub fn bevel_mirrored(
             out.center_vertices.extend(other.center_vertices);
             out.flank_vertices.extend(other.flank_vertices);
             out.bevel_faces.extend(other.bevel_faces);
-            out.clamped_vertices += other.clamped_vertices;
+            out.clamped_offsets += other.clamped_offsets;
             out.max_width_m = out.max_width_m.min(other.max_width_m);
             plan.details = build_bevel_details(&out, width_m);
             Ok(())

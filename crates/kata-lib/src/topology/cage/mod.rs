@@ -703,7 +703,7 @@ mod tests {
                 &serde_json::json!({"vertices": [2, 7, 12, 17, 22], "width_m": 0.2, "closed": false, "segments": 1}),
             )
             .expect("normal bevel");
-        assert_eq!(normal["clamped_vertices"], 0);
+        assert_eq!(normal["clamped_offsets"], 0);
         let max_w = normal["max_width_m"].as_f64().expect("finite max_width_m");
         assert!(max_w.is_finite() && max_w >= 0.2);
         assert!((max_w - 0.9).abs() < 1e-5, "expected ~0.9, got {max_w}");
@@ -716,17 +716,17 @@ mod tests {
                 &serde_json::json!({"vertices": [2, 7, 12, 17, 22], "width_m": 0.9, "closed": false, "segments": 1}),
             )
             .expect("at-limit bevel");
-        assert_eq!(at_limit["clamped_vertices"], 0);
+        assert_eq!(at_limit["clamped_offsets"], 0);
         assert!(at_limit.get("warnings").is_none());
 
-        // Oversized width: clamped_vertices > 0, max_width_m ~ 0.9, actionable clamp warning.
+        // Oversized width: clamped_offsets > 0, max_width_m ~ 0.9, actionable clamp warning.
         let (_, oversized) = grid
             .edit(
                 "bevel",
                 &serde_json::json!({"vertices": [2, 7, 12, 17, 22], "width_m": 10.0, "closed": false, "segments": 1}),
             )
             .expect("oversized bevel");
-        assert_eq!(oversized["clamped_vertices"], 10);
+        assert_eq!(oversized["clamped_offsets"], 10);
         let over_max = oversized["max_width_m"].as_f64().expect("finite max_width_m");
         assert!(over_max < 10.0);
         assert!((over_max - 0.9).abs() < 1e-5, "expected ~0.9, got {over_max}");
@@ -746,7 +746,7 @@ mod tests {
                     &serde_json::json!({"vertices": chain, "width_m": 0.05, "closed": false, "segments": 2}),
                 )
                 .expect("small interior kite bevel");
-            assert_eq!(small_kite["clamped_vertices"], 0);
+            assert_eq!(small_kite["clamped_offsets"], 0);
             let kite_max = small_kite["max_width_m"].as_f64().expect("finite max_width_m");
             assert!(
                 (kite_max - expected_max).abs() < 1e-5,
@@ -762,7 +762,7 @@ mod tests {
                 &serde_json::json!({"vertices": [6, 11], "width_m": 10.0, "closed": false, "segments": 2}),
             )
             .expect("oversized single interior kite bevel");
-        assert_eq!(over_kite["clamped_vertices"], 6);
+        assert_eq!(over_kite["clamped_offsets"], 6);
         let over_kite_max = over_kite["max_width_m"].as_f64().expect("finite max_width_m");
         assert!((over_kite_max - 0.6).abs() < 1e-5, "expected ~0.6, got {over_kite_max}");
         let kite_warn = over_kite["warnings"].as_array().expect("kite clamp warning")[0]
@@ -775,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    fn bevel_mirrored_aggregates_clamped_vertices_across_both_sides() {
+    fn bevel_mirrored_aggregates_clamped_offsets_across_both_sides() {
         // Centered X-symmetric 5x3 unit grid: x in [-2..=2], y in [0..=2].
         let mut positions = Vec::new();
         let mut point_ids = Vec::new();
@@ -814,7 +814,7 @@ mod tests {
                 &serde_json::json!({"vertices": [3, 8, 13], "width_m": 10.0, "closed": false, "segments": 1, "mirror": false}),
             )
             .expect("single-side oversized bevel");
-        assert_eq!(one_side["clamped_vertices"], 6);
+        assert_eq!(one_side["clamped_offsets"], 6);
 
         let (_, mirrored) = cage
             .edit(
@@ -822,14 +822,14 @@ mod tests {
                 &serde_json::json!({"vertices": [3, 8, 13], "width_m": 10.0, "closed": false, "segments": 1, "mirror": true}),
             )
             .expect("mirrored oversized bevel");
-        assert_eq!(mirrored["clamped_vertices"], 12);
+        assert_eq!(mirrored["clamped_offsets"], 12);
         let max_w = mirrored["max_width_m"].as_f64().expect("finite max_width_m");
         assert!((max_w - 0.9).abs() < 1e-5, "expected ~0.9, got {max_w}");
         let warnings = mirrored["warnings"].as_array().expect("mirrored clamp warning");
         assert_eq!(warnings.len(), 1);
         let msg = warnings[0].as_str().expect("warning string");
         assert!(
-            msg.contains("12 vertex(es)") && msg.contains("clamped") && msg.contains("0.900000"),
+            msg.contains("12 offset(s)") && msg.contains("clamped") && msg.contains("0.900000"),
             "unexpected warning: {msg}"
         );
 
@@ -839,7 +839,7 @@ mod tests {
                 &serde_json::json!({"vertices": [3, 8, 13], "width_m": 0.2, "closed": false, "segments": 1, "mirror": true}),
             )
             .expect("mirrored normal bevel");
-        assert_eq!(mirrored_ok["clamped_vertices"], 0);
+        assert_eq!(mirrored_ok["clamped_offsets"], 0);
         assert!(mirrored_ok.get("warnings").is_none());
     }
 

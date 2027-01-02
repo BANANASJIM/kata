@@ -587,20 +587,20 @@ def test_bevel_and_inset_report_and_warn_on_clamping() -> None:
     grid = _grid(4)
     # Normal bevel reports zero clamping and finite max_width_m without warnings.
     _, ok_bevel = topo.bevel(grid, vertices=[101, 105, 109, 113], width_m=0.2, segments=1)
-    assert ok_bevel["clamped_vertices"] == 0
+    assert ok_bevel["clamped_offsets"] == 0
     assert ok_bevel["max_width_m"] == pytest.approx(0.9, abs=1e-5)
     assert ok_bevel["warnings"] == []
 
-    # Oversized bevel reports clamped_vertices, max_width_m, and an actionable warning.
+    # Oversized bevel reports clamped_offsets, max_width_m, and an actionable warning.
     _, clamped_bevel = topo.bevel(grid, vertices=[101, 105, 109, 113], width_m=5.0, segments=1)
-    assert clamped_bevel["clamped_vertices"] == 8
+    assert clamped_bevel["clamped_offsets"] == 8
     assert clamped_bevel["max_width_m"] == pytest.approx(0.9, abs=1e-5)
     assert any("clamped" in w and "max unclamped width_m" in w for w in clamped_bevel["warnings"])
 
     # Interior segments=2 with small width hitting MIN_KITE_FRAC does not falsely warn.
     grid5 = _grid(5)
     _, kite_ok = topo.bevel(grid5, vertices=[106, 111, 116], width_m=0.05, segments=2)
-    assert kite_ok["clamped_vertices"] == 0
+    assert kite_ok["clamped_offsets"] == 0
     assert kite_ok["warnings"] == []
 
     # Normal inset reports zero clamping; oversized inset warns with clamped_vertices and max_thickness_m.
