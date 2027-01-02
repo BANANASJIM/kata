@@ -2083,3 +2083,22 @@ def test_brow_rig_is_translation_invariant_on_off_center_faces(head: Geometry) -
         np.testing.assert_allclose(
             edge_out["face"].point[f"morph/{name}"], base_edges["face"].point[f"morph/{name}"], atol=1e-5
         )
+
+
+def test_eye_gaze_validates_joints_and_reports_missing_eye_bones() -> None:
+    no_eyes = rig.append_chains(chains=[[("head", [0, 0, 0])]])
+    with pytest.raises(ValueError, match=r"eye\.L.*joints") as exc_info:
+        face.eye_gaze(no_eyes, yaw=10)
+    assert "tuple.index" not in str(exc_info.value)
+
+    custom = rig.append_chains(chains=[[("left_eye", [0.03, 0, 0])], [("right_eye", [-0.03, 0, 0])]])
+    # The same joints mapping accepted by eye_rig (including "head") works directly.
+    gaze = face.eye_gaze(custom, yaw=10, joints={"eye.L": "left_eye", "eye.R": "right_eye", "head": "head"})
+    assert sorted(gaze.value["joints"]) == ["left_eye", "right_eye"]
+
+    with pytest.raises(ValueError, match=r"lefteye.*left_eye"):
+        face.eye_gaze(custom, yaw=10, joints={"eye.L": "lefteye", "eye.R": "right_eye"})
+    with pytest.raises(ValueError, match=r"eye\.L.*eye\.R"):
+        face.eye_gaze(custom, joints={"L": "left_eye", "R": "right_eye"})
+    with pytest.raises(TypeError, match="joints"):
+        face.eye_gaze(custom, joints=["left_eye", "right_eye"])
