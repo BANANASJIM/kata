@@ -284,7 +284,7 @@ def curve_strip_contacts(
     clearance_m: NonNegative = 0.002,
     free_from: _PositiveShare = 1.0,
 ) -> dict[str, Any]:
-    """Lay lifted rims onto overlapping strips and clear crossings with edits for curve_edit.
+    """Find lifted rims and crossings between layers and lay one edge on another with edits for curve_edit.
 
     Give `over` as [upper, lower] pairs of named A/B/T strips. This reads the drawing without changing it.
     For one rim only give [rim, under] from a contact, including /A or /B on the first name.
