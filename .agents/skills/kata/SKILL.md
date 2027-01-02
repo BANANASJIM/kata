@@ -49,6 +49,7 @@ These skills beside this one each begin with an example that runs without any fi
 | Cut a mesh with a plane | `half, report = mesh.extract_faces(g, plane={'origin': p, 'normal': n}, cut_line='rim')` keeps `(x - p) · n >= 0` for triangles, quads and n-gons, carries all attributes, and names the cut rim in `edge['region/rim']` |
 | Start from a ready head, hand, foot or body | `library = kata.Library('library')`, the folder in the root of the repository -> `kata.Character(library).use(library.get('head.start_nelly'), id='start')` -> `surface.subd_curves(c['start/cage'], ['eye_upper.L'])` reads a line, `surface.subd_fit` with the changed line pulls the cage. `library.ids(form='recipe')` lists what there is |
 | Make a body move | `c.use(library.get('rig.body'), id='rig')` adds joints, weights, helper joints and shoulder shapes to a body of Kata -> `kata.posed(c, turns={'upper_arm.L': {'z': 52}}, mirror=True)` shows a pose, and `kata.reach` finds the turns that put a hand on the body -> `c.revise('rig/arms', rows=...)` changes how a joint bends -> `kata.export_vrm(c, meta=...)` |
+| Put a head on a body and make both move | `c.use(library.get('rig.character'), id='rig')` on a character that holds both -> `c.use(library.get('rig.on_head'), id='hair', prefix='hair/', outer={'part': 'hair/outer'})` for each part made on the head. `whole` in [whole.py](../kata-rig/scripts/whole.py) does all of it in one call |
 | Add many parts at once | `c.apply_steps([(source.load, 'clothes/coat', {'id': 'coat', 'value': coat}), ...])` works everything out once. `apply` does so after every step: 30 steps took 159 seconds one by one and about 7 in one call |
 | Put pieces together and export | `piece.share(id, outer={'cards': {'default': 'hair/front'}}, ...)` says which standard slot (`kata.spec('standard')`) each finished part goes to -> `c.use(shared, prefix='locks')` keeps the rest and its materials apart -> `rig.attach_joints` into the slot `skeleton` -> `rig.merge_drivers` for the assembled skeleton -> `rig.pose_rigid(..., rest=its skeleton)` moves each part in its own slot, `skin.transfer_weights` for parts without weights -> `kata.export_vrm(c, meta=...)`: read `report['exported']` and `report['warnings']`, settle what they ask with `mesh.set_deliver`, look at `kata.render(kata.map_for_export(c, 'vrm1')[0], camera)` |
 | Hair, pleats or ribbons on a shape | named lines from root to tip -> `surface.surface_loft` -> `surface.surface_grid_curves` with `strips` (which lines each covers, where its tip lands) and `body` -> `hair.hair_cards`, with the layer above as `cover`; write one side (`lock.L`) and give `mirror=True`; see which lock is which with `look={'names': slot}`; to change the shape later, `revise` a line |
@@ -145,7 +146,7 @@ These skills beside this one each begin with an example that runs without any fi
 | `kata.core.recipe.Use` | `Use(id: 'str', recipe: 'str', version: 'int' = 1, sha256: 'str' = '', parameters: 'Mapping[str, Any]' = <factory>, prefix: 'str' = '', outer: 'Mapping[str, str]' = <factory>, changes: 'tuple[Mapping[str, Any], ...]' = (), source: 'tuple[str, ...]' = ()) -> None` | Reuse a preset with changes: a shared recipe as one entry, with steps removed, replaced, added or revised. |
 | `Character.step` | `step(found: 'Algorithm \| asset.Asset', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Step'` | Create a step without running it, for `apply_steps` or `insert`, from an algorithm or `library.get(id)`. |
 | `Character.apply` | `apply(found: 'Algorithm \| asset.Asset', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Character'` | Run a tool on a character: add a step that calls `found`, and get the changed character with a receipt. |
-| `Character.apply_steps` | `apply_steps(steps: 'Iterable[StepSpec]') -> 'Character'` | Run several operations in one go: add many steps with a single evaluation and receipt. |
+| `Character.apply_steps` | `apply_steps(steps: 'Iterable[StepSpec]') -> 'Character'` | Run several operations in one go: add many steps or presets with a single evaluation and receipt. |
 | `Character.revise` | `revise(id: 'str \| Mapping[str, Mapping[str, Any]]', **parameters: 'Any') -> 'Character'` | Change the parameters of an earlier step; what depends on it is made again. Several at once as a mapping: |
 | `Character.parameters` | `parameters(step_id: 'str') -> 'dict[str, Any]'` | See which settings a step has now, also inside a shared recipe, to change a part of them with `revise`. |
 | `Character.replace` | `replace(id: 'str', found: 'Algorithm \| asset.Asset', writes: 'str \| Mapping[str, str] \| None' = None, *, note: 'Any' = Ellipsis, **arguments: 'Any') -> 'Character'` | Swap a step or use for another one in the same place, with the same `id`. |
@@ -209,7 +210,7 @@ Fasten parts to others and carry them along: muscles on bones, buttons on a shir
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
 | `bind` | step | Fasten a part to what it sits on, as a muscle to bones or a button to a shirt, for `follow` to carry it along. | `BindConnectionSpec.weight: (float \| Sequence[float]) [0, 1]`, `BindCoverSpec.reach_m: float > 0`, `BindCoverSpec.fat_m: float >= 0`, `BindCoverSpec.smooth: int >= 0`, `BindMeetSpec.at: float [0, 1]`, `BindMeetSpec.gap_m: float finite`, `BindMeetSpec.fade_m: float >= 0` |
-| `follow` | step | Make a part move with what `bind` fastened it to, such as a trim with the cloth, after that has changed. | — |
+| `follow` | step | Make a part move with what `bind` fastened it to, once that changed: trim with cloth, hair with the head. | — |
 
 ### `kata.algorithms.curve`
 
@@ -292,7 +293,7 @@ Clothes from sewing patterns: panels, seams, pleats, fabric, lining, fit. Import
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
 | `draft_from_body` | step | Make fitted clothes from the body: copy an area of skin as panels with flat sewing patterns. | `offset_m: (float \| Mapping[str, float]) > 0`, `ease: (float \| Sequence[float]) > 0`, `smooth_iters: int >= 0` |
-| `garment_align` | step | Move, turn and scale a garment or hat as a whole so that its markers meet places on the body. | — |
+| `garment_align` | step | Move, turn and scale a garment, hat or head as a whole so that its markers meet places on the body. | — |
 | `garment_assemble` | step | Sew a garment from flat pattern panels that you place round the body: seams, pleats, gathers, elastic. | — |
 | `garment_fold` | step | Press folds or creases into cloth along lines drawn in its UV space. | — |
 | `garment_measure` | query | Check the fit of a garment: where the cloth is stretched or tight, crosses itself, or is in the body. | — |
@@ -425,7 +426,7 @@ Move points, smooth, symmetrize, keep morphs, save and replay detail. Import via
 | `place` | step | Apply point positions from a solver or a measurement: `result` holds the stable `id` and `position` of each. | — |
 | `set_stiffness` | step | Keep areas rigid, such as buttons or a collar, while the rest deforms: from 0 (free) to 1 (rigid). | `value: float [0, 1]`, `near_m: float >= 0`, `far_m: float > 0`, `mode: Literal['replace', 'max', 'min', 'add']` |
 | `symmetrize` | step | Make a mesh symmetric: both sides become the same, for positions, normals, morphs and the rest shape. | `axis: Literal['x', 'y', 'z']`, `center: float finite`, `source: Literal['average', 'positive', 'negative']`, `blend: float [0, 1]`, `tolerance_m: float > 0` |
-| `transform` | step | Scale, rotate or move a whole mesh by a 4 by 4 matrix (row-major, applied to column vectors). | — |
+| `transform` | step | Move up, turn or scale a whole mesh, as a head, hat or prop, about the model's origin, its center or a `pivot`. | `move_m: tuple[float, float, float] finite \| None`, `scale: (float \| tuple[float, float, float]) finite \| None` |
 
 ### `kata.algorithms.simulate`
 

@@ -241,7 +241,8 @@ def bind(
     meets: [{id, a, b, at, gap_m, fade_m}], group_attr, scale_mode}: how the whole geometry answers, and lines
     of its own points to bring together afterwards. In soft mode policy.fixed pins the listed stable point IDs.
     In rigid_per_shell mode each connected shell (or integer group from `group_attr`) solves an independent
-    orthonormal SO(3) rigid frame; `scale_mode="none"|"uniform"` applies to `rigid` and `rigid_per_shell`.
+    orthonormal SO(3) rigid frame; `scale_mode="none"|"uniform"` applies to `rigid` and `rigid_per_shell`:
+    with `uniform` a part grows with its support, and its distance from it too, as hair on a head that was scaled.
     `cover` is {supports: [names], reach_m, ...}: points within reach of those surfaces stay on them.
 
     >>> from kata.core.value import Geometry
@@ -384,7 +385,7 @@ def _cover_sources(arguments: Mapping[str, Any], attached: set[int]) -> dict[int
 def follow(
     driven: Geometry, binding: Data, *, cover: Any = None, respect_stiffness: bool = True, **supports: Geometry
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Make a part move with what `bind` fastened it to, such as a trim with the cloth, after that has changed.
+    """Make a part move with what `bind` fastened it to, once that changed: trim with cloth, hair with the head.
 
     `driven` is the geometry the binding was captured on, so this step comes right after the bind on the driven
     slot. The supports go by the names the bind gave them and are read live. Morphs of the supports that the

@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import mesh, sculpt, shape, simulate, source
+from kata.algorithms import mesh, rig, sculpt, shape, simulate, skin, source, topology
 from kata.core import packing, selection
 from kata.core.value import Geometry
 from kata.geometry.folds import check_folds
@@ -20,6 +21,8 @@ from tests.core import toy
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from kata.core.arguments import EulerTurn, Turn
 
 
 def test_fair_is_registered_in_catalog() -> None:
@@ -1067,6 +1070,107 @@ def test_transform_rotates_tangents_flips_handedness_and_rejects_bad_inputs() ->
         shape.transform(tri, matrix=np.eye(4, dtype=bool))
     with pytest.raises(TypeError, match="ids must"):
         shape.offset(tri, ids=[True], delta=[[0.0, 0.0, 0.1]])
+
+
+def _tagged_sheet() -> kata.Geometry:
+    places = [[x, y, 0] for y in range(3) for x in range(3)]
+    g = kata.Geometry.polygons(places, [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]], 4)
+    g, _ = mesh.tag_region(g, "low", line=[0, 1, 2])
+    g, _ = mesh.tag_region(g, "corner", faces=[0])
+    marked: kata.Geometry = mesh.set_landmarks(g, points={"inside": [0.25, 1.5, 0]})[0]
+    return marked
+
+
+@pytest.mark.parametrize(
+    ("pivot", "held"),
+    [
+        (None, [0, 0, 0]),
+        ([2.0, 1.0, 5.0], [2, 1, 5]),
+        ([0, 1, 0], [0, 1, 0]),
+        ({"union": [0, 1, 2]}, [1, 0, 0]),
+        ("*", [1, 1, 0]),
+        ("low", [1, 0, 0]),
+        ("corner", [0.5, 0.5, 0]),
+        ("inside", [0.25, 1.5, 0]),
+        ({"intersect": ["low", "corner"]}, [0.5, 0, 0]),
+    ],
+)
+def test_a_turn_and_a_scale_leave_the_pivot_where_it_is(
+    pivot: str | list[float] | selection.Selector | None, held: list[float]
+) -> None:
+    g = _tagged_sheet()
+    moved = shape.transform(g, turn={"z": 90}, scale=2, pivot=pivot)
+    x, y, z = (g.point["position"] - held).T
+    np.testing.assert_allclose(moved.point["position"] - held, np.stack([-2 * y, 2 * x, 2 * z], axis=1), atol=1e-6)
+
+
+def test_a_mesh_is_scaled_then_turned_then_moved() -> None:
+    g = _tagged_sheet()
+    at = g.point["position"].astype(float)
+    parts = shape.transform(shape.transform(shape.transform(g, scale=[1, 2, 3]), turn={"x": 90}), move_m=[0, 0.5, 0])
+    whole = shape.transform(g, move_m=[0, 0.5, 0], turn={"x": 90}, scale=[1, 2, 3])
+    np.testing.assert_allclose(whole.point["position"], parts.point["position"], atol=1e-6)
+    np.testing.assert_allclose(whole.point["position"][:, 2], 2 * at[:, 1], atol=1e-6)
+    np.testing.assert_allclose(whole.point["position"][:, 1], 0.5, atol=1e-6)
+
+
+def test_a_name_of_a_line_and_of_faces_says_what_to_write_instead() -> None:
+    part, _ = mesh.tag_region(_tagged_sheet(), "low", faces=[3])
+    with pytest.raises(ValueError, match="both a line") as told:
+        shape.transform(part, scale=2, pivot="low")
+    (line, faces) = re.findall(r"(\{.*?\}) *(?:\.|$)", str(told.value))
+    names = {"topology": topology, "mesh": mesh, "part": part}
+    for written, held in ((line, [1, 0, 0]), (faces, [1.5, 1.5, 0])):
+        pivot = eval(written, names)  # noqa: S307
+        out = shape.transform(part, scale=2, pivot=pivot).point["position"]
+        np.testing.assert_allclose(out, 2 * part.point["position"] - held, atol=1e-6)
+
+
+def test_the_center_of_a_mesh_without_points_is_refused() -> None:
+    with pytest.raises(ValueError, match="has no points"):
+        shape.transform(Geometry(point={"id": [], "position": np.empty((0, 3))}), scale=2, pivot="*")
+
+
+@pytest.mark.parametrize(
+    "turn", [{"x": 20, "y": -50, "z": 70}, {"axis": [1, 2, -1], "degrees": 40}, {"axis": "y", "degrees": 33}]
+)
+def test_a_mesh_turns_as_a_joint_does(turn: Turn | EulerTurn) -> None:
+    g = _tagged_sheet()
+    at = [0.2, 0.3, 0.4]
+    skeleton = rig.append_chains(chains=[[("hinge", at), ("tip", [1, 0, 0])]])
+    bound = skin.bind_rigid(g, skeleton, joint="hinge")
+    posed = skin.pose_skin(bound, rig.pose_skeleton(skeleton, turns={"hinge": turn}))
+    turned = shape.transform(g, turn=turn, pivot=at)
+    np.testing.assert_allclose(turned.point["position"], posed.point["position"], atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("given", "error", "match"),
+    [
+        ({}, ValueError, "give a matrix, or one or more of move_m, turn and scale"),
+        ({"matrix": np.eye(4), "scale": 2}, ValueError, "give a matrix, or one or more"),
+        ({"move_m": [1, 0, 0], "pivot": "*"}, ValueError, "pivot goes with turn or scale"),
+        ({"matrix": np.eye(4), "pivot": "*"}, ValueError, "pivot goes with turn or scale"),
+        ({"turn": {"yaw": 3}}, ValueError, "turn is"),
+        ({"turn": 90}, ValueError, "turn is"),
+        ({"scale": 0}, ValueError, "scale"),
+        ({"scale": [1, 2]}, ValueError, "3 components"),
+        ({"move_m": [1, 2]}, ValueError, "3 components"),
+        ({"scale": 2, "pivot": "lwo"}, ValueError, "pivot: no line, landmark, or face region 'lwo'.*low"),
+        ({"scale": -1}, ValueError, "above 0, got -1.*mesh.mirror"),
+        ({"scale": [1, -1, 1]}, ValueError, "above 0.*mesh.mirror"),
+        (
+            {"scale": 2, "pivot": [1, 2, 5]},
+            ValueError,
+            r"\[1\.0, 2\.0, 5\.0\] for the place.*\{\"union\": \[1, 2, 5\]\}",
+        ),
+        ({"scale": 2, "pivot": [1, 2, 5, 6]}, ValueError, r"\{\"union\": \[12, 15\]\} for point IDs"),
+        ({"scale": 2, "pivot": [1, 2]}, ValueError, r"pivot takes a place \[x, y, z\]"),
+    ],
+)
+def test_transform_says_what_it_takes(given: dict[str, Any], error: type[Exception], match: str) -> None:
+    with pytest.raises(error, match=match):
+        shape.transform(_tagged_sheet(), **given)
 
 
 def test_transform_place_and_offset_update_all_registered_normals_and_tangents() -> None:

@@ -3,14 +3,25 @@
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import PointRows, points_from, query, register
-from kata.core.arguments import Finite, NonNegative, NonNegativeInt, Positive, UnitInterval, real
+from kata.core.arguments import (
+    EulerTurn,
+    Finite,
+    Length,
+    NonNegative,
+    NonNegativeInt,
+    Positive,
+    Turn,
+    UnitInterval,
+    Vec3,
+    real,
+)
 from kata.core.value import Data, Geometry, contains_bool, point_maximum
 from kata.geometry import move, reach, transfer
 from kata.geometry.folds import check_folds
@@ -118,6 +129,8 @@ def _missing(ids: Any, found: Any) -> list[int]:
 
 _MAT4_SHAPE = (4, 4)
 _XYZ = 3
+# The pivot that means the center of the whole mesh.
+_WHOLE = "*"
 
 
 def _parse_transform_matrix(matrix: Any) -> NDArray[np.float64]:
@@ -135,9 +148,61 @@ def _parse_transform_matrix(matrix: Any) -> NDArray[np.float64]:
     return mat
 
 
+def _move_matrix(
+    geometry: Geometry, move_m: Any, turn: Any, scale: float | Sequence[float] | None, pivot: Any
+) -> NDArray[np.float64]:
+    """The matrix that scales along the axes and then turns, both about the pivot, and then moves."""
+    linear = np.eye(_XYZ) if turn is None else geom_kernel.rotation_matrix("turn", turn)
+    factors = np.broadcast_to(1.0 if scale is None else np.asarray(scale, dtype=np.float64), _XYZ)
+    if not (factors > 0).all():
+        message = f"scale must be above 0, got {scale}. Use mesh.mirror for the other side"
+        raise ValueError(message)
+    linear = linear * factors
+    at = np.zeros(_XYZ)
+    if isinstance(pivot, str) and pivot == _WHOLE:
+        places = geometry.point["position"].astype(np.float64)
+        if not len(places):
+            message = "pivot '*' is the center of the mesh, and this one has no points"
+            raise ValueError(message)
+        at = (places.min(axis=0) + places.max(axis=0)) / 2
+    elif pivot is not None:
+        at = selection.place_of(geometry, pivot, label="pivot")
+    mat = np.eye(_MAT4_SHAPE[0])
+    mat[:3, :3] = linear
+    mat[:3, 3] = at - linear @ at + np.asarray((0.0, 0.0, 0.0) if move_m is None else move_m)
+    return mat
+
+
 @register(id="transform", parallel=True)
-def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> Geometry:
-    """Scale, rotate or move a whole mesh by a 4 by 4 matrix (row-major, applied to column vectors).
+def transform(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    move_m: Vec3 | None = None,
+    turn: Turn | EulerTurn | None = None,
+    scale: Finite | Annotated[Sequence[Finite], Length(3)] | None = None,
+    pivot: str | Sequence[float] | selection.Row | selection.Selector | None = None,
+    matrix: Any = None,
+    update_rest: bool = False,
+) -> Geometry:
+    """Move up, turn or scale a whole mesh, as a head, hat or prop, about the model's origin, its center or a `pivot`.
+
+    Give one or more of these. The mesh is scaled first, then turned, then moved:
+
+    - `move_m`: how far along x, y and z, in metres. +X is the left of the character, +Y up and +Z the front.
+    - `turn`: in degrees about axes of the model, as in `rig.pose_skeleton`: `{"y": 90}`, several such angles, which
+      turn about x, then y, then z, or `{"axis": [0, 1, 1], "degrees": 30}`.
+    - `scale`: one number above 0, or three for x, y and z. `0.5` is half as big, `2` twice.
+
+    `pivot` is the place that a turn and a scale leave where it is: `[x, y, z]`, `"*"` for the center of the whole mesh,
+    or the name of a landmark, a line or a face region on it, such as the line round a neck, for the middle of that. A
+    selector or a row works as well, and `{"union": [12, 15, 20]}` for points by ID. Without it that place is the
+    origin of the model, which lies between the feet of a character, so a head that is scaled also goes up or down.
+
+    Only the mesh changes. A skeleton that it is bound to stays where it is: move the mesh before it is bound, or pose
+    it with `rig.pose_skeleton`.
+
+    For anything else, such as a shear, `matrix` takes a 4 by 4 matrix in place of all of these, row by row, for column
+    vectors. Use `mesh.mirror` for the other side.
 
     Transforms `point["morph/*"]`, `point["hinge"]`, `corner["tangent"]`, and `point["tangent"]` (flipping handedness
     `w` on reflections) by the linear part and renormalizes `point["normal"]`, `corner["normal"]`,
@@ -147,10 +212,20 @@ def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> 
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> transform(g, move_m=[0, 0.1, 0]).point["position"][1].round(3).tolist()
+    [1.0, 0.10000000149011612, 0.0]
+    >>> transform(g, turn={"z": 90}, scale=2, pivot=[1, 0, 0]).point["position"][0].round(3).tolist()
+    [1.0, -2.0, 0.0]
     >>> transform(g, matrix=[[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 5], [0, 0, 0, 1]]).point["position"][1].tolist()
     [2.0, 0.0, 5.0]
     """
-    mat = _parse_transform_matrix(matrix)
+    if (move_m is None and turn is None and scale is None) == (matrix is None):
+        message = "give a matrix, or one or more of move_m, turn and scale"
+        raise ValueError(message)
+    if pivot is not None and turn is None and scale is None:
+        message = "pivot goes with turn or scale: a move is the same about any place, and a matrix holds its own"
+        raise ValueError(message)
+    mat = _move_matrix(geometry, move_m, turn, scale, pivot) if matrix is None else _parse_transform_matrix(matrix)
     return move.by_matrix(geometry, mat[:3, :3], mat[:3, 3], update_rest=update_rest)
 
 

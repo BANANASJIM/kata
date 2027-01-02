@@ -1006,6 +1006,8 @@ def combine(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Join meshes into one: attach a head, hands or other parts to a body and weld their open rims.
 
+    For a head and a body of Kata, the shared recipe `rig.character` puts the head in place, does this, and rigs both.
+
     To fit several parts already in place, name the host with `stitch`. Each part's closest pair of open rims
     must have equal counts. Opposite winding and the best cyclic shift determine the weld. Only those points
     are joined. The host comes first and keeps its IDs. The rims meet halfway. The change fades over up to six
@@ -1728,12 +1730,7 @@ def find_lines(
     [('rim', True, 0.0), ('low', False, 1.0)]
     """
     places = geometry.point["position"].astype(np.float64)
-    target = None
-    if isinstance(near, str | Mapping):
-        ids = selection.point_ids(geometry, near, label="near", allow_face_regions=True)
-        target = places[selection.lookup_ids(geometry.point["id"], ids)[0]].mean(axis=0)
-    elif near is not None:
-        target = np.asarray(near, dtype=np.float64)
+    target = None if near is None else selection.place_of(geometry, near, label="near")
     wanted = [names] if isinstance(names, str) else list(names)
     found = []
     for name in selection.region_names(geometry.edge):

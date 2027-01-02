@@ -15,7 +15,7 @@ What comes with Kata to start from: three heads, a hand, a foot, three bodies an
 | `body.start_zhuang` | Slender, with long arms and legs, heels raised | as above |
 | `body.start_feixiao` | Sturdy, on flat feet | as above |
 
-Everything is static at first: no eyeballs, skeleton or materials. `rig.body` gives a body a skeleton, weights and shapes for the shoulders in one call. [kata-rig](../.agents/skills/kata-rig/SKILL.md) tells how to use and change it. The heads are bare and have teeth and a tongue. Metres, +Y up, the front looks along +Z. The bodies are smooth mannequins without a head. A head has its own scale and the chin at y = 0, so scale and move it before you join it to a neck. Both end in a ring of 30 points.
+Everything is static at first: no eyeballs, skeleton or materials. `rig.body` gives a body a skeleton, weights and shapes for the shoulders in one call. `rig.character` does the same and puts a head on the body first, and `rig.on_head` takes hair, eyes or a hat along. [kata-rig](../.agents/skills/kata-rig/SKILL.md) tells how to use and change them. The heads are bare and have teeth and a tongue. Metres, +Y up, the front looks along +Z. The bodies are smooth mannequins without a head. A head has its own scale and the chin at y = 0. Both end in a ring of 30 points, by which `rig.character` fits one to the other.
 
 The README of Kata has [an example](../README.md#start-from-a-base-model) that opens a head and moves one line. Hands, feet and bodies work the same way: put the name of the cage in place of `start/cage`, and leave out `mirror`. `surface.subd_curves(cage)["curves"]` lists the lines there are. To keep the result, call `kata.save(character, "Mine.kata", cache="none")`. To keep a recipe for reuse, put your own folder first, as in `kata.Library("my-library", "path/to/kata/library")`: new assets go there.
 
@@ -31,7 +31,7 @@ Each `asset.json` names source, author and license.
 | --- | --- | --- |
 | `head.start*`, `hair.start_changli` | [Anime Head Base Mesh](https://sketchfab.com/3d-models/anime-head-base-mesh-58e291934379438584012d09faefedf6) by [MarFab](https://sketchfab.com/d00lbum), named [Coniser](https://sketchfab.com/coniserojas) in the download. We changed it: a new mesh, other proportions, new mouth, ears and UVs. The original mesh is not included. The layers and the taper of the hair follow [three-line-hair](https://github.com/YILING0013/three-line-hair) by YILING0013 (MIT) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | `body.*`, `hand.*`, `foot.*` | Body Female - Realistic by Dan Ulrich, in the [Human Base Meshes](https://download.blender.org/demo/asset-bundles/human-base-meshes/) 1.4.1 of Blender Studio, CC0. We changed it: new quads with named lines, new fingers, toes and nails, arms raised, neck upright | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
-| All other `head.*`, `curve.network`, `rig.body` | Our own code | MIT |
+| All other `head.*`, `curve.network`, `rig.*` | Our own code | MIT |
 
 While drawing we studied characters, and measured models of them. Only curves read from our own surfaces are kept, never a mesh, UVs, weights or textures of a game.
 

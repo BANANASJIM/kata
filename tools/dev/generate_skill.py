@@ -271,6 +271,12 @@ def render_skill() -> str:
             "changes how a joint bends -> `kata.export_vrm(c, meta=...)` |"
         ),
         (
+            "| Put a head on a body and make both move | `c.use(library.get('rig.character'), id='rig')` on a "
+            "character that holds both -> `c.use(library.get('rig.on_head'), id='hair', prefix='hair/', "
+            "outer={'part': 'hair/outer'})` for each part made on the head. `whole` in "
+            "[whole.py](../kata-rig/scripts/whole.py) does all of it in one call |"
+        ),
+        (
             "| Add many parts at once | "
             "`c.apply_steps([(source.load, 'clothes/coat', {'id': 'coat', 'value': coat}), ...])` works everything out "
             "once. `apply` does so after every step: 30 steps took 159 seconds one by one and about 7 in one call |"
