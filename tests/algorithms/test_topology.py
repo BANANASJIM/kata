@@ -966,6 +966,15 @@ def test_roll_in_explains_what_it_cannot_do() -> None:
     side, _ = mesh.tag_region(tube, "side", line=[100, 109, 118])
     with pytest.raises(ValueError, match="'side' is open"):
         topo.roll_in(side, vertices="side", close=True)
+    with pytest.raises(ValueError, match="at least 3 points, got 0"):
+        topo.roll_in(tube, vertices=[], offsets=[[[0, 0, 1]]])
+    with pytest.raises(ValueError, match="at least 3 points, got 2"):
+        topo.roll_in(tube, vertices=[100, 101], close=True)
+    # Selector mapping works cleanly with a uniform row offset and rejects per-point offsets without KeyError.
+    rolled, _ = topo.roll_in(tube, vertices={"union": ["rim"]}, offsets=[[[0, 0, -0.5]]])
+    assert len(rolled.point["id"]) == len(tube.point["id"]) + 9
+    with pytest.raises(ValueError, match="order of the points"):
+        topo.roll_in(tube, vertices={"union": ["rim"]}, offsets=[[[0, 0, -0.5], [0, 0, -0.6]]])
 
 
 def test_a_quad_patch_joins_a_mesh_without_a_warning() -> None:

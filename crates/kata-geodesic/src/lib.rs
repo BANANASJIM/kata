@@ -11,7 +11,7 @@ pub use curvature::{CurvatureResult, surface_curvature};
 pub use fields::{
     heat_distance, marching_isolines, nearest_sources, stripe_polylines, tufted_fiedler, vector_heat_field,
 };
-pub use flip::{Flip, Flipped, flip_caps};
+pub use flip::{Flip, Flipped, flip_caps, flip_caps_with_ids};
 pub use unwrap::{IslandUnwrap, UnwrapMethod, unwrap_island};
 
 use std::ffi::{CStr, c_char};

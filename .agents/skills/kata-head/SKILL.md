@@ -85,6 +85,38 @@ head = adjust(head, move)
 
 Read the places off a picture with `look={"shader": "clay", "grid": True}`, which is in millimetres. `near` is 1 at its middle and fades over its reach. Keep the reach several times larger than the move, or the face folds. Calls add up, and the recipe stays short. More ready moves are in [shape.md](references/shape.md).
 
+## Carry shading normals from a reference
+
+Do this after the shape is settled, while the head is still in the same position and rest pose where the field is fitted (before moving, placing, or posing it). Geometric normals stay untouched in `corner["normal"]`; smooth anime lighting lives separately in `corner["shading_normal"]` and replays across subdivision levels without keeping the reference mesh or per-vertex arrays.
+
+`head` here is a character that already has the subdivided `head/skin` slot from `match(ref, library)` or `start(library)` (from `head_kit`; opening `head.start_nelly` alone only fills `start/cage`). Fit a compact spatial field offline, excluding `mouth_inside`, `neck` and `cranium` so their geometric directions do not pull the facial field, inspect `holdout_error_deg`, `region_errors_deg` and `warnings`, then keep only `fit["field"]` in the recipe with `fade_m` to blend back to the base normals across those borders (`0.0` stops hard at the lip seam without bleeding onto the lips):
+
+```python
+from head_kit import SKIN, start
+from kata.algorithms import shading
+
+head = start(library)  # or the character returned by match(ref, library)
+fit = shading.fit_normal_field(
+    head[SKIN],
+    ref,
+    faces={"exclude": ["mouth_inside", "neck", "cranium"]},
+    mirror=True,
+    max_distance_m=0.003,
+)
+print(fit["holdout_error_deg"], fit["region_errors_deg"], fit["warnings"])
+head = head.apply(
+    shading.transfer_proxy_normals,
+    SKIN,
+    id="shading",
+    field=fit["field"],
+    fade_m={"neck": 0.025, "cranium": 0.02, "mouth_inside": 0.0},
+)
+kata.render({"skin": head[SKIN]}, (45, 0), look={"shader": "cel", "normals": "stored", "cull": "back"}).save("lit.png")
+```
+
+- Pass `mirror=False` if the head is off the `X = 0` midline or its lighting is asymmetric, and `min_dot=0.0` if thin walls (such as `ear_back.L`/`.R`) should keep their base normals.
+- Changing the subdivision level of `head/skin` (for example `head.revise("skin", level=2)`) still replays the same `field` and `fade_m` without refitting. Check the result with `look={"shader": "clay", "normals": "stored"}` alongside `"normals": "shape"`.
+
 ## Judge it
 
 Read [how to compare](../kata/references/compare.md). On a head, look at it in this order:

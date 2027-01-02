@@ -12,6 +12,7 @@ from kata.kernels.mesh import combine as mesh_combine
 from kata.kernels.mesh import part_ids
 from kata.kernels.mesh import topology as mesh_topology
 from kata.kernels.mesh import weld as mesh_weld
+from kata.kernels.mesh.seam_topology import build_seam_topology
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -102,7 +103,11 @@ def _weld(slices: Sequence[mesh_weld.PartSlice], options: AssembleOptions, warni
         return mesh_weld.weld_parts(slices, options.tol, warnings)
     for side, fit in zip(slices[1:], options.fits, strict=True):
         warnings.extend(f"seam {side.name}: {note}" for note in fit["warnings"])
-    return mesh_weld.weld_loops([len(s.positions_f64) for s in slices], [fit["_seam_rows"] for fit in options.fits])
+    return mesh_weld.weld_loops(
+        [len(s.positions_f64) for s in slices],
+        [fit["_seam_rows"] for fit in options.fits],
+        raw_pairs=[fit["_seam_pairs"] for fit in options.fits],
+    )
 
 
 def assemble_combined(
@@ -114,7 +119,8 @@ def assemble_combined(
     slices: list[mesh_weld.PartSlice] = []
     running = 0
     for name, sm in zip(ctx.names, seam_meshes, strict=True):
-        edges, verts = mesh_topology.part_boundary(mesh_topology.polygon_faces(sm.corner, sm.face))
+        topo = build_seam_topology(sm)
+        edges, verts = mesh_topology.part_boundary(topo.faces)
         slices.append(
             mesh_weld.PartSlice(
                 name,
@@ -123,6 +129,7 @@ def assemble_combined(
                 edges,
                 verts,
                 running,
+                topo=topo,
             )
         )
         running += len(sm.point["position"])
@@ -178,6 +185,7 @@ def assemble_combined(
     degenerate_faces, topo_warnings = mesh_weld.audit_combined_topology(
         mesh_topology.polygon_faces(corner, face),
         validate=options.validate_seams,
+        positions=point["position"],
     )
     ctx.warnings.extend(topo_warnings)
 

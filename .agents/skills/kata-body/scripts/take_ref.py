@@ -13,6 +13,7 @@ import numpy as np
 
 import kata
 from kata.algorithms import mesh, rig
+from kata.core import packing
 from pose_inspect import LIMIT, MEASURE, MISSING
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "kata" / "scripts"))
@@ -77,7 +78,7 @@ def _select(values: Mapping[str, Any], measure: Choice, limit: Choice) -> kata.G
                 raise ValueError(message)
             taken.update(piece.face["id"])
             bare = kata.Geometry.polygons(piece.point["position"], piece.corner["point"], piece.face["size"])
-            selected.append(bare.replace(face={"state": np.full(len(piece.face["id"]), state, np.uint8)}))
+            selected.append(with_states(bare, np.full(len(piece.face["id"]), state, np.uint8)))
     if not selected:
         message = "Select at least one mesh piece"
         raise ValueError(message)
@@ -91,36 +92,16 @@ def _select(values: Mapping[str, Any], measure: Choice, limit: Choice) -> kata.G
 
 def _cut(g: kata.Geometry, height: float, *, above: bool) -> kata.Geometry:
     """Cut the triangles level at `height`. The new rim stays open."""
-    p = g.point["position"].astype(float)
-    q = g.corner["point"].reshape(-1, 3)
-    distance = (p[:, 1] - float(np.float32(height))) * (1 if above else -1)
-    keep = distance[q] >= 0
-    whole = keep.all(axis=1)
-    points = p.tolist()
-    faces = q[whole].tolist()
-    states = g.face["state"][whole].tolist()
-    cuts: dict[tuple[int, int], int] = {}
-    for row in np.flatnonzero(keep.any(axis=1) & ~whole):
-        polygon = []
-        for a, b in zip(np.roll(q[row], 1), q[row], strict=True):
-            da, db = distance[a], distance[b]
-            if da * db < 0:
-                edge = (min(a, b), max(a, b))
-                if edge not in cuts:
-                    cuts[edge] = len(points)
-                    points.append(p[a] + (p[b] - p[a]) * (da / (da - db)))
-                polygon.append(cuts[edge])
-            if db >= 0:
-                polygon.append(b)
-        for j in range(2, len(polygon)):
-            faces.append([polygon[0], polygon[j - 1], polygon[j]])
-            states.append(g.face["state"][row])
-    if not faces:
-        message = "The limb cut left no faces"
-        raise ValueError(message)
-    used, corners = np.unique(faces, return_inverse=True)
-    out = kata.Geometry.polygons(np.asarray(points)[used], corners.ravel(), 3)
-    return out.replace(face={"state": np.asarray(states, np.uint8)})
+    plane = {"origin": [0.0, float(np.float32(height)), 0.0], "normal": [0.0, 1.0 if above else -1.0, 0.0]}
+    cut, _ = mesh.extract_faces(g, plane=plane)
+    tri_faces = packing.triangle_faces(cut)
+    regions = {k: v[tri_faces] for k, v in cut.face.items() if k.startswith("region/")}
+    state = np.where(regions["region/measure"], MEASURE, np.where(regions["region/limit"], LIMIT, MISSING)).astype(
+        np.uint8
+    )
+    return kata.Geometry.polygons(cut.point["position"], packing.triangles(cut), 3).replace(
+        face={"state": state, **regions}
+    )
 
 
 def _near_limb(g: kata.Geometry, origin: Array, axes: Array, *, hand: bool, right: bool) -> kata.Geometry:
@@ -143,7 +124,7 @@ def _near_limb(g: kata.Geometry, origin: Array, axes: Array, *, hand: bool, righ
         raise ValueError(message)
     used, corners = np.unique(q[keep], return_inverse=True)
     out = kata.Geometry.polygons(p[used], corners.ravel(), 3)
-    return out.replace(face={"state": g.face["state"][keep]})
+    return with_states(out, g.face["state"][keep])
 
 
 def _welded(g: kata.Geometry, grid_m: float | None) -> kata.Geometry:

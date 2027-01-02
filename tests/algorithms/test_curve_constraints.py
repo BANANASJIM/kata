@@ -105,7 +105,7 @@ def test_gather_respects_both_fixed_ends_of_a_partial_span(selection: str, ampli
 @pytest.mark.parametrize("samples", [None, 4])
 def test_sparse_braids_have_an_interior_weave_or_reject_a_too_small_grid(pattern: str, samples: int | None) -> None:
     guide = hair.hair_guides(guides={"line": {"points": _line(0, count=3)}})
-    options = {"pattern": pattern, "crossings": 1.0, "width_m": 0.03, "feed_pairs": 0}
+    options = {"pattern": pattern, "crossings": 1.0, "width_m": 0.10, "feed_pairs": 0}
     if samples is not None:
         with pytest.raises(ValueError, match="samples"):
             curve.curve_braid(guide, end_u=0.51, samples=samples, **options)

@@ -121,16 +121,43 @@ pub(super) fn kernel_fair<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (positions, faces, *, point_ids=None, face_ids=None))]
 pub(super) fn kernel_flip_caps<'py>(
     py: Python<'py>,
     positions: &Bound<'py, PyAny>,
     faces: &Bound<'py, PyAny>,
+    point_ids: Option<&Bound<'py, PyAny>>,
+    face_ids: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let positions = column::<f64, 3>(positions, "positions", "float64")?;
     let faces = column::<u32, 3>(faces, "faces", "uint32")?;
+    let point_ids = point_ids
+        .map(|ids| array::<u64>(ids, "point_ids", "uint64", &[]))
+        .transpose()?;
+    if let Some(ids) = point_ids.as_ref()
+        && ids.len() != positions.len()
+    {
+        return Err(input(format!(
+            "point_ids has {} entries, expected {}",
+            ids.len(),
+            positions.len()
+        )));
+    }
+    let face_ids = face_ids
+        .map(|ids| array::<u64>(ids, "face_ids", "uint64", &[]))
+        .transpose()?;
+    if let Some(ids) = face_ids.as_ref()
+        && ids.len() != faces.len()
+    {
+        return Err(input(format!(
+            "face_ids has {} entries, expected {}",
+            ids.len(),
+            faces.len()
+        )));
+    }
     check_faces("faces", &positions, &faces)?;
     let flipped = py
-        .detach(|| kata_connections::flip_caps(&positions, &faces))
+        .detach(|| kata_connections::flip_caps_with_ids(&positions, &faces, point_ids.as_deref(), face_ids.as_deref()))
         .map_err(input)?;
     let sorted = |mut t: [u32; 3]| {
         t.sort_unstable();

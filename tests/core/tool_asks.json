@@ -285,6 +285,7 @@
   "hidden skin under clothes": ["mesh.cull_faces"],
   "separate out just these faces": ["mesh.extract_faces"],
   "take just the glove off the joined model": ["mesh.extract_faces"],
+  "cut a mesh in two with a plane": ["mesh.extract_faces"],
   "fix bad thin triangles on the cap": ["mesh.flip_caps"],
   "flip faces": ["mesh.flip_faces"],
   "flip normals": ["mesh.flip_faces"],
@@ -304,6 +305,7 @@
   "mirror": ["mesh.mirror"],
   "mirror the left hand to the right": ["mesh.mirror"],
   "connected component of a mesh": ["mesh.pieces"],
+  "pick the outer layer of a double wall": ["mesh.pieces"],
   "count the separate loose parts": ["mesh.pieces"],
   "how many separate chunks in this mesh": ["mesh.pieces"],
   "raycast against the surface": ["mesh.ray_hits"],
@@ -387,6 +389,11 @@
   "generate normals": ["shading.recompute_normals", "mesh.vertex_normals"],
   "shading looks faceted, fix normals": ["shading.recompute_normals", "mesh.vertex_normals"],
   "clean anime face shading, no ugly nose shadows": ["shading.transfer_proxy_normals"],
+  "fit a shading normal field without keeping the reference mesh": ["shading.fit_normal_field"],
+  "approximate custom face shading normals for another subdivision level": [
+    "shading.fit_normal_field",
+    "shading.transfer_proxy_normals"
+  ],
   "put the saved wrinkles back on the new body": ["shape.apply_relief"],
   "put the wrinkles back after reshaping": ["shape.apply_relief"],
   "save the difference between two shapes": ["shape.capture_offset"],
