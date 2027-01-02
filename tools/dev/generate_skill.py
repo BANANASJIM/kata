@@ -457,6 +457,15 @@ def render_skill() -> str:
             "`look={'shader': 'attribute', 'attribute': name, 'colormap': 'diverging', 'range': [-0.002, 0.002]}` |"
         ),
         (
+            "| Fit and replay shading normals without a reference mesh | "
+            "`fit = shading.fit_normal_field(part, ref, faces={'exclude': ['mouth_inside', 'neck', 'cranium']}, "
+            "mirror=True, max_distance_m=0.003)` -> inspect `fit['region_errors_deg']`, `fit['holdout_error_deg']` "
+            "and `fit['warnings']` -> replay `shading.transfer_proxy_normals(..., field=fit['field'], "
+            "fade_m={'neck': 0.025, 'cranium': 0.02, 'mouth_inside': 0.0})` in the recipe while the part is in its "
+            "fitted rest pose (before moving or posing), without keeping `ref` or vertex IDs; inspect with "
+            "`look={'shader': 'cel', 'normals': 'stored'}` |"
+        ),
+        (
             "| Inspect surface continuity | "
             "`kata.render(character, look={'shader': 'zebra'})` / `look={'shader': 'matcap'}` "
             "(both show the form itself; add `'normals': 'stored'` to inspect the stored normals) |"
