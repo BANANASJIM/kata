@@ -150,7 +150,7 @@ def _parse_sha256(text: str, source: Path) -> str:
 
 def _read_ref(path: Path) -> str:
     try:
-        text = path.read_text(encoding="utf-8")
+        text = value.fs_path(path).read_text(encoding="utf-8")
     except UnicodeDecodeError as err:
         message = f"corrupt store ref {path.name}: {err}"
         raise ValueError(message) from err
@@ -160,27 +160,28 @@ def _read_ref(path: Path) -> str:
 def _touch(path: Path) -> bool:
     """Refresh mtime to protect an existing file from concurrent GC; return False if missing."""
     try:
-        os.utime(path, None)
+        os.utime(value.fs_path(path), None)
     except FileNotFoundError:
         return False
     return True
 
 
 def _write_atomic_text(path: Path, text: str) -> None:
+    dest = value.fs_path(path)
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
-            prefix=f".{path.name}.",
+            prefix=f".{dest.name}.",
             suffix=".tmp",
-            dir=path.parent,
+            dir=dest.parent,
             delete=False,
         ) as handle:
             tmp_path = Path(handle.name)
             handle.write(text)
             handle.flush()
-        tmp_path.replace(path)
+        tmp_path.replace(dest)
     except BaseException:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
@@ -188,7 +189,8 @@ def _write_atomic_text(path: Path, text: str) -> None:
 
 
 def _publish_array(arrays_dir: Path, sha: str, array: NDArray[Any]) -> None:
-    dest = arrays_dir / f"{sha}.npy"
+    fs_dir = value.fs_path(arrays_dir)
+    dest = fs_dir / f"{sha}.npy"
     if _touch(dest):
         return
     tmp_path: Path | None = None
@@ -197,7 +199,7 @@ def _publish_array(arrays_dir: Path, sha: str, array: NDArray[Any]) -> None:
             mode="wb",
             prefix=f".{sha[:12]}.",
             suffix=".tmp",
-            dir=arrays_dir,
+            dir=fs_dir,
             delete=False,
         ) as handle:
             tmp_path = Path(handle.name)
@@ -211,24 +213,26 @@ def _publish_array(arrays_dir: Path, sha: str, array: NDArray[Any]) -> None:
 
 
 def _copy_blob_atomic(source: Path, dest: Path) -> None:
-    if _touch(dest):
+    fs_src = value.fs_path(source)
+    fs_dst = value.fs_path(dest)
+    if _touch(fs_dst):
         return
     tmp_path: Path | None = None
     try:
         with (
-            source.open("rb") as src,
+            fs_src.open("rb") as src,
             tempfile.NamedTemporaryFile(
                 mode="wb",
                 prefix=".blob.",
                 suffix=".tmp",
-                dir=dest.parent,
+                dir=fs_dst.parent,
                 delete=False,
             ) as dst,
         ):
             tmp_path = Path(dst.name)
             shutil.copyfileobj(src, dst)
             dst.flush()
-        tmp_path.replace(dest)
+        tmp_path.replace(fs_dst)
     except BaseException:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
@@ -236,20 +240,21 @@ def _copy_blob_atomic(source: Path, dest: Path) -> None:
 
 
 def _write_blob_atomic(blobs_dir: Path, entry: Entry) -> str:
+    fs_dir = value.fs_path(blobs_dir)
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="wb",
             prefix=".blob.",
             suffix=".tmp",
-            dir=blobs_dir,
+            dir=fs_dir,
             delete=False,
         ) as handle:
             tmp_path = Path(handle.name)
             value.save(handle, entry.outputs, entry.report)
             handle.flush()
         blob_sha = value.file_digest(tmp_path)
-        dest = blobs_dir / f"{blob_sha}.npz"
+        dest = fs_dir / f"{blob_sha}.npz"
         try:
             tmp_path.replace(dest)
         except PermissionError:
@@ -264,7 +269,7 @@ def _write_blob_atomic(blobs_dir: Path, entry: Entry) -> str:
 
 
 def _publish_ref(refs_dir: Path, fingerprint: str, blob_sha: str) -> None:
-    dest = refs_dir / f"{fingerprint}.ref"
+    dest = value.fs_path(refs_dir / f"{fingerprint}.ref")
     try:
         if dest.read_text(encoding="utf-8") == blob_sha and _touch(dest):
             return
@@ -314,10 +319,11 @@ class _LazyCache(MutableMapping[str, Entry]):
         max_bytes: int | None = DEFAULT_CACHE_MAX_BYTES,
         max_entries: int | None = None,
     ) -> _LazyCache:
-        if not refs_dir.is_dir():
+        fs_refs = value.fs_path(refs_dir)
+        if not fs_refs.is_dir():
             return cls({}, max_bytes=max_bytes, max_entries=max_entries)
         refs: dict[str, tuple[str, Path]] = {}
-        for ref_file in refs_dir.glob("*.ref"):
+        for ref_file in fs_refs.glob("*.ref"):
             try:
                 blob_sha = _read_ref(ref_file)
             except FileNotFoundError:
@@ -331,7 +337,7 @@ class _LazyCache(MutableMapping[str, Entry]):
         for key, (_, blob_path) in self._refs.items():
             if key in self._loaded:
                 continue
-            if blob_path.exists():
+            if value.fs_path(blob_path).exists():
                 live.append(key)
             else:
                 stale.append(key)
@@ -347,7 +353,7 @@ class _LazyCache(MutableMapping[str, Entry]):
         item = self._refs.get(key)
         if item is None:
             return False
-        if item[1].exists():
+        if value.fs_path(item[1]).exists():
             return True
         del self._refs[key]
         return False
@@ -384,7 +390,7 @@ class _LazyCache(MutableMapping[str, Entry]):
         if removed_loaded:
             del self._loaded[key]
         ref = self._refs.pop(key, None)
-        if not removed_loaded and (ref is None or not ref[1].exists()):
+        if not removed_loaded and (ref is None or not value.fs_path(ref[1]).exists()):
             raise KeyError(key)
 
     def __iter__(self) -> Iterator[str]:
@@ -415,7 +421,9 @@ class _LazyCache(MutableMapping[str, Entry]):
     def subset(self, keys: Collection[str]) -> _LazyCache:
         """A lazy view restricted to `keys`, without loading unread files."""
         wanted = set(keys)
-        live_refs = {k: v for k, v in self._refs.items() if k in wanted and (k in self._loaded or v[1].exists())}
+        live_refs = {
+            k: v for k, v in self._refs.items() if k in wanted and (k in self._loaded or value.fs_path(v[1]).exists())
+        }
         loaded = {k: entry for k, entry in self._loaded.items() if k in wanted}
         return _LazyCache(
             live_refs,
@@ -503,7 +511,7 @@ class DiskCache(MutableMapping[str, Entry]):
         except (OSError, ValueError):
             return None
         blob_path = self._blobs_dir / f"{blob_sha}.npz"
-        if not blob_path.is_file():
+        if not value.fs_path(blob_path).is_file():
             return None
         return blob_sha, blob_path
 
@@ -542,7 +550,7 @@ class DiskCache(MutableMapping[str, Entry]):
 
     def _invalidate(self, key: str) -> None:
         try:
-            (self._refs_dir / f"{key}.ref").unlink(missing_ok=True)
+            value.fs_path(self._refs_dir / f"{key}.ref").unlink(missing_ok=True)
         except OSError:
             # A read-only cache may still contain the superseded value.
             self._invalid_refs.add(key)
@@ -553,8 +561,8 @@ class DiskCache(MutableMapping[str, Entry]):
         safe = _is_safe_key(key)
         if safe and (elapsed_s is None or elapsed_s >= self._min_write_seconds):
             with contextlib.suppress(OSError, TypeError, ValueError):
-                self._blobs_dir.mkdir(parents=True, exist_ok=True)
-                self._refs_dir.mkdir(parents=True, exist_ok=True)
+                value.fs_path(self._blobs_dir).mkdir(parents=True, exist_ok=True)
+                value.fs_path(self._refs_dir).mkdir(parents=True, exist_ok=True)
                 blob_sha = _write_blob_atomic(self._blobs_dir, item)
         should_prune = False
         with self._lock:
@@ -565,7 +573,7 @@ class DiskCache(MutableMapping[str, Entry]):
                 self._invalidate(key)
                 return
             try:
-                blob_size = (self._blobs_dir / f"{blob_sha}.npz").stat().st_size
+                blob_size = value.fs_path(self._blobs_dir / f"{blob_sha}.npz").stat().st_size
                 _publish_ref(self._refs_dir, key, blob_sha)
             except OSError:
                 self._invalidate(key)
@@ -591,7 +599,7 @@ class DiskCache(MutableMapping[str, Entry]):
                 del self._ram[key]
                 removed = True
         if _is_safe_key(key):
-            ref_path = self._refs_dir / f"{key}.ref"
+            ref_path = value.fs_path(self._refs_dir / f"{key}.ref")
             try:
                 ref_path.unlink()
                 removed = True
@@ -601,7 +609,7 @@ class DiskCache(MutableMapping[str, Entry]):
             raise KeyError(key)
 
     def _disk_keys(self) -> list[str]:
-        refs_dir = self._refs_dir
+        refs_dir = value.fs_path(self._refs_dir)
         if not refs_dir.is_dir():
             return []
         return [ref_file.stem for ref_file in refs_dir.glob("*.ref") if self._lookup_disk(ref_file.stem) is not None]
@@ -652,7 +660,7 @@ class DiskCache(MutableMapping[str, Entry]):
     def _blob_sizes(blobs_dir: Path) -> tuple[dict[str, int], int]:
         sizes: dict[str, int] = {}
         total = 0
-        for blob_file in blobs_dir.glob("*.npz"):
+        for blob_file in value.fs_path(blobs_dir).glob("*.npz"):
             with contextlib.suppress(OSError):
                 size = blob_file.stat().st_size
                 sizes[blob_file.stem] = size
@@ -668,8 +676,9 @@ class DiskCache(MutableMapping[str, Entry]):
             grace = self._prune_grace_seconds
             cutoff = now - grace
             stats = _GcStats()
-            cache_dir = self._root / CACHE
-            blobs_dir = self._blobs_dir
+            fs_root = value.fs_path(self._root)
+            cache_dir = fs_root / CACHE
+            blobs_dir = fs_root / BLOBS
             current = _stamp_hash()
             _sweep_tmp(cache_dir / current, cutoff, grace, stats)
             _sweep_tmp(blobs_dir, cutoff, grace, stats)
@@ -678,14 +687,14 @@ class DiskCache(MutableMapping[str, Entry]):
             blob_sizes, total_bytes = self._blob_sizes(blobs_dir)
             if total_bytes > self._max_disk_bytes:
                 _prune_cache(cache_dir, None, cutoff, grace, stats)
-                _prune_blobs(blobs_dir, _referenced_blobs(self._root), cutoff, grace, stats)
+                _prune_blobs(blobs_dir, _referenced_blobs(fs_root), cutoff, grace, stats)
                 blob_sizes, total_bytes = self._blob_sizes(blobs_dir)
                 if total_bytes > self._max_disk_bytes:
                     self._evict_oldest_refs(cache_dir, current, blob_sizes, total_bytes, cutoff)
             else:
                 stamp_age = max(grace, self._stamp_max_age_seconds)
                 _prune_cache(cache_dir, None, now - stamp_age, stamp_age, stats)
-            _prune_blobs(blobs_dir, _referenced_blobs(self._root), cutoff, grace, stats)
+            _prune_blobs(blobs_dir, _referenced_blobs(fs_root), cutoff, grace, stats)
 
     @staticmethod
     def _scan_cache_refs(cache_dir: Path, current: str) -> tuple[dict[str, int], list[tuple[float, Path, str]]]:
@@ -866,8 +875,8 @@ def _write_one_entry(refs_dir: Path, blobs_dir: Path, entries: Mapping[str, Entr
 def _write_entries(refs_dir: Path, blobs_dir: Path, entries: Mapping[str, Entry]) -> None:
     if not entries:
         return
-    blobs_dir.mkdir(parents=True, exist_ok=True)
-    refs_dir.mkdir(parents=True, exist_ok=True)
+    value.fs_path(blobs_dir).mkdir(parents=True, exist_ok=True)
+    value.fs_path(refs_dir).mkdir(parents=True, exist_ok=True)
     for fingerprint in entries:
         _write_one_entry(refs_dir, blobs_dir, entries, fingerprint)
 
@@ -888,7 +897,7 @@ def _recipe_array_refs(recipe: Recipe) -> list[str]:
 
 
 def _load_array(file: Path) -> NDArray[Any]:
-    array: NDArray[Any] = np.load(file, allow_pickle=False)
+    array: NDArray[Any] = np.load(value.fs_path(file), allow_pickle=False)
     verify_array(file.stem, array)
     return array
 
@@ -896,20 +905,21 @@ def _load_array(file: Path) -> NDArray[Any]:
 def write(folder: Path, recipe: Recipe, store: Store, *, store_dir: Path | None = None) -> None:
     """Save a character atomically. Publishes arrays, blobs, and refs strictly before `recipe.json`."""
     recipe_text = format_json(recipe.to_json())
-    root = folder if store_dir is None else store_dir
-    folder.mkdir(parents=True, exist_ok=True)
-    root.mkdir(parents=True, exist_ok=True)
+    fs_folder = value.fs_path(folder)
+    fs_root = fs_folder if store_dir is None else value.fs_path(store_dir)
+    fs_folder.mkdir(parents=True, exist_ok=True)
+    fs_root.mkdir(parents=True, exist_ok=True)
     live_arrays = filter_arrays(store.arrays, recipe)
-    arrays_dir = root / ARRAYS
+    arrays_dir = fs_root / ARRAYS
     if live_arrays:
         arrays_dir.mkdir(exist_ok=True)
         for sha, array in live_arrays.items():
             _publish_array(arrays_dir, sha, array)
-    blobs_dir = root / BLOBS
+    blobs_dir = fs_root / BLOBS
     kept = {sha: store.kept[sha] for sha in local_freezes(recipe.entries).values()}
-    _write_entries(root / KEPT, blobs_dir, kept)
-    _write_entries(root / CACHE / _stamp_hash(), blobs_dir, store.cache)
-    _write_atomic_text(folder / RECIPE, recipe_text)
+    _write_entries(fs_root / KEPT, blobs_dir, kept)
+    _write_entries(fs_root / CACHE / _stamp_hash(), blobs_dir, store.cache)
+    _write_atomic_text(fs_folder / RECIPE, recipe_text)
     if store_dir is None and arrays_dir.is_dir():
         for file in arrays_dir.glob("*.npy"):
             if file.stem not in live_arrays:
@@ -921,17 +931,18 @@ def write(folder: Path, recipe: Recipe, store: Store, *, store_dir: Path | None 
 
 def read(folder: Path, *, store_dir: Path | None = None) -> tuple[Recipe, Store]:
     """Open a saved character. Cache entries of another Kata build stamp are left unread."""
-    root = folder if store_dir is None else store_dir
-    recipe = Recipe.from_json(json.loads((folder / RECIPE).read_text(encoding="utf-8")))
-    arrays_dir = root / ARRAYS
+    fs_folder = value.fs_path(folder)
+    fs_root = fs_folder if store_dir is None else value.fs_path(store_dir)
+    recipe = Recipe.from_json(json.loads((fs_folder / RECIPE).read_text(encoding="utf-8")))
+    arrays_dir = fs_root / ARRAYS
     arrays: dict[str, NDArray[Any]] = {}
     if arrays_dir.is_dir():
         for sha in _recipe_array_refs(recipe):
             file = arrays_dir / f"{sha}.npy"
             if file.is_file():
                 arrays[sha] = _load_array(file)
-    kept = read_kept(root, set(local_freezes(recipe.entries).values()))
-    return recipe, Store(arrays, kept, cache=_LazyCache.from_folder(root / CACHE / _stamp_hash(), root / BLOBS))
+    kept = read_kept(fs_root, set(local_freezes(recipe.entries).values()))
+    return recipe, Store(arrays, kept, cache=_LazyCache.from_folder(fs_root / CACHE / _stamp_hash(), fs_root / BLOBS))
 
 
 @dataclass
@@ -968,11 +979,11 @@ def _resolve_gc_roots(
             raise TypeError(message)
         resolved = [Path(root) for root in roots]
         for root in resolved:
-            if not (root / RECIPE).is_file():
+            if not value.fs_path(root / RECIPE).is_file():
                 message = f"gc root {root} does not contain {RECIPE}"
                 raise ValueError(message)
         return resolved
-    if (store_root / RECIPE).is_file():
+    if value.fs_path(store_root / RECIPE).is_file():
         return [store_root]
     if require_roots:
         message = "include_arrays and include_kept require explicit roots covering all characters sharing this store"
@@ -995,7 +1006,7 @@ def _scan_gc_roots(
         return None, live_kept, live_arrays
     live_fps: set[str] | None = set()
     for root in root_paths:
-        recipe = Recipe.from_json(json.loads((root / RECIPE).read_text(encoding="utf-8")))
+        recipe = Recipe.from_json(json.loads(value.fs_path(root / RECIPE).read_text(encoding="utf-8")))
         live_arrays.update(_recipe_array_refs(recipe))
         if reachable_fingerprints is None:
             live_fps = None
@@ -1172,16 +1183,17 @@ def gc(  # noqa: PLR0913
     store_root = Path(store_or_folder)
     root_paths = _resolve_gc_roots(store_root, roots, require_roots=include_arrays or include_kept)
     live_fps, live_kept, live_arrays = _scan_gc_roots(root_paths, reachable_fingerprints=reachable_fingerprints)
+    fs_store = value.fs_path(store_root)
     cutoff = time.time() - min_age_seconds
     stats = _GcStats()
-    _prune_cache(store_root / CACHE, live_fps, cutoff, min_age_seconds, stats)
-    _sweep_tmp(store_root / KEPT, cutoff, min_age_seconds, stats)
+    _prune_cache(fs_store / CACHE, live_fps, cutoff, min_age_seconds, stats)
+    _sweep_tmp(fs_store / KEPT, cutoff, min_age_seconds, stats)
     if include_kept:
-        _prune_kept(store_root / KEPT, live_kept, cutoff, min_age_seconds, stats)
-    live_blobs = _referenced_blobs(store_root)
-    _sweep_tmp(store_root / BLOBS, cutoff, min_age_seconds, stats)
-    _prune_blobs(store_root / BLOBS, live_blobs, cutoff, min_age_seconds, stats)
-    _sweep_tmp(store_root / ARRAYS, cutoff, min_age_seconds, stats)
+        _prune_kept(fs_store / KEPT, live_kept, cutoff, min_age_seconds, stats)
+    live_blobs = _referenced_blobs(fs_store)
+    _sweep_tmp(fs_store / BLOBS, cutoff, min_age_seconds, stats)
+    _prune_blobs(fs_store / BLOBS, live_blobs, cutoff, min_age_seconds, stats)
+    _sweep_tmp(fs_store / ARRAYS, cutoff, min_age_seconds, stats)
     if include_arrays:
-        _prune_arrays(store_root / ARRAYS, live_arrays, cutoff, min_age_seconds, stats)
+        _prune_arrays(fs_store / ARRAYS, live_arrays, cutoff, min_age_seconds, stats)
     return stats.to_dict()

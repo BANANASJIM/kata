@@ -43,7 +43,9 @@ pub fn rotated_frame(frame: RmfFrame, twist_deg: f32) -> (DVec3, DVec3, DVec3) {
     if angle.abs() <= 1e-12 {
         return (frame.tangent, frame.normal, frame.binormal);
     }
-    let q = DQuat::from_axis_angle(frame.tangent, angle);
+    let (sin_half, cos_half) = pxfm::f_sincos(0.5 * angle);
+    let axis = frame.tangent * sin_half;
+    let q = DQuat::from_xyzw(axis.x, axis.y, axis.z, cos_half);
     let r = (q * frame.normal).normalize();
     let s = r.cross(frame.tangent).normalize();
     (frame.tangent, r, s)

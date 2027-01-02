@@ -636,7 +636,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                     let after = segment.cross(span);
                     let cosine = before.normalize_or_zero().dot(after.normalize_or_zero());
                     if cosine <= 0.0 {
-                        let turn = cosine.clamp(-1.0, 1.0).acos().to_degrees();
+                        let turn = pxfm::f_acos(cosine.clamp(-1.0, 1.0)).to_degrees();
                         return Err(error(format!(
                             "section twists {turn:.1} degrees since station {}, check for swapped edges or add intermediate stations",
                             i - 1

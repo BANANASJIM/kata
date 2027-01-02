@@ -208,7 +208,7 @@ impl PartingLayout {
         let frame = self.frame(tau);
         let offset = root.station.pos - self.curve.sample(tau).pos;
         let (along, right) = (offset.dot(frame.tangent), offset.dot(frame.right));
-        let around = |sine: f64, cosine: f64| self.cap * (sine.max(0.0).atan2(cosine) / PI);
+        let around = |sine: f64, cosine: f64| self.cap * (pxfm::f_atan2(sine.max(0.0), cosine) / PI);
         let chi = if tau >= 1.0 && along > 0.0 {
             1.0 + around(along, right)
         } else if tau <= 0.0 && along < 0.0 {
@@ -235,9 +235,10 @@ impl PartingLayout {
             (0.0, PI + PI * (chi - 2.0 - self.cap) / self.cap)
         };
         let frame = self.frame(tau);
+        let (sin_a, cos_a) = pxfm::f_sincos(angle);
         Foot {
             tau,
-            away: frame.right * angle.cos() + frame.tangent * angle.sin(),
+            away: frame.right * cos_a + frame.tangent * sin_a,
         }
     }
 

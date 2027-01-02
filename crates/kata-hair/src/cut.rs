@@ -147,7 +147,7 @@ pub fn draw_back(
     };
     for ring in rings.iter().filter(|ring| ring.v > from) {
         let down = (ring.v - from) / (last - from);
-        let felt = down.powf(felt_pow);
+        let felt = pxfm::f_pow(down, felt_pow);
         // The columns are in place before the strand reaches down to the deepest corner, so none bridges a hollow.
         let aside = step(0.0, 1.0 - 1.0 / felt_depths, down);
         for (j, &id) in ring.points.iter().enumerate() {
@@ -346,7 +346,7 @@ pub fn draw_back_feathered(
         } else {
             0.0
         };
-        let felt = down_cut.powf(felt_pow);
+        let felt = pxfm::f_pow(down_cut, felt_pow);
         let aside = if in_cut {
             step(0.0, 1.0 - 1.0 / felt_depths, down_cut)
         } else {

@@ -416,7 +416,7 @@ fn vertex_turn_angles(points: &[DVec3]) -> Vec<f64> {
     for i in 0..(n - 1) {
         if let Some(dir) = (points[i + 1] - points[i]).try_normalize() {
             if let Some(prev) = prev_dir {
-                turns[i] = prev.dot(dir).clamp(-1.0, 1.0).acos();
+                turns[i] = pxfm::f_acos(prev.dot(dir).clamp(-1.0, 1.0));
             }
             prev_dir = Some(dir);
         }
@@ -647,7 +647,7 @@ fn refine_spline_params_by_turn(
         for e in 0..(n - 1) {
             if let Some(dir) = (pts[e + 1] - pts[e]).try_normalize() {
                 if let Some((pe, pdir)) = prev_edge
-                    && pdir.dot(dir).clamp(-1.0, 1.0).acos() > max_turn_rad
+                    && pxfm::f_acos(pdir.dot(dir).clamp(-1.0, 1.0)) > max_turn_rad
                 {
                     for flag in &mut split_span[pe..=e] {
                         *flag = true;

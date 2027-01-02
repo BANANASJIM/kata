@@ -8,7 +8,7 @@
 #include <limits>
 #include <stdexcept>
 #include <set>
-#include <unistd.h>
+#include <string_view>
 
 #include <stark>
 
@@ -17,7 +17,44 @@
 #include "slides.h"
 #include "sweep.h"
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace {
+#ifdef _WIN32
+bool contain_compilers() {
+    // The helper owns the only handle. Windows closes it even when a timeout terminates the helper.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    return job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) &&
+           AssignProcessToJobObject(job, GetCurrentProcess());
+}
+#endif
+
+// Reserve stdout for the binary reply before sending Stark's logs to stderr.
+std::FILE* reply_pipe() {
+#ifdef _WIN32
+    const int reply = _dup(_fileno(stdout));
+    if (reply == -1 || _setmode(_fileno(stdin), _O_BINARY) == -1 || _setmode(reply, _O_BINARY) == -1 ||
+        _dup2(_fileno(stderr), _fileno(stdout)) == -1) {
+        return nullptr;
+    }
+    return _fdopen(reply, "wb");
+#else
+    const int reply = dup(STDOUT_FILENO);
+    if (reply == -1 || dup2(STDERR_FILENO, STDOUT_FILENO) == -1) {
+        return nullptr;
+    }
+    return fdopen(reply, "wb");
+#endif
+}
+
 int invalid_request(const std::exception& error) {
     std::cerr << "kata-stark: " << error.what() << std::endl;
     return 2;
@@ -247,10 +284,23 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
 }
 } // namespace
 
-int main() {
-    // Keep the real stdout for the reply and send everything Stark prints to stderr.
-    std::FILE* reply_stream = fdopen(dup(STDOUT_FILENO), "wb");
-    dup2(STDERR_FILENO, STDOUT_FILENO);
+int main(int argc, char** argv) {
+#ifdef _WIN32
+    if (!contain_compilers()) {
+        const auto error = GetLastError();
+        std::cerr << "Cannot contain the solver's compiler processes. Win32 error " << error << std::endl;
+        return 1;
+    }
+#endif
+    if (argc == 2 && std::string_view(argv[1]) == "--rebuild") {
+        // SymX rebuilds a group as a unit. Windows cannot replace any DLL already loaded from that group.
+        symx::enable_load_compiled(false);
+    }
+    std::FILE* reply_stream = reply_pipe();
+    if (!reply_stream) {
+        std::perror("Cannot open Stark's binary pipes");
+        return 1;
+    }
 
     kata::Request r;
     try {

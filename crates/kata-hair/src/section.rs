@@ -237,7 +237,7 @@ fn validate_custom_polygon(pts: &[[f64; 2]], closed: bool) -> Result<(), String>
     for i in 0..edge_count {
         let p0 = pts[i];
         let p1 = pts[(i + 1) % count];
-        if (p1[0] - p0[0]).hypot(p1[1] - p0[1]) <= 1e-9 {
+        if pxfm::f_hypot(p1[0] - p0[0], p1[1] - p0[1]) <= 1e-9 {
             return Err("custom section contains duplicate or zero-length adjacent vertices".into());
         }
     }
@@ -638,7 +638,7 @@ impl SectionProfile {
         for i in 0..right_edge {
             let dx = flagged[i + 1].0[0] - flagged[i].0[0];
             let dy = flagged[i + 1].0[1] - flagged[i].0[1];
-            outer_arc[i + 1] = outer_arc[i] + dx.hypot(dy);
+            outer_arc[i + 1] = outer_arc[i] + pxfm::f_hypot(dx, dy);
         }
         let outer_total = outer_arc[right_edge];
         #[allow(clippy::cast_precision_loss)]
@@ -655,7 +655,7 @@ impl SectionProfile {
             for k in 0..inner_steps {
                 let a = flagged[(right_edge + k) % n].0;
                 let b = flagged[(right_edge + k + 1) % n].0;
-                inner_arc[k + 1] = inner_arc[k] + (b[0] - a[0]).hypot(b[1] - a[1]);
+                inner_arc[k + 1] = inner_arc[k] + pxfm::f_hypot(b[0] - a[0], b[1] - a[1]);
             }
             let inner_total = inner_arc[inner_steps];
             #[allow(clippy::cast_precision_loss)]

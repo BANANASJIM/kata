@@ -21,6 +21,7 @@ kata-image.workspace = true
 gltf.workspace = true
 meshopt.workspace = true
 parry3d.workspace = true
+pxfm.workspace = true
 rayon.workspace = true
 robust.workspace = true
 spade = "2.15.1"

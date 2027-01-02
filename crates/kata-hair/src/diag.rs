@@ -11,7 +11,7 @@ use crate::report::{Extreme, SweepDiagnostics, Zone, ZoneFold};
 use crate::sweep::SweepContext;
 
 fn angle_deg(a: DVec3, b: DVec3) -> f64 {
-    a.cross(b).length().atan2(a.dot(b)).to_degrees()
+    pxfm::f_atan2(a.cross(b).length(), a.dot(b)).to_degrees()
 }
 
 /// The seam or fork that a transition face opens, by index into the report's records.

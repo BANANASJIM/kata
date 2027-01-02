@@ -12,6 +12,7 @@ categories.workspace = true
 [dependencies]
 kata-model.workspace = true
 glam.workspace = true
+pxfm.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 kata-lib.workspace = true

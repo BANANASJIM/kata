@@ -29,5 +29,6 @@ out/
 dist/
 python/kata/*.so
 python/kata/*.pyd
+python/kata/*.pdb
 node_modules/
 .cache/

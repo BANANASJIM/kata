@@ -73,9 +73,9 @@ test-rs-changed = "python tools/dev/affected_tests.py --native $(git merge-base 
 test-core = { cmd = "pytest -q -n auto tests", depends-on = ["develop"] }
 lint-toml = { cmd = "taplo fmt --check && taplo lint", env = { RUST_LOG = "warn" } }
 lint-spelling = "typos . .agents"
-lint-md = "markdownlint-cli2 '**/*.md'"
+lint-md = "node tools/dev/markdownlint.mjs '**/*.md'"
 lint-actions = "actionlint"
-lint-json = """git ls-files -z '*.json' | xargs -0 python -c 'import json, sys; [json.load(open(f, encoding="utf-8")) for f in sys.argv[1:]]'"""
+lint-json = """python -c 'import json, subprocess; [json.load(open(f, encoding="utf-8")) for f in subprocess.check_output(["git", "ls-files", "-z", "*.json"]).decode().split(chr(0)) if f]'"""
 lint-extra = { depends-on = ["lint-toml", "lint-spelling", "lint-md", "lint-actions", "lint-json"] }
 lint-board = "biome ci"
 fmt-cpp = { cmd = "clang-format {{ mode }} crates/kata-stark/cpp/*.cpp crates/kata-stark/cpp/*.h crates/kata-geodesic/cpp/*.cpp crates/kata-geodesic/cpp/*.h crates/kata-dembones/cpp/*.cpp", args = [

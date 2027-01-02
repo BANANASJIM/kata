@@ -110,12 +110,13 @@ const SCALP_POINTS: u32 = 12;
 
 /// A guide that follows the scalp sphere from `root_deg` to 95 degrees, then hangs straight down.
 fn scalp_guide(azimuth_deg: f64, side: f64, root_deg: f64, scalp_points: u32) -> Vec<(DVec3, DVec3)> {
-    let azimuth = azimuth_deg.to_radians();
-    let outward = DVec3::new(side * azimuth.sin(), 0.0, -azimuth.cos());
+    let (sin_az, cos_az) = pxfm::f_sincos(azimuth_deg.to_radians());
+    let outward = DVec3::new(side * sin_az, 0.0, -cos_az);
     let mut points: Vec<_> = (0..scalp_points)
         .map(|i| {
             let theta = (root_deg + (95.0 - root_deg) * f64::from(i) / f64::from(scalp_points - 1)).to_radians();
-            let radial = DVec3::Y * theta.cos() + outward * theta.sin();
+            let (sin_th, cos_th) = pxfm::f_sincos(theta);
+            let radial = DVec3::Y * cos_th + outward * sin_th;
             (radial * RADIUS, radial)
         })
         .collect();
@@ -160,8 +161,14 @@ pub fn seam(half: f64, points: u32) -> Mesh {
 
 /// A trunk that bends by `bend_deg` and twists by `twist_deg` before it splits along the twisted width.
 fn fork(lateral: &[f64], bend_deg: f64, twist_deg: f64) -> Mesh {
-    let heading = |deg: f64| DVec3::new(0.0, -deg.to_radians().cos(), deg.to_radians().sin());
-    let outward = |deg: f64| DVec3::new(0.0, deg.to_radians().sin(), deg.to_radians().cos());
+    let heading = |deg: f64| {
+        let (s, c) = pxfm::f_sincos(deg.to_radians());
+        DVec3::new(0.0, -c, s)
+    };
+    let outward = |deg: f64| {
+        let (s, c) = pxfm::f_sincos(deg.to_radians());
+        DVec3::new(0.0, s, c)
+    };
     let mut position = DVec3::new(0.0, 0.30, 0.0);
     let lean = DVec3::Z * (0.004 / 3.0);
     let mut trunk = vec![(position, outward(0.0))];
@@ -174,8 +181,9 @@ fn fork(lateral: &[f64], bend_deg: f64, twist_deg: f64) -> Mesh {
     let mut curves = Curves::default();
     curves.push(None, &trunk, 0.05, 0.00852, &twists);
     let (down, normal, turn) = (heading(bend_deg), outward(bend_deg), twist_deg.to_radians());
-    let across = DVec3::X * turn.cos() + normal * turn.sin();
-    let out = normal * turn.cos() - DVec3::X * turn.sin();
+    let (sin_t, cos_t) = pxfm::f_sincos(turn);
+    let across = DVec3::X * cos_t + normal * sin_t;
+    let out = normal * cos_t - DVec3::X * sin_t;
     for &x in lateral {
         let child: Vec<_> = [(0.25, 0.030, 0.002), (0.70, 0.075, 0.004), (1.0, 0.120, 0.006)]
             .into_iter()

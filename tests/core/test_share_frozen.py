@@ -694,3 +694,20 @@ def test_reshared_use_warns_for_nested_changes(tmp_path: Path) -> None:
         top = kata.Character(lib).use(wrapped, id="top")
     assert len(top.warnings) == 1
     assert toy.xs(top.unfreeze("top/in/sim")["M"]) == [19, 29]
+
+
+def test_frozen_share_and_save_work_under_deep_paths(tmp_path: Path) -> None:
+    deep = tmp_path / ("a" * 70) / ("b" * 70) / ("c" * 70)
+    try:
+        lib = toy.library(deep / "library")
+        part = lib.add("part", toy.points(1, 2), kind="geometry", **toy.ABOUT)
+        char = kata.Character(lib, cache=deep / "cache").apply(load, "M", id="base", value=part)
+        char = char.apply(sim_bake, "M", id="sim", offset=1.0).freeze("sim")
+        shared = char.share("deep_frozen", include_frozen=True, **toy.ABOUT)
+        saved = deep / "saved_character"
+        kata.save(kata.Character(lib, cache=deep / "cache").use(shared, id="u"), saved)
+        reopened = kata.open(saved, toy.library(deep / "library"), cache=False)
+        assert toy.xs(reopened["M"]) == [2.0, 3.0]
+        assert kata.gc(saved, library=lib)["removed_blobs"] == 0
+    finally:
+        shutil.rmtree(core_value.fs_path(deep), ignore_errors=True)

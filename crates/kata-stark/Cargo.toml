@@ -12,10 +12,12 @@ build = "build.rs"
 
 [dependencies]
 kata-physics.workspace = true
-rustix = { version = "1.1", features = ["process", "std"] }
 serde.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["process", "std"] }
 
 [dev-dependencies]
 serde_json.workspace = true

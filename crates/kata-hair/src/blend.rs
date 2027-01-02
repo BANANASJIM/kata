@@ -21,7 +21,7 @@ pub fn interval_share(from: f64, to: f64, at: f64) -> f64 {
 
 #[inline]
 pub fn cosine_flute_weight(x_norm: f64) -> f64 {
-    f64::midpoint(1.0, (std::f64::consts::PI * x_norm.clamp(-1.0, 1.0)).cos())
+    f64::midpoint(1.0, pxfm::f_cos(std::f64::consts::PI * x_norm.clamp(-1.0, 1.0)))
 }
 
 /// Evaluates a normal-projected cubic Hermite dome arc between `(p_a, n_a)` and `(p_b, n_b)` at `t in [0, 1]`.

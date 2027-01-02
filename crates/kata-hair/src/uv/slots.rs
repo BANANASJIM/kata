@@ -111,9 +111,9 @@ fn pack_atlas_rows_area(
     let log_wa_mean: f64 = clamped
         .iter()
         .zip(phys_aspects)
-        .map(|(&w, &ar)| (w / total_w) * (w * ar.max(0.5)).ln())
+        .map(|(&w, &ar)| (w / total_w) * pxfm::f_log(w * ar.max(0.5)))
         .sum();
-    let rows_area = ((total_w / u_span) / log_wa_mean.exp()).max(1.0).sqrt();
+    let rows_area = ((total_w / u_span) / pxfm::f_exp(log_wa_mean)).max(1.0).sqrt();
     let mean_ar = (phys_aspects.iter().sum::<f64>() / (n as f64)).max(0.5);
     let rows_count = ((n as f64) / (u_span * mean_ar)).max(1.0).sqrt();
     let rows = (rows_area.max(rows_count).round() as usize).clamp(1, n);
