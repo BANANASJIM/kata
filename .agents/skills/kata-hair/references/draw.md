@@ -113,7 +113,8 @@ braid_mesh, cards_report = hair.hair_cards(strands)
 
 ## Lay out a row
 
-Start with two lines running across the flow, in matching directions. Give XYZ points in metres, a fitted curve,
+Use `surface_trace_guides` for the path between crosswise lines. Use `surface_grid_curves` when a grid already
+defines the surface of a garment or ribbon. Start with two lines running across the flow, in matching directions. Give XYZ points in metres, a fitted curve,
 a single point or a line name on the support. If the head has no named hairline, pick a few points with
 `Picture.points_at`. A rough line read from an image works. Give a third line at the widest place if the shape
 matters more than following the support.
@@ -121,10 +122,11 @@ matters more than following the support.
 ```python
 from kata.algorithms import hair, surface
 
-part = [[0, .197, .008], [0, .21, -.04], [0, .19, -.078]]
+part = [[0, .205, .008], [0, .214, -.04], [0, .202, -.078]]
+crown = [[.055, .19, .034], [.072, .182, -.037], [.048, .177, -.094], [0, .173, -.116]]
 widest = [[.086, .115, .044], [.104, .116, -.037], [.07, .112, -.107], [0, .105, -.14]]
 hem = [[.075, .043, .041], [.093, .008, -.03], [.048, .021, -.085], [0, .035, -.104]]
-rows = {"back.L": dict(start=part, through=[widest], end=hem, count=7,
+rows = {"back.L": dict(start=part, through=[crown, widest], end=hem, count=7,
                        widths=[2, 1, 3, 1, 2, 3, 1], over="next", width_overlap=1.3, asymmetry=.15)}
 c = c.apply(surface.surface_trace_guides, "lines", id="trace", surface=kata.Live("head/skin"), rows=rows, mirror=True)
 c = c.apply(hair.hair_sheet, "hair/rows", id="loft", rails=kata.Live("lines"), pairs="named")
@@ -133,8 +135,11 @@ c = c.revise("trace", rows={"back.L": dict(rows["back.L"], count=9)})
 
 - For a smooth run, omit `over` and `width_overlap`. `split_u` sets where each seam opens. The free ends narrow in
   width and thickness together. To keep a cut edge, give `split_u=1` and `tip="blunt_cap"`.
-- For overlapping strips, use `over="next"` or `"previous"` to keep the same order after a count change.
+- For overlapping strips, use `over="next"` or `"previous"` to tilt each strip over its neighbour. The order survives a count change.
+  The tilt stays local, including around a closed hem. Use `accents=False` to give all crests the same relative rise.
 - Without `through`, use `smooth_radius_m` on the trace step to soften small bumps on the support. In a row,
   set `lift_profile` in metres and `detach_u` where it should leave the support.
 - Inspect the parting from above and the joins from below. Vary spacing, release and thickness before adding fine
   strands. Keep changes on the named guides so the live loft follows them.
+- Edit a shared edge once with `shape.offset` on the lines slot before lofting. For example,
+  `shape.offset(rails, ids="back/edge/3", delta=[0, 0, .001], frame="world")` moves both neighbours.

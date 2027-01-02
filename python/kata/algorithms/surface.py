@@ -3079,6 +3079,7 @@ class RowSpec(TypedDict, total=False):
     through: Sequence[Boundary]
     asymmetry: UnitInterval
     width_overlap: Positive
+    accents: bool
     taper_from: Annotated[float, Range(ge=0, lt=1)]
     over: Literal["next", "previous"] | Sequence[tuple[int | str, int | str]]
 
@@ -3108,6 +3109,16 @@ def _resolve_rows(surface: Geometry, rows: Mapping[str, RowSpec], *, mirror: boo
     for name, row in rows.items():
         if not all(k in row for k in ("start", "end", "count")):
             message = f"{name} needs start, end and count"
+            raise ValueError(message)
+        if unknown := row.keys() - RowSpec.__annotations__.keys():
+            message = f"{name}: unknown row fields {sorted(unknown)}. See kata.spec('RowSpec')"
+            raise ValueError(message)
+        over = row.get("over")
+        if isinstance(over, str) and over not in {"next", "previous"}:
+            message = f"{name}.over needs 'next', 'previous' or pairs [above, below], got {over!r}"
+            raise ValueError(message)
+        if "through" in row and len(row["through"]) > 1 and all(np.asarray(x).shape == (_XYZ,) for x in row["through"]):
+            message = f"{name}.through expects a list of lines. Wrap one line as through=[line]"
             raise ValueError(message)
         resolved[name] = {
             k: _boundary(surface, v, f"{name}.{k}") if k in {"start", "end"} else v for k, v in row.items()
@@ -3143,8 +3154,10 @@ def surface_trace_guides(  # noqa: PLR0913
     clearance_m: NonNegative = 0.002,
     obstacles: Sequence[Geometry] = (),
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Lay rows of hair locks, feathers or ribbons between lines, or grow guides from roots along a field.
+    """Lay rows of hair locks, feathers or overlapping pleats between lines, or grow guides from roots.
 
+    For a silhouette drawn in space, start with `rows={"side": dict(start=part, through=[widest], end=hem, count=6)}`.
+    Use `surface_grid_curves` when the strips are already laid out on an existing surface grid.
     Give `rows` instead of `roots` for named left, right and crest paths ready for `hair_sheet(pairs="named")`.
     Each row has `start`, `end` and `count`. Either line can be a named edge region, a curve from `curve_fit`
     (its `curve`), rough XYZ points in metres, one point for a fan, or a ring repeating its first point.
@@ -3161,11 +3174,15 @@ def surface_trace_guides(  # noqa: PLR0913
     spacing by up to that fraction while keeping the same boundaries.
 
     `width_overlap` multiplies the width of independent strips. `over="next"` lays each over the next,
-    `"previous"` reverses it. Or give [above, below] pairs by strip index or row name. Heights accumulate
-    in that order with `clearance_m` between levels. With overlap or ordering, edges are independent by
+    `"previous"` reverses it. Or give [above, below] pairs by strip index or row name. Each strip tilts by
+    `clearance_m` between its rims without stacking the offsets along the row. With overlap or ordering,
+    edges are independent by
     default. Otherwise they share their first half. `taper_from` sets the earliest narrowing along the
     path. Width and thickness taper together to a fine point. `step_m` sets sampling. Rows derive
-    their length and width from the lines. The report gives `end_error_m` by strip name.
+    their length and width from the lines. Choose `accents=False` to turn off automatic relief variation.
+    On overlapping strips `split_u=1` keeps the full width without joining the sides. For a cut hem, use
+    `tip="blunt_cap"` on the loft. It restores the width and thickness before narrowing.
+    The report gives `end_error_m` by strip name.
 
     Trace directed surface-hugging guide curves with lift profile and obstacle clearance.
 
@@ -3223,6 +3240,9 @@ def surface_trace_guides(  # noqa: PLR0913
     >>> report["curves"], curves.whole["deliver"]
     (1, False)
     """
+    if mirror and roots is not None:
+        message = "mirror=True needs named rows, not roots"
+        raise ValueError(message)
     if (roots is None) == (rows is None) or rows == {}:
         message = "Give either roots for independent paths or rows with start, end and count"
         raise ValueError(message)

@@ -46,7 +46,7 @@ def test_named_start_and_fitted_end_release_and_thin_tips() -> None:
     assert len(r["seams"]) == 3
 
 
-def test_through_ignores_surface_lift_and_layer_order_is_cumulative() -> None:
+def test_through_ignores_surface_lift_and_order_only_tilts_the_rims() -> None:
     row = {
         "start": [[0, 0, 0.02], [0.3, 0, 0.02]],
         "through": [[[0, 0.2, 0.12], [0.3, 0.2, 0.12]]],
@@ -61,7 +61,8 @@ def test_through_ignores_surface_lift_and_layer_order_is_cumulative() -> None:
     )
     assert "region/fan.L/edge/1" not in stacked.edge
     peaks = [_path(stacked, f"fan.L/{i}/A")[:, 2].max() for i in range(3)]
-    assert peaks[0] > peaks[1] > peaks[2]
+    np.testing.assert_allclose(peaks, peaks[0])
+    assert _path(stacked, "fan.L/1/B")[:, 2].max() > peaks[1]
     assert not np.isclose(_path(stacked, "fan.R/1/A")[0, 0], -_path(stacked, "fan.L/1/A")[0, 0])
     with pytest.raises(ValueError, match="over forms a cycle"):
         surface.surface_trace_guides(_base(), rows={"fan": dict(row, over=[[0, 1], [1, 0]])})
@@ -108,3 +109,41 @@ def test_staggered_hem_keeps_the_free_section_when_count_changes() -> None:
         assert r["pairs"] == n
         left, right = (_path(g, f"fan/1/{side}") for side in "AB")
         assert (np.diff(np.linalg.norm(left - right, axis=1)[-5:]) < 0).all()
+
+
+def test_an_overlapping_hem_stays_flat_at_either_count() -> None:
+    for count in (4, 24):
+        for split in ({}, {"split_u": 1}):
+            row = dict(
+                start=[[0.05, 0.35, 0], [0.35, 0.35, 0]],
+                end=[[0.05, 0.05, 0], [0.35, 0.05, 0]],
+                count=count,
+                over="next",
+                width_overlap=1.3,
+                lift_profile=[0],
+                **split,
+            )
+            lines, _ = surface.surface_trace_guides(_base(), rows={"skirt": row})
+            skirt, _ = hair.hair_sheet(lines, pairs="named", tip="blunt_cap")
+            p = skirt.point["position"]
+            hem = np.isclose(p[:, 1], 0.05)
+            assert np.ptp(p[hem, 0]) > 0.30
+            assert np.ptp(_path(lines, "skirt/0/A")[:, 2]) < 0.0021
+            assert np.ptp(_path(lines, f"skirt/{count - 1}/B")[:, 2]) < 0.0021
+
+
+def test_off_surface_depth_and_mistakes_name_the_fix() -> None:
+    row: dict[str, Any] = {"start": [[0.1, 0.1, 0], [0.3, 0.1, 0]], "end": [[0.1, 0.3, 0], [0.3, 0.3, 0]], "count": 4}
+    line = [[0.1, 0.2, -0.031], [0.3, 0.2, -0.031]]
+    _, r = surface.surface_trace_guides(_base(), rows={"band": dict(row, through=[line])})
+    assert any("band/0" in w and "31." in w for w in r["warnings"])
+    mistakes: list[tuple[dict[str, Any], str]] = [
+        ({"over": "left"}, "over"),
+        ({"through": line}, "through"),
+        ({"end": row["end"][::-1]}, "direction"),
+    ]
+    for edit, fragment in mistakes:
+        with pytest.raises(ValueError, match=fragment):
+            surface.surface_trace_guides(_base(), rows={"band": dict(row, **edit)})
+    with pytest.raises(ValueError, match="mirror"):
+        surface.surface_trace_guides(_base(), roots=[[0, 0, 0]], mirror=True)

@@ -849,7 +849,10 @@ def _named_sheet(
 ) -> tuple[Geometry, dict[str, Any]]:
     names, paths = sheet.paths(rails.edge)
     links = rails.edge["point"]
-    pos, shared = sheet.seams(names, paths, links, rails.point["position"], grooves)
+    positions = rails.point["position"]
+    if spec["tip"] == "blunt_cap" and "curve_uncut_offset" in rails.point:
+        positions = positions + rails.point["curve_uncut_offset"]
+    pos, shared = sheet.seams(names, paths, links, positions, grooves)
     points, edges = sheet.expand({**rails.point, "position": pos}, rails.edge, paths)
     groups = [[f"{name}/{side}" for side in "ABT"] for name in names]
     counts = [len(paths[group[0]]) + 1 for group in groups]
