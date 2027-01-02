@@ -254,6 +254,7 @@
   "keep the hair clip seated on the head": ["layer.layer_seat"],
   "brow": ["layer.layer_strip", "face.brow_rig"],
   "draw eyelashes and eyeliner geometry": ["layer.layer_strip"],
+  "draw a trim strip on the back of the jacket": ["layer.layer_strip"],
   "eyebrow": ["layer.layer_strip", "face.brow_rig"],
   "eyelash": ["layer.layer_strip"],
   "make the eyebrows move with the face": ["layer.layer_transfer", "skin.transfer_weights"],
