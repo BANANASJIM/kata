@@ -258,8 +258,6 @@ def test_usd_keeps_all_pose_drivers_of_rig_body(tmp_path: Path) -> None:
             np.testing.assert_array_equal(restored.arrays[key], arr, strict=True)
     turns: Turns = {"upper_arm.L": {"z": 60}, "thigh.L": {"x": -60}}
     before = shape_of(kata.posed(c, turns=turns)).point["position"]
-    after = back["part/body_skin"]
-    assert isinstance(after, kata.Geometry)
     after_posed = kata.posed(back, turns=turns)["part/body_skin"]
     assert isinstance(after_posed, kata.Geometry)
     np.testing.assert_allclose(after_posed.point["position"], before, atol=1e-5)

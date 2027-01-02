@@ -690,7 +690,7 @@ def export_usd(  # noqa: PLR0913
     Preserves quads, edge/corner creases, `kata:*` primvars, `UsdSkel`, and MaterialX `open_pbr_surface`.
     The Skeleton prim stores non-default scale inheritance and follow links, plus `mapping`, `drivers`, and every
     `pose_driver` slot (including fitted pose driver arrays) as custom `kata:*` attributes. Explicit arguments override
-    the `mapping` and `drivers` slots.
+    the `mapping` and `drivers` slots; `spring_bones` is recorded as omitted in `report["losses"]` when supplied.
     Kata reads this data back. Other USD consumers need their own support to evaluate it.
     Faceless edge-curve geometries (`len(face["size"]) == 0` with `edge["point"]`) export as linear
     `UsdGeom.BasisCurves` with `widths`, `curve_normal`, `point["curve_*"]` vertex primvars, `edge["curve_*"]`

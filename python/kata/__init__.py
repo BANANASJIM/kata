@@ -1425,6 +1425,21 @@ _EXPORT_OPTIONS: dict[str, frozenset[str]] = {
 }
 
 
+def _reject_unused_export_options(format_name: str | Path, kind: str, given: Mapping[str, Any]) -> None:
+    allowed = _EXPORT_OPTIONS[kind]
+    if bad := sorted(name for name, val in given.items() if val is not None and name not in allowed):
+        if "path" in bad:
+            target = "each XML document in the returned dict" if kind == "mtlx" else "the returned bytes"
+            hint = f" Only USD exports write to path; write {target} directly."
+        else:
+            hint = ""
+        message = (
+            f"option(s) {', '.join(bad)} are not supported for {format_name!r} export "
+            f"(supported: {', '.join(sorted(allowed))}).{hint}"
+        )
+        raise ValueError(message)
+
+
 @overload
 def export(
     target: Character | Mapping[str, Value],
@@ -1498,23 +1513,12 @@ def export(  # noqa: PLR0913
 ) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
     """Export a character to a file for a game engine, Blender or a VRM app: glTF, VRM, USD or MaterialX.
 
-    Dispatches to `export_glb` (`'gltf'`), `export_vrm` (`'vrm1'` or a profile `Path`), `export_mtlx` (`'mtlx'`), or
-    `export_usd` (`'usd'`, `'usda'`, `'usdc'`, `'usdz'`). Only options accepted by the chosen format may be passed;
-    `path` writes to disk only for USD formats (glTF/VRM return bytes and MaterialX returns `{name: xml}`).
+    Dispatches to `export_glb` (`'gltf'`), `export_vrm` (`'vrm1'` or a VRM profile JSON `Path`), `export_mtlx`
+    (`'mtlx'`), or `export_usd` (`'usd'`, `'usda'`, `'usdc'`, `'usdz'`). Only options accepted by the chosen format
+    may be passed (`None` uses that format's default: `normals='transform'`, `shading_normals='bake_to_normal'`,
+    `look_at='auto'`, `include_non_deliver=False`). Only USD formats write to `path`; glTF/VRM return bytes and
+    MaterialX returns `{name: xml}`.
     """
-    if format == "vrm1" or isinstance(format, Path):
-        kind = "vrm1"
-    elif format in ("gltf", "mtlx"):
-        kind = format
-    elif format in ("usd", "usda", "usdc", "usdz"):
-        kind = "usd"
-    else:
-        message = (
-            f"unknown export format {format!r}; "
-            "expected 'gltf', 'vrm1', 'mtlx', 'usd', 'usda', 'usdc', 'usdz', or a profile Path"
-        )
-        raise ValueError(message)
-
     given = {
         "mapping": mapping,
         "drivers": drivers,
@@ -1530,24 +1534,11 @@ def export(  # noqa: PLR0913
         "first_person": first_person,
         "include_non_deliver": include_non_deliver,
     }
-    allowed = _EXPORT_OPTIONS[kind]
-    if bad := sorted(name for name, val in given.items() if val is not None and name not in allowed):
-        hint = (
-            " Only USD exports write to path; write the returned bytes (or mtlx documents) directly."
-            if "path" in bad
-            else ""
-        )
-        message = (
-            f"option(s) {', '.join(bad)} are not supported for {format!r} export "
-            f"(supported: {', '.join(sorted(allowed))}).{hint}"
-        )
-        raise ValueError(message)
-
-    values, origin = _values(target), _origin(target)
-    if kind == "vrm1":
+    if format == "vrm1" or isinstance(format, Path):
+        _reject_unused_export_options(format, "vrm1", given)
         return io_export.export_vrm(
-            values,
-            origin=origin,
+            _values(target),
+            origin=_origin(target),
             meta=meta or {},
             mapping=mapping,
             drivers=drivers,
@@ -1560,21 +1551,24 @@ def export(  # noqa: PLR0913
             look_at_ranges=look_at_ranges,
             first_person=first_person,
         )
-    if kind == "gltf":
+    if format == "gltf":
+        _reject_unused_export_options(format, "gltf", given)
         return io_export.export_glb(
-            values,
-            origin=origin,
+            _values(target),
+            origin=_origin(target),
             mapping=mapping,
             drivers=drivers,
             spring_bones=spring_bones,
             shading_normals="bake_to_normal" if shading_normals is None else shading_normals,
         )
-    if kind == "mtlx":
-        return io_export.export_mtlx(values, origin=origin, image_files=image_files)
+    if format == "mtlx":
+        _reject_unused_export_options(format, "mtlx", given)
+        return io_export.export_mtlx(_values(target), origin=_origin(target), image_files=image_files)
     if format in ("usd", "usda", "usdc", "usdz"):
+        _reject_unused_export_options(format, "usd", given)
         return io_export.export_usd(
-            values,
-            origin=origin,
+            _values(target),
+            origin=_origin(target),
             path=path,
             format=format,
             image_files=image_files,

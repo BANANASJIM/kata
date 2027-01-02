@@ -3485,9 +3485,28 @@ def test_export_path_error_explains_writing_returned_output(tmp_path: Path) -> N
     tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     out = tmp_path / "never_created.glb"
     options: dict[str, Any] = {"path": out}
-    with pytest.raises(ValueError, match=r"path.*USD"):
+    with pytest.raises(ValueError, match=r"path.*Only USD.*the returned bytes") as glb_err:
         kata.export({"part/tri": tri}, "gltf", **options)
+    assert "XML" not in str(glb_err.value)
     assert not out.exists()
+
+    mtlx_out = tmp_path / "never_created.mtlx"
+    mtlx_options: dict[str, Any] = {"path": mtlx_out}
+    with pytest.raises(ValueError, match=r"path.*Only USD.*XML document in the returned dict"):
+        kata.export({"part/tri": tri}, "mtlx", **mtlx_options)
+    assert not mtlx_out.exists()
+
+
+def test_export_profile_path_rejects_unsupported_options(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    out = tmp_path / "never_created.vrm"
+    with_path: dict[str, Any] = {"meta": META, "path": out}
+    with pytest.raises(ValueError, match=r"path.*the returned bytes"):
+        kata.export(values, VRM1_PROFILE, **with_path)
+    assert not out.exists()
+    with_deliver: dict[str, Any] = {"meta": META, "include_non_deliver": True}
+    with pytest.raises(ValueError, match="include_non_deliver"):
+        kata.export(values, VRM1_PROFILE, **with_deliver)
 
 
 def test_export_unknown_format_reports_format_before_options() -> None:

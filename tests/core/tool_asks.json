@@ -193,6 +193,7 @@
   "save materials as mtlx": ["kata.export_mtlx", "kata.export"],
   "convert glb to usd": ["kata.export_usd", "kata.io.external.read"],
   "export curves": ["kata.export_usd"],
+  "export rig with pose drivers to usd": ["kata.export_usd", "kata.export"],
   "export usd": ["kata.export_usd", "kata.export"],
   "usdz for apple quick look": ["kata.export_usd", "kata.export"],
   "export an avatar for VRChat": ["kata.export_vrm", "kata.export_glb"],

@@ -75,6 +75,21 @@ def _write_table(
             attr.SetCustomDataByKey("kata:name", name)
 
 
+def _reject_json_constant(token: str) -> Any:
+    message = f"non-finite JSON constant {token!r}"
+    raise ValueError(message)
+
+
+def _check_pose_driver_slot(slot: object) -> str:
+    if not isinstance(slot, str) or not slot:
+        message = f"invalid kata:name {slot!r}"
+        raise ValueError(message)
+    if slot in _RESERVED_SLOTS or slot.startswith(_RESERVED_PREFIXES):
+        message = f"reserved slot name {slot!r}"
+        raise ValueError(message)
+    return slot
+
+
 def write_kinematics(
     pxr: PxrModules, prim: Any, rig: Mapping[str, Any], order: list[int], old_to_new: list[int]
 ) -> None:
@@ -92,6 +107,8 @@ def write_kinematics(
         if key in rig:
             _write_table(pxr, prim, f"kata:{key}", rig[key])
     if pose_drivers := rig.get("pose_drivers"):
+        for slot in sorted(pose_drivers):
+            _check_pose_driver_slot(slot)
         slot_names = ScopeNamer(pose_drivers)
         for slot in sorted(pose_drivers):
             usd_id = slot_names[slot]
@@ -105,12 +122,12 @@ def write_kinematics(
 
 
 def _read_table(prim: Any, prefix: str, raw: str) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
-    data = json.loads(raw)
+    data = json.loads(raw, parse_constant=_reject_json_constant)
     if not isinstance(data, dict):
         message = "expected a JSON object"
         raise TypeError(message)
     pxr = load_pxr()
-    arrays = {}
+    arrays: dict[str, NDArray[Any]] = {}
     for attr in prim.GetAuthoredPropertiesInNamespace(prefix):
         if attr.GetNamespace() != prefix:
             message = f"{attr.GetName()} has unexpected nested namespace"
@@ -136,6 +153,9 @@ def _read_table(prim: Any, prefix: str, raw: str) -> tuple[dict[str, Any], dict[
         name = attr.GetBaseName() if custom_name is None else custom_name
         array = np.asarray(value)
         _check_array(prefix, name, array)
+        if name in arrays:
+            message = f"{attr.GetName()} duplicates array name {name!r}"
+            raise ValueError(message)
         arrays[name] = array.reshape(tuple(shape))
     return data, arrays
 
@@ -149,17 +169,22 @@ def _pose_driver_slot(prop: Any, pxr: PxrModules, usd_id: str, taken: set[str]) 
         message = "expected a JSON string"
         raise TypeError(message)
     custom_name = prop.GetCustomDataByKey("kata:name")
-    slot = usd_id if custom_name is None else custom_name
-    if not isinstance(slot, str) or not slot:
-        message = f"invalid kata:name {slot!r}"
-        raise ValueError(message)
-    if slot in _RESERVED_SLOTS or slot.startswith(_RESERVED_PREFIXES):
-        message = f"reserved slot name {slot!r}"
-        raise ValueError(message)
+    slot = _check_pose_driver_slot(usd_id if custom_name is None else custom_name)
     if slot in taken:
         message = f"duplicate slot name {slot!r}"
         raise ValueError(message)
     return slot, raw
+
+
+def _read_pose_driver(
+    prim: Any, prop: Any, pxr: PxrModules, usd_id: str, taken: set[str]
+) -> tuple[str, tuple[dict[str, Any], dict[str, NDArray[Any]]]]:
+    slot, raw = _pose_driver_slot(prop, pxr, usd_id, taken)
+    data, arrays = _read_table(prim, f"{_POSE_DRIVERS}:{usd_id}", raw)
+    if data.get("kind") != "pose_driver":
+        message = f"expected kind='pose_driver', got {data.get('kind')!r}"
+        raise ValueError(message)
+    return slot, (data, arrays)
 
 
 def _read_pose_drivers(
@@ -169,8 +194,6 @@ def _read_pose_drivers(
     groups: dict[str, Any | None] = {}
     for prop in prim.GetAuthoredPropertiesInNamespace(_POSE_DRIVERS):
         parts = prop.SplitName()
-        if len(parts) < _POSE_DRIVER_DEPTH:
-            continue
         usd_id = parts[2]
         groups.setdefault(usd_id, None)
         if len(parts) == _POSE_DRIVER_DEPTH:
@@ -183,8 +206,8 @@ def _read_pose_drivers(
             report["losses"].append(f"USD skeleton: dropped invalid {prefix} (missing header attribute)")
             continue
         try:
-            slot, raw = _pose_driver_slot(prop, pxr, usd_id, set(pose_drivers))
-            pose_drivers[slot] = _read_table(prim, prefix, raw)
+            slot, table = _read_pose_driver(prim, prop, pxr, usd_id, set(pose_drivers))
+            pose_drivers[slot] = table
         except (TypeError, ValueError) as err:
             report["losses"].append(f"USD skeleton: dropped invalid {prefix} ({err})")
     return pose_drivers

@@ -13,6 +13,8 @@ from pxr import Sdf, Usd, Vt
 import kata
 from kata import Data, Skeleton
 from kata.algorithms import rig
+from kata.kernels.usd._pxr import load_pxr
+from kata.kernels.usd.kinematics import write_kinematics
 from tests.algorithms.test_pose_driver import _make_helper_rig, _pose_with_helpers
 from tests.io.test_export_usd import _build_out_of_order_rig
 
@@ -413,6 +415,49 @@ def test_usd_roundtrips_multiple_pose_drivers_alongside_joint_rules(
     np.testing.assert_allclose(after.point["position"], before.point["position"], atol=1e-6)
 
 
+def test_usd_explicit_drivers_keeps_pose_driver_slots(tmp_path: Path) -> None:
+    rest = _make_helper_rig()
+    drv, _ = rig.fit_pose_driver(
+        rest,
+        driver_joints=["hinge"],
+        driven_joints=["slide_helper"],
+        morphs=["bend"],
+        samples={"bend": _pose_with_helpers(rest, angle_deg=60, slide_y=0.03, rot_only_deg=0)},
+    )
+    override_rules = {"rot_helper": {"source": "hinge", "weight": 0.5, "roll": "Z"}}
+    values: dict[str, Skeleton | Data] = {
+        "skeleton": rest,
+        "drivers": Data({"rot_helper": {"source": "hinge", "weight": 0.1, "roll": "Z"}}),
+        "rig/arm.L": drv,
+    }
+    out = tmp_path / "explicit_drivers.usdc"
+    _, report = kata.export_usd(values, path=out, drivers=override_rules)
+    assert not report["losses"]
+    back, read = kata.io.external.read(out)
+    assert not read["losses"]
+    assert isinstance(back["drivers"], Data)
+    assert back["drivers"].to_plain() == override_rules
+    assert isinstance(back["rig/arm.L"], Data)
+    assert back["rig/arm.L"].value == drv.value
+
+
+@pytest.mark.parametrize("slot", ["", "part/drv", "image/drv"])
+def test_usd_rejects_reserved_or_empty_pose_driver_slot_on_write(slot: str) -> None:
+    rest = _make_helper_rig()
+    drv = Data({"kind": "pose_driver"})
+    with pytest.raises(ValueError, match=r"(reserved slot name|invalid kata:name)"):
+        kata.export_usd({"skeleton": rest, slot: drv})
+
+
+@pytest.mark.parametrize("slot", ["", "skeleton", "mapping", "drivers", "part/drv", "material/drv", "image/drv"])
+def test_write_kinematics_rejects_reserved_or_empty_pose_driver_slot(slot: str) -> None:
+    pxr = load_pxr()
+    stage = Usd.Stage.CreateInMemory()
+    prim = stage.DefinePrim("/Character/Skeleton", "Skeleton")
+    with pytest.raises(ValueError, match=r"(reserved slot name|invalid kata:name)"):
+        write_kinematics(pxr, prim, {"pose_drivers": {slot: ({"kind": "pose_driver"}, {})}}, [0], [0])
+
+
 def test_usd_reports_dropped_pose_drivers_when_skeleton_absent() -> None:
     rest = _make_helper_rig()
     drv, _ = rig.fit_pose_driver(
@@ -440,10 +485,48 @@ def test_malformed_usd_pose_driver_drops_only_bad_entry(tmp_path: Path) -> None:
 
     stage = Usd.Stage.Open(str(out))
     prim = stage.GetPrimAtPath("/Character/Skeleton")
-    # Bad JSON
+    # Bad JSON and non-finite JSON constants in both drivers and poseDrivers
+    prim.CreateAttribute("kata:drivers", Sdf.ValueTypeNames.String, custom=True).Set('{"x":NaN}')
     prim.CreateAttribute("kata:poseDrivers:bad_json", Sdf.ValueTypeNames.String, custom=True).Set("not-json")
-    # Relationship instead of attribute
+    prim.CreateAttribute("kata:poseDrivers:nan_json", Sdf.ValueTypeNames.String, custom=True).Set(
+        '{"kind":"pose_driver","radius":NaN}'
+    )
+    # Non-string header and non-dict JSON header
+    prim.CreateAttribute("kata:poseDrivers:int_hdr", Sdf.ValueTypeNames.Int, custom=True).Set(7)
+    prim.CreateAttribute("kata:poseDrivers:list_hdr", Sdf.ValueTypeNames.String, custom=True).Set("[1,2]")
+    # Wrong kind in JSON object
+    prim.CreateAttribute("kata:poseDrivers:wrong_kind", Sdf.ValueTypeNames.String, custom=True).Set('{"kind":"other"}')
+    # Relationship instead of attribute, and relationship under a valid header
     prim.CreateRelationship("kata:poseDrivers:bad_rel", custom=True)
+    prim.CreateAttribute("kata:poseDrivers:rel_arr", Sdf.ValueTypeNames.String, custom=True).Set(
+        '{"kind":"pose_driver"}'
+    )
+    prim.CreateRelationship("kata:poseDrivers:rel_arr:badrel", custom=True)
+    # Extra nested namespace under poseDrivers
+    prim.CreateAttribute("kata:poseDrivers:deep_ns", Sdf.ValueTypeNames.String, custom=True).Set(
+        '{"kind":"pose_driver"}'
+    )
+    prim.CreateAttribute("kata:poseDrivers:deep_ns:a:b", Sdf.ValueTypeNames.DoubleArray, custom=True).Set(
+        Vt.DoubleArray([1.0])
+    )
+    # Duplicate array kata:name inside one pose_driver table
+    prim.CreateAttribute("kata:poseDrivers:dup_arr", Sdf.ValueTypeNames.String, custom=True).Set(
+        '{"kind":"pose_driver"}'
+    )
+    for suffix in ("arr_a", "arr_b"):
+        arr_attr = prim.CreateAttribute(
+            f"kata:poseDrivers:dup_arr:{suffix}", Sdf.ValueTypeNames.DoubleArray, custom=True
+        )
+        arr_attr.Set(Vt.DoubleArray([1.0]))
+        arr_attr.SetCustomDataByKey("kata:shape", Vt.IntArray([1]))
+        arr_attr.SetCustomDataByKey("kata:name", "weights")
+    # Non-finite float array under poseDrivers
+    prim.CreateAttribute("kata:poseDrivers:nan_arr", Sdf.ValueTypeNames.String, custom=True).Set(
+        '{"kind":"pose_driver"}'
+    )
+    nan_attr = prim.CreateAttribute("kata:poseDrivers:nan_arr:weights", Sdf.ValueTypeNames.DoubleArray, custom=True)
+    nan_attr.Set(Vt.DoubleArray([np.nan]))
+    nan_attr.SetCustomDataByKey("kata:shape", Vt.IntArray([1]))
     # Orphan array without header
     orphan = prim.CreateAttribute("kata:poseDrivers:orphan:weights", Sdf.ValueTypeNames.DoubleArray, custom=True)
     orphan.Set(Vt.DoubleArray([1.0]))
@@ -463,9 +546,26 @@ def test_malformed_usd_pose_driver_drops_only_bad_entry(tmp_path: Path) -> None:
     stage.GetRootLayer().Save()
 
     back, report = kata.io.external.read(out)
+    assert set(back) == {"part/tri", "skeleton", "rig/good.L"}
     assert isinstance(back["part/tri"], kata.Geometry)
     assert isinstance(back["rig/good.L"], Data)
     assert back["rig/good.L"].value == good_drv.value
     losses = "\n".join(report["losses"])
-    for needle in ("bad_json", "bad_rel", "orphan", "collide", "empty_name", "zzz_dup"):
+    for needle in (
+        "kata:drivers",
+        "bad_json",
+        "nan_json",
+        "int_hdr",
+        "list_hdr",
+        "wrong_kind",
+        "bad_rel",
+        "rel_arr",
+        "deep_ns",
+        "dup_arr",
+        "nan_arr",
+        "orphan",
+        "collide",
+        "empty_name",
+        "zzz_dup",
+    ):
         assert needle in losses
