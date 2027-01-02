@@ -239,3 +239,27 @@ def test_turns_work_on_the_vrm_file_when_its_rest_is_told(tmp_path: Path) -> Non
     wrong = kata.posed(back, turns=turns)["part/body.skin"]
     assert isinstance(wrong, kata.Geometry)
     assert skin.closest_points(here, wrong.point["position"][::50])["distance"].max() > 0.1
+
+
+def test_usd_keeps_all_pose_drivers_of_rig_body(tmp_path: Path) -> None:
+    c = rigged("body.start")
+    out = tmp_path / "body.usdc"
+    _, report = kata.export_usd(c, path=out)
+    assert not [loss for loss in report["losses"] if "driver" in loss]
+    back, read = kata.io.external.read(out)
+    assert not read["losses"]
+    for slot in ("rig/shoulder.L", "rig/shoulder.R", "rig/hip.L", "rig/hip.R"):
+        original = c[slot]
+        restored = back[slot]
+        assert isinstance(original, kata.Data)
+        assert isinstance(restored, kata.Data)
+        assert restored.value == original.value
+        for key, arr in original.arrays.items():
+            np.testing.assert_array_equal(restored.arrays[key], arr, strict=True)
+    turns: Turns = {"upper_arm.L": {"z": 60}, "thigh.L": {"x": -60}}
+    before = shape_of(kata.posed(c, turns=turns)).point["position"]
+    after = back["part/body_skin"]
+    assert isinstance(after, kata.Geometry)
+    after_posed = kata.posed(back, turns=turns)["part/body_skin"]
+    assert isinstance(after_posed, kata.Geometry)
+    np.testing.assert_allclose(after_posed.point["position"], before, atol=1e-5)

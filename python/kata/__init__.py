@@ -1199,8 +1199,9 @@ def export_usd(  # noqa: PLR0913
     `format` is inferred from `path`'s suffix or defaults to `"usdz"` when `path` is None; when `path` is given,
     writes the stage (plus companion textures for non-USDZ formats) to disk as well as returning the bytes.
     Preserves quads, edge/corner creases, `kata:*` primvars, `UsdSkel`, and MaterialX `open_pbr_surface`.
-    The Skeleton prim stores non-default scale inheritance and follow links, plus the `mapping` and `drivers`
-    slots (including fitted pose driver arrays) as custom `kata:*` attributes. Explicit arguments override the slots.
+    The Skeleton prim stores non-default scale inheritance and follow links, plus `mapping`, `drivers`, and every
+    `pose_driver` slot (including fitted pose driver arrays) as custom `kata:*` attributes. Explicit arguments override
+    the `mapping` and `drivers` slots.
     `spring_bones` is recorded as omitted in `report["losses"]` when supplied.
     Kata reads this data back. Other USD consumers need their own support to evaluate it.
     Faceless edge-curve geometries (`len(face["size"]) == 0` with `edge["point"]`) export as linear

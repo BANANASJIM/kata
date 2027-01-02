@@ -1,6 +1,6 @@
 ---
 name: kata-rig
-description: Give a body made with Kata a skeleton, weights, twist and helper joints and corrective shapes in one call, pose it, change how a joint bends, and export it to VRM or glTF. Use for rigging, skinning, binding, weight painting, posing, and elbows, shoulders, hips or knees that collapse.
+description: Give a body made with Kata a skeleton, weights, twist and helper joints and corrective shapes in one call, pose it, change how a joint bends, and export it to VRM, glTF or USD. Use for rigging, skinning, binding, weight painting, posing, and elbows, shoulders, hips or knees that collapse.
 ---
 
 # Rig a body
@@ -114,11 +114,12 @@ A change of a weight takes about 15 seconds. Look at it in the poses that strain
 ```python
 Path("body.vrm").write_bytes(kata.export_vrm(c, meta={"name": "Mine", "authors": ["Me"]})[0])
 Path("body.glb").write_bytes(kata.export_glb(c)[0])
+kata.export_usd(c, path="body.usdc")
 ```
 
 - **VRM** keeps the weights and the twist and helper joints, which viewers of VRM 1.0 turn by themselves. The shapes of the shoulders and hips are in the file as morphs, but no viewer switches them on by itself. An arm overhead then shows a step at the shoulder.
 - **glTF** has no rule by which a joint follows another. The skin of the twist and helper joints goes to the joints they follow, so elbows and knees get thinner when they bend, and a turned hand does not turn the forearm.
-- **USD** keeps the twist and helper joints for Kata to read back. Other programs do not run them. The shapes are in the file as morphs, but not what switches them on: a file has room for one such rule, and a body has four.
+- **USD** keeps the twist and helper joints and all four shoulder and hip pose drivers for Kata to read back (`kata.posed(kata.io.external.read("body.usdc")[0], turns=...)` matches the original character). Other programs do not run those rules.
 
 The second result of each export is a report. Its `warnings` tell what changed, its `losses` what is gone.
 

@@ -347,6 +347,8 @@ def _read_usd(file: str | Path) -> tuple[dict[str, Value], dict[str, list[str]]]
         for key in ("mapping", "drivers"):
             if key in rig:
                 values[key] = Data(*rig[key])
+        for slot, table in rig.get("pose_drivers", {}).items():
+            values[slot] = Data(*table)
     for name, part in raw["parts"].items():
         values[f"part/{name}"] = _usd_geometry(part)
     for name, mat in raw["materials"].items():

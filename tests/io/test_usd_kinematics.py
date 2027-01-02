@@ -352,3 +352,120 @@ def test_usd_texture_transform_matches_gltf_usd_transform2d_and_mtlx_place2d(
         assert recovered.get("offset", [0.0, 0.0]) == pytest.approx([ou, ov], abs=1e-5)
         assert recovered.get("scale", [1.0, 1.0]) == pytest.approx([su, sv], abs=1e-5)
         assert recovered.get("rotation", 0.0) == pytest.approx(rot, abs=1e-5)
+
+
+@pytest.mark.parametrize("ext", ["usdz", "usda", "usdc"])
+def test_usd_roundtrips_multiple_pose_drivers_alongside_joint_rules(
+    tmp_path: Path, ext: Literal["usdz", "usda", "usdc"]
+) -> None:
+    rest = _make_helper_rig()
+    drv_a, _ = rig.fit_pose_driver(
+        rest,
+        driver_joints=["hinge"],
+        driven_joints=["slide_helper"],
+        morphs=["bend_a"],
+        samples={"bend_a": _pose_with_helpers(rest, angle_deg=60, slide_y=0.03, rot_only_deg=0)},
+    )
+    drv_b, _ = rig.fit_pose_driver(
+        rest,
+        driver_joints=["hinge"],
+        morphs=["bend_b"],
+        samples={"bend_b": _pose_with_helpers(rest, angle_deg=60, slide_y=0.0, rot_only_deg=25)},
+    )
+    part = kata.Geometry.polygons([[0, 0, 0], [0.2, 0, 0], [0.2, 0.2, 0]], [0, 1, 2]).replace(
+        point={
+            "skin_joint": np.array([[1], [2], [3]], dtype=np.uint16),
+            "skin_weight": np.array([[1.0], [1.0], [1.0]], dtype=np.float32),
+            "morph/bend_a": np.array([[0.0, 0.02, 0.0], [0.0, 0.02, 0.0], [0.0, 0.02, 0.0]], dtype=np.float32),
+            "morph/bend_b": np.array([[0.0, 0.0, 0.01], [0.0, 0.0, 0.01], [0.0, 0.0, 0.01]], dtype=np.float32),
+        },
+        whole={"joints": list(rest.names)},
+    )
+    rules = {"rot_helper": {"source": "hinge", "weight": 0.25, "roll": "Z"}}
+    values: dict[str, kata.Geometry | Skeleton | Data] = {
+        "part/arm": part,
+        "skeleton": rest,
+        "drivers": Data(rules),
+        "rig/arm.L": drv_a,
+        "rig_arm_L": drv_b,
+    }
+    out = tmp_path / f"multi_drivers.{ext}"
+    _, report = kata.export_usd(values, path=out)
+    assert not report["losses"]
+
+    back, read = kata.io.external.read(out)
+    assert not read["losses"]
+    assert isinstance(back["drivers"], Data)
+    assert back["drivers"].to_plain() == rules
+    for slot, expected in (("rig/arm.L", drv_a), ("rig_arm_L", drv_b)):
+        got = back[slot]
+        assert isinstance(got, Data)
+        assert got.value == expected.value
+        assert got.arrays.keys() == expected.arrays.keys()
+        for key, arr in expected.arrays.items():
+            np.testing.assert_array_equal(got.arrays[key], arr, strict=True)
+
+    turns = {"hinge": {"z": 45}}
+    before = kata.posed(values, turns=turns)["part/arm"]
+    after = kata.posed(back, turns=turns)["part/arm"]
+    assert isinstance(before, kata.Geometry)
+    assert isinstance(after, kata.Geometry)
+    np.testing.assert_allclose(after.point["position"], before.point["position"], atol=1e-6)
+
+
+def test_usd_reports_dropped_pose_drivers_when_skeleton_absent() -> None:
+    rest = _make_helper_rig()
+    drv, _ = rig.fit_pose_driver(
+        rest,
+        driver_joints=["hinge"],
+        morphs=["bend"],
+        samples={"bend": _pose_with_helpers(rest, angle_deg=60, slide_y=0.0, rot_only_deg=0)},
+    )
+    tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    _, report = kata.export_usd({"part/tri": tri, "rig/shoulder.L": drv})
+    assert any("rig/shoulder.L" in loss for loss in report["losses"])
+
+
+def test_malformed_usd_pose_driver_drops_only_bad_entry(tmp_path: Path) -> None:
+    rest = _make_helper_rig()
+    good_drv, _ = rig.fit_pose_driver(
+        rest,
+        driver_joints=["hinge"],
+        morphs=["bend"],
+        samples={"bend": _pose_with_helpers(rest, angle_deg=60, slide_y=0.0, rot_only_deg=0)},
+    )
+    out = tmp_path / "corrupt_pose_drivers.usda"
+    tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    kata.export_usd({"part/tri": tri, "skeleton": rest, "rig/good.L": good_drv}, path=out)
+
+    stage = Usd.Stage.Open(str(out))
+    prim = stage.GetPrimAtPath("/Character/Skeleton")
+    # Bad JSON
+    prim.CreateAttribute("kata:poseDrivers:bad_json", Sdf.ValueTypeNames.String, custom=True).Set("not-json")
+    # Relationship instead of attribute
+    prim.CreateRelationship("kata:poseDrivers:bad_rel", custom=True)
+    # Orphan array without header
+    orphan = prim.CreateAttribute("kata:poseDrivers:orphan:weights", Sdf.ValueTypeNames.DoubleArray, custom=True)
+    orphan.Set(Vt.DoubleArray([1.0]))
+    orphan.SetCustomDataByKey("kata:shape", Vt.IntArray([1]))
+    # Collides with existing mesh slot part/tri
+    collide = prim.CreateAttribute("kata:poseDrivers:collide", Sdf.ValueTypeNames.String, custom=True)
+    collide.Set('{"kind":"pose_driver"}')
+    collide.SetCustomDataByKey("kata:name", "part/tri")
+    # Empty custom name
+    empty = prim.CreateAttribute("kata:poseDrivers:empty_name", Sdf.ValueTypeNames.String, custom=True)
+    empty.Set('{"kind":"pose_driver"}')
+    empty.SetCustomDataByKey("kata:name", "")
+    # Duplicate slot name
+    dup = prim.CreateAttribute("kata:poseDrivers:zzz_dup", Sdf.ValueTypeNames.String, custom=True)
+    dup.Set('{"kind":"pose_driver"}')
+    dup.SetCustomDataByKey("kata:name", "rig/good.L")
+    stage.GetRootLayer().Save()
+
+    back, report = kata.io.external.read(out)
+    assert isinstance(back["part/tri"], kata.Geometry)
+    assert isinstance(back["rig/good.L"], Data)
+    assert back["rig/good.L"].value == good_drv.value
+    losses = "\n".join(report["losses"])
+    for needle in ("bad_json", "bad_rel", "orphan", "collide", "empty_name", "zzz_dup"):
+        assert needle in losses

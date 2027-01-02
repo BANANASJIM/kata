@@ -21,6 +21,10 @@ if TYPE_CHECKING:
 _INHERIT = "kata:inheritScale"
 _FOLLOW = "kata:follow"
 _TABLES = ("mapping", "drivers")
+_POSE_DRIVERS = "kata:poseDrivers"
+_POSE_DRIVER_DEPTH = 3
+_RESERVED_SLOTS = frozenset({"skeleton", "mapping", "drivers"})
+_RESERVED_PREFIXES = ("part/", "material/", "image/")
 
 
 def _check_column(name: str, rows: NDArray[Any], count: int) -> None:
@@ -45,10 +49,20 @@ def _check_array(prefix: str, name: str, array: NDArray[Any]) -> None:
         raise ValueError(message)
 
 
-def _write_table(pxr: PxrModules, prim: Any, key: str, data: Any, arrays: Mapping[str, NDArray[Any]]) -> None:
-    prefix = f"kata:{key}"
+def _write_table(
+    pxr: PxrModules,
+    prim: Any,
+    prefix: str,
+    table: tuple[Any, Mapping[str, NDArray[Any]]],
+    *,
+    custom_name: str | None = None,
+) -> None:
+    data, arrays = table
     encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    prim.CreateAttribute(prefix, pxr.sdf.ValueTypeNames.String, custom=True).Set(encoded)
+    header = prim.CreateAttribute(prefix, pxr.sdf.ValueTypeNames.String, custom=True)
+    header.Set(encoded)
+    if custom_name is not None:
+        header.SetCustomDataByKey("kata:name", custom_name)
     names = ScopeNamer(arrays)
     for name, array in arrays.items():
         _check_array(prefix, name, array)
@@ -76,7 +90,18 @@ def write_kinematics(
             prim.CreateAttribute(_FOLLOW, pxr.sdf.ValueTypeNames.IntArray, custom=True).Set(targets)
     for key in _TABLES:
         if key in rig:
-            _write_table(pxr, prim, key, *rig[key])
+            _write_table(pxr, prim, f"kata:{key}", rig[key])
+    if pose_drivers := rig.get("pose_drivers"):
+        slot_names = ScopeNamer(pose_drivers)
+        for slot in sorted(pose_drivers):
+            usd_id = slot_names[slot]
+            _write_table(
+                pxr,
+                prim,
+                f"{_POSE_DRIVERS}:{usd_id}",
+                pose_drivers[slot],
+                custom_name=slot if slot != usd_id else None,
+            )
 
 
 def _read_table(prim: Any, prefix: str, raw: str) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
@@ -87,6 +112,9 @@ def _read_table(prim: Any, prefix: str, raw: str) -> tuple[dict[str, Any], dict[
     pxr = load_pxr()
     arrays = {}
     for attr in prim.GetAuthoredPropertiesInNamespace(prefix):
+        if attr.GetNamespace() != prefix:
+            message = f"{attr.GetName()} has unexpected nested namespace"
+            raise ValueError(message)
         if not isinstance(attr, pxr.usd.Attribute):
             message = f"{attr.GetName()} must be an attribute"
             raise TypeError(message)
@@ -112,6 +140,56 @@ def _read_table(prim: Any, prefix: str, raw: str) -> tuple[dict[str, Any], dict[
     return data, arrays
 
 
+def _pose_driver_slot(prop: Any, pxr: PxrModules, usd_id: str, taken: set[str]) -> tuple[str, str]:
+    if not isinstance(prop, pxr.usd.Attribute):
+        message = "must be an attribute"
+        raise TypeError(message)
+    raw = prop.Get()
+    if not isinstance(raw, str):
+        message = "expected a JSON string"
+        raise TypeError(message)
+    custom_name = prop.GetCustomDataByKey("kata:name")
+    slot = usd_id if custom_name is None else custom_name
+    if not isinstance(slot, str) or not slot:
+        message = f"invalid kata:name {slot!r}"
+        raise ValueError(message)
+    if slot in _RESERVED_SLOTS or slot.startswith(_RESERVED_PREFIXES):
+        message = f"reserved slot name {slot!r}"
+        raise ValueError(message)
+    if slot in taken:
+        message = f"duplicate slot name {slot!r}"
+        raise ValueError(message)
+    return slot, raw
+
+
+def _read_pose_drivers(
+    prim: Any, report: dict[str, list[str]]
+) -> dict[str, tuple[dict[str, Any], dict[str, NDArray[Any]]]]:
+    pxr = load_pxr()
+    groups: dict[str, Any | None] = {}
+    for prop in prim.GetAuthoredPropertiesInNamespace(_POSE_DRIVERS):
+        parts = prop.SplitName()
+        if len(parts) < _POSE_DRIVER_DEPTH:
+            continue
+        usd_id = parts[2]
+        groups.setdefault(usd_id, None)
+        if len(parts) == _POSE_DRIVER_DEPTH:
+            groups[usd_id] = prop
+    pose_drivers: dict[str, tuple[dict[str, Any], dict[str, NDArray[Any]]]] = {}
+    for usd_id in sorted(groups):
+        prefix = f"{_POSE_DRIVERS}:{usd_id}"
+        prop = groups[usd_id]
+        if prop is None:
+            report["losses"].append(f"USD skeleton: dropped invalid {prefix} (missing header attribute)")
+            continue
+        try:
+            slot, raw = _pose_driver_slot(prop, pxr, usd_id, set(pose_drivers))
+            pose_drivers[slot] = _read_table(prim, prefix, raw)
+        except (TypeError, ValueError) as err:
+            report["losses"].append(f"USD skeleton: dropped invalid {prefix} ({err})")
+    return pose_drivers
+
+
 def read_kinematics(prim: Any, count: int, report: dict[str, list[str]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, name in (("inherit_scales", _INHERIT), ("follows", _FOLLOW)):
@@ -131,4 +209,6 @@ def read_kinematics(prim: Any, count: int, report: dict[str, list[str]]) -> dict
                 result[key] = _read_table(prim, prefix, raw)
             except (TypeError, ValueError) as err:
                 report["losses"].append(f"USD skeleton: dropped invalid {prefix} ({err})")
+    if pose_drivers := _read_pose_drivers(prim, report):
+        result["pose_drivers"] = pose_drivers
     return result
