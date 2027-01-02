@@ -220,3 +220,10 @@ def taper(point: dict[str, Array], lengths: list[int], shared: dict[str, tuple[i
         centre = (left + right) / 2
         for line in (left, right, crest):
             line[:] += (centre - line) * f**2 * (3 - 2 * f)
+
+
+def shared_points(strips: dict[str, Array], count: int) -> Array:
+    uses = np.zeros(count, dtype=int)
+    for rows in strips.values():
+        np.add.at(uses, rows, 1)
+    return uses > 1

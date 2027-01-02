@@ -1,4 +1,4 @@
-"""Recover contact between fitted strips from shared source borders."""
+"""Recover shared borders and seat overlapping rims on the adjoining strip."""
 
 from __future__ import annotations
 
@@ -8,8 +8,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
-from kata.kernels import strip_rays
-from kata.kernels.stroke.line import Array, nearest_segment, read_at, share_along, unit
+from kata.kernels import strands, strip_rays, strip_slits
+from kata.kernels.normals import smoothstep
+from kata.kernels.stroke.line import SMOOTH, Array, nearest_segment, read_at, share_along, unit
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -442,3 +443,38 @@ def settle(  # noqa: PLR0913,PLR0917
     crossed = _cross(rows, _partings(rows, pieces, borders, xyz), origin, tuck) if rows and tuck else {}
     tucked = _underlaps(rows, pieces, borders, xyz, origin, tuck) if rows and tuck else {}
     return {"joined": joined, "tucked": tucked, "crossed": crossed}
+
+
+def _outward(points: Array) -> Array:
+    a, b, crest = points
+    middle = (a + b) / 2
+    out = unit(np.cross(np.gradient(middle, axis=0), b - a))
+    return -out if ((crest - middle) * out).sum() < 0 else out
+
+
+def rim_gap(points: Array, side: int, mesh: Mesh) -> Array:
+    """Signed distance to the outside of the lower loft, including a rim already inside it."""
+    out = _outward(points)
+    reach = np.linalg.norm(points[1] - points[0], axis=1) / 2
+    valid = out.any(axis=1)
+    distance = np.full(len(out), np.inf)
+    distance[valid], _ = strip_rays.depth(mesh, (points[side] + reach[:, None] * out)[valid], -out[valid])
+    gap = distance - reach
+    return np.where(np.abs(gap) < np.minimum(reach, strip_slits.GAP_DEPTH_M), gap, np.inf)
+
+
+def seat_rim(points: Array, gap: Array, u: Array, clearance: float, tip: float) -> Array:
+    shift = np.where(np.isfinite(gap), clearance - gap, 0)
+    radius = max(1, round(SMOOTH * (len(u) - 1)))
+    weights = np.hanning(2 * radius + 1)
+    at = np.linspace(0, 1, len(u))
+    uniform = np.interp(at, u, shift)
+    pointed = np.array_equal(points[0, -1], points[1, -1])
+    # A ray on the very edge of a square cut can miss. Reflect the contact inside the hem.
+    padded = np.pad(uniform, radius, mode="edge" if pointed else "reflect")
+    shift = np.interp(u, at, np.convolve(padded, weights / weights.sum(), mode="valid"))
+    if pointed:
+        shift *= smoothstep(0, SMOOTH, u)
+    if tip < 1 or pointed:
+        shift *= 1 - smoothstep(max(0, tip - strands.ROW["tip_span"]), tip, u)
+    return _outward(points) * shift[:, None]

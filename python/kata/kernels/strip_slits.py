@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 _VIEWS = ((0, 0), (90, 0), (-90, 0), (180, 0), (0, 90), (140, 55), (-140, 55), (180, -40), (45, 25), (-45, 25))
 _FRAMES = {v: view_frame(v) for v in _VIEWS}
-_GAP_DEPTH_M = 0.009
+GAP_DEPTH_M = 0.009
 _MAX_GAP_M = 0.016
 _MIN_SAMPLES = 5
 _MIN_VISIBLE_RUN = 6
@@ -116,9 +116,9 @@ def _count_inner(scan: Scan, hits: ViewHits, previous: Array, counts: NDArray[An
     previous = previous[visible]
     old = hits.ref[visible]
     covered = hits.covered[visible]
-    useful = covered & (previous > old + _GAP_DEPTH_M)
-    unwanted = (~covered) | (hits.depth[visible] < old - _GAP_DEPTH_M)
-    visible_before = previous < old + _GAP_DEPTH_M / 3
+    useful = covered & (previous > old + GAP_DEPTH_M)
+    unwanted = (~covered) | (hits.depth[visible] < old - GAP_DEPTH_M)
+    visible_before = previous < old + GAP_DEPTH_M / 3
     # Score a visible hole on the final loft. A patch far in front of the skin can look
     # like a separate strand laid across the surface even if its edge never intersects.
     support = hits.skin[visible]
@@ -131,11 +131,11 @@ def _count_inner(scan: Scan, hits: ViewHits, previous: Array, counts: NDArray[An
 def _samples(scan: Scan, angle: View, hits: ViewHits, pitch: float, records: dict[Pair, list[Sample]]) -> None:
     start, eye, shape, skin, old, depth, face, hair = hits
     # A ray through an empty head counts too. A deliberate opening in the original never starts a run.
-    missing = hair & ((depth >= skin) | (depth > old + _GAP_DEPTH_M))
+    missing = hair & ((depth >= skin) | (depth > old + GAP_DEPTH_M))
     left, right = _spans(missing.reshape(shape))
     wide = np.linalg.norm(start[left] - start[right], axis=1)
     with np.errstate(invalid="ignore"):
-        match = hair & (depth < skin) & (np.abs(depth - old) < _GAP_DEPTH_M)
+        match = hair & (depth < skin) & (np.abs(depth - old) < GAP_DEPTH_M)
         good = match[left] & match[right] & (scan.owner[face[left]] != scan.owner[face[right]])
     i, j = left[good], right[good]
     projected = (start[j] - start[i]) * (1 - pitch / wide[good])[:, None]

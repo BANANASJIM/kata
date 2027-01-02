@@ -32,6 +32,12 @@ Open the style and change it lock by lock, or draw on a head of your own. Use [l
 - **To review**, read [review.md](references/review.md). Someone who did not draw it should do this, with the pictures first and the explanations later.
 - **With a reference**, look at it from the same cameras and draw your own lines. You may measure it, but do not copy its points, cards or UVs. [How to compare](../kata/references/compare.md) has the details. The curves in your recipe are always your own lines.
 
+## Seat overlapping rims
+
+[Inspect lifted and crossing rims](references/draw.md#lay-one-strip-on-another) with
+`curve.curve_strip_contacts`. Choose the pairs in the picture and settle them together in one
+undoable edit. This also works on named strips for pleats, feathers and ribbons.
+
 ## Change one lock
 
 Use `curve.curve_edit` on the lines of a drawn layer, a row or a [fitted strip](references/draw.md#read-a-drawing-from-finished-strips).

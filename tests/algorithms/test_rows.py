@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import hair, mesh, source, surface
+from kata.algorithms import curve, hair, mesh, source, surface
 from kata.kernels import rows as row_kernel
 
 
@@ -246,6 +246,7 @@ def test_read_both_sides_of_a_parting(count: int, *, overlap: bool) -> None:
     original, _ = hair.hair_sheet(rails, pairs="named")
     for samples in [12, 20, 30]:
         _, read = surface.extract_strands(original, surface=head, root_direction=(0, 1, 0), samples=samples)
+        assert all("over" not in row for row in read["rows"].values())
         rebuilt, _ = surface.surface_trace_guides(head, rows=read["rows"])
         _, loft = hair.hair_sheet(rebuilt, pairs="named")
         assert loft["pairs"] == 2 * count
@@ -282,3 +283,71 @@ def test_a_reversing_section_only_straightens_the_folded_interval() -> None:
     row_kernel._limit_overshoot(left, right, 2)  # noqa: SLF001
     np.testing.assert_array_equal(left[:, 2], [0, 1, 1, 0.5, 0])
     np.testing.assert_array_equal(right[:, 0], [2, 2, 0.5, 0.25, 0])
+
+
+def test_fitted_rim_clears_the_next_crest_on_a_round_support() -> None:
+    az = np.radians([0, 11])
+    stations = np.array([_ring(t, az) for t in np.radians(np.linspace(20, 120, 20))])
+    stations *= np.array([1.06, 1.075])[None, :, None]
+    width = np.r_[np.full(19, 0.03), 0]
+    row = {
+        "start": stations[0].tolist(),
+        "through": stations[1:-1].tolist(),
+        "end": stations[-1].tolist(),
+        "count": 2,
+        "profiles": [
+            {
+                "width_m": width.tolist(),
+                "crest_m": (0.18 * width).tolist(),
+                "bias": [0] * 20,
+                "across": [[np.cos(a), 0, -np.sin(a)]] * 20,
+            }
+            for a in az
+        ],
+        "over": [[0, 1]],
+    }
+    lines, report = surface.surface_trace_guides(_ball(), rows={"lock": row}, step_m=0.007)
+    locks, _ = hair.hair_sheet(lines, pairs="named")
+    rim = _path(lines, "lock/0/B")[4:-4]
+    inside = rim + 0.01 * (_path(lines, "lock/0/A")[4:-4] - rim)
+    hit = mesh.ray_hits(locks, inside * 2, -inside)
+    assert len(hit["ray"]) == len(inside)
+    assert not locks.face["curve_index"][np.isin(locks.face["id"], hit["face_id"])].any()
+    assert set(report["layers"]["moved_m"]) == {"lock/0/B"}
+    crossing = report["layers"]["crossings"][0]
+    assert crossing["rim"] == "lock/0/B"
+    assert crossing["under"] == "lock/1"
+    assert crossing["depth_m"] > 0
+    assert crossing["u"][0] == 0
+
+
+def test_lay_three_rims_in_one_edit() -> None:
+    row = {
+        "start": [[0, 0, 0.02], [0.12, 0, 0.02]],
+        "end": [[0, 0.2, 0.02], [0.12, 0.2, 0.02]],
+        "count": 3,
+        "width_overlap": 1.5,
+        "crest_m": [0.001],
+        "split_u": 0,
+    }
+    lines, _ = surface.surface_trace_guides(_base(), rows={"fold": row})
+    edits = {f"fold/{i}": {"move_m": [[0, 0, 0, (2 - i) * 0.005]]} for i in range(2)}
+    raised, _ = curve.curve_edit(lines, edits=edits)
+    check = curve.curve_strip_contacts(raised, over=[("fold/0", "fold/1"), ("fold/1", "fold/2")], clearance_m=0.0005)
+    assert {g["rim"] for g in check["contacts"]} == {"fold/0/B", "fold/1/B"}
+    assert check["contacts"][0]["gap_m"] > 0.004
+    pairs = [(hit["rim"], hit["under"]) for hit in check["contacts"]]
+    assert curve.curve_strip_contacts(raised, over=pairs[::-1], clearance_m=0.0005)["edits"] == check["edits"]
+    fixed, _ = curve.curve_edit(raised, edits=check["edits"])
+    loft, _ = hair.hair_sheet(fixed, pairs="named")
+    for i in range(2):
+        rim = f"fold/{i}/B"
+        np.testing.assert_array_equal(_path(fixed, rim)[-1], _path(raised, rim)[-1])
+        np.testing.assert_array_equal(_path(fixed, f"fold/{i}/A"), _path(raised, f"fold/{i}/A"))
+        edge = _path(fixed, rim)
+        hit = mesh.ray_hits(loft, edge[len(edge) // 3][None], [[0, 0, -1]], region=f"fold/{i + 1}/T")
+        assert hit["distance"][0] == pytest.approx(0.0005, abs=1e-5)
+    with pytest.raises(ValueError, match="cycle"):
+        curve.curve_strip_contacts(lines, over=[("fold/0/B", "fold/1"), ("fold/1/A", "fold/0")])
+    with pytest.raises(ValueError, match="fold/3"):
+        curve.curve_strip_contacts(lines, over=[("fold/3", "fold/0")])

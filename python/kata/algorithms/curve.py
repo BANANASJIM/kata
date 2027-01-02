@@ -24,7 +24,7 @@ from kata.core.arguments import (
     Vec3,
 )
 from kata.core.value import Geometry
-from kata.geometry import move
+from kata.geometry import move, strip_layers
 from kata.kernels import curve_edit as bend
 from kata.kernels import native, sheet
 from kata.kernels.stroke.line import Array, share_along
@@ -137,10 +137,7 @@ class _Drawing:
         self.rails = {
             f"{name}/{side}": line for name, rows in self.strips.items() for side, line in zip("ABT", rows, strict=True)
         }
-        uses = np.zeros(len(self.points), dtype=int)
-        for rows in self.strips.values():
-            np.add.at(uses, rows, 1)
-        self.common = uses > 1
+        self.common = sheet.shared_points(self.strips, len(self.points))
         self.shifts = np.zeros_like(self.points)
         self.profiles: dict[str, tuple[Array, Array, Array]] = {}
         self.columns: dict[str, NDArray[Any]] = {}
@@ -277,6 +274,40 @@ def curve_edit(curves: Geometry, *, edits: Mapping[str, CurveEdit]) -> tuple[Geo
     for name in sorted(named):
         drawing.add(name, named[name])
     return drawing.finish()
+
+
+@query(id="curve_strip_contacts")
+def curve_strip_contacts(
+    curves: Geometry,
+    *,
+    over: Sequence[tuple[str, str]],
+    clearance_m: NonNegative = 0.002,
+    free_from: _PositiveShare = 1.0,
+) -> dict[str, Any]:
+    """Lay lifted rims onto overlapping strips and clear crossings with edits for curve_edit.
+
+    Give `over` as [upper, lower] pairs of named A/B/T strips. This reads the drawing without changing it.
+    For one rim only give [rim, under] from a contact, including /A or /B on the first name.
+    Starting with the innermost strip, sample its crescent loft under each neighbouring rim. Move a free
+    rim along the section normal to leave `clearance_m`. The opposite edge stays put and the crest follows.
+    Pointed strips keep their roots and tips. Motion fades before `free_from`, a fraction of length.
+    Set it earlier for a flying tip. A square hem stays in contact to the end by default.
+
+    `contacts` lists gaps and crossings in the input, largest first, with rim, strip underneath, interval
+    `u` and signed `gap_m` (negative inside). Give `over=read["over"]` from `extract_strands` for a survey,
+    then call again with just the chosen pairs. `crossings` gives residual `depth_m` after the edit. Inspect
+    `moved_m` for the maximum shift per rim. Pass nonempty `edits` to `curve_edit` in one step.
+    Only overlaps within half a strip width and 9 mm count. Use `coverage_raycast` for holes between strips.
+
+    >>> from kata import Geometry
+    >>> from kata.algorithms import curve, surface
+    >>> base = Geometry.polygons([[0,0,0], [1,0,0], [1,1,0], [0,1,0]], [[0,1,2,3]], 4)
+    >>> row = dict(start=[[0,0,0], [0.1,0,0]], end=[[0,0.2,0], [0.1,0.2,0]], count=2, width_overlap=1.3)
+    >>> lines, _ = surface.surface_trace_guides(base, rows={"fold": row})
+    >>> plan = curve_strip_contacts(lines, over=[("fold/0", "fold/1")])
+    >>> fixed, _ = curve.curve_edit(lines, edits=plan["edits"])
+    """
+    return strip_layers.seat(curves, over, clearance_m, free_from)[1]
 
 
 @query(id="curl_noise_3d")
@@ -858,6 +889,7 @@ def curve_resolve_overlap(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Push hair strands apart where they run through each other.
 
+    For named strips with rims A and B use `curve_strip_contacts` to seat one rim on another strip.
     Resolve curve-to-curve overlaps with a deterministic BVH iterative PBD clearance solver.
 
     Uses arc-length same-tree adjacency (`arc_dist < (pi / 2) * (r1 + r2 + clearance)`) so dense thick
