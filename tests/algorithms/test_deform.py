@@ -298,6 +298,17 @@ def test_a_loose_point_takes_its_morph_along_as_it_is() -> None:
         np.testing.assert_allclose(out.point["morph/up"], raised, atol=1e-7)
 
 
+def test_a_field_takes_every_form_of_a_turn() -> None:
+    at = {"at": {"point": [0, 0, 0]}, "extent": 1.0, "falloff": [0.0, 1.0]}
+    turns = [{"axis": [0, 0, 2], "degrees": 30}, {"axis": "z", "degrees": 30}, {"z": 30}]
+    fields = [deform.deform_field(terms=[{**at, "turn": turn}])[0].value["terms"][0]["turn"] for turn in turns]
+    np.testing.assert_allclose(fields, [fields[0]] * 3, atol=1e-12)
+    controls = {"controls": {"lean": {"terms": [{**at, "turn": turns[2]}], "range": [0, 1], "unit": ""}}}
+    half, _ = deform.deform_field(controls={"lean": 0.5}, control_set=controls)
+    whole, _ = deform.deform_field(terms=[{**at, "turn": {"z": 15}}])
+    assert half.value["terms"][0]["turn"] == whole.value["terms"][0]["turn"]
+
+
 def test_rigid_fit_and_rigid_region_and_invalid_inputs() -> None:
     badge = kata.Geometry.polygons(
         [[0, 0, 0], [1, 0, 0], [0, 1, 0], [2, 0, 0], [3, 0, 0], [2, 1, 0]],

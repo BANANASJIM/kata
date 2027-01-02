@@ -424,7 +424,7 @@ Move points, smooth, symmetrize, keep morphs, save and replay detail. Import via
 | `place` | step | Apply point positions from a solver or a measurement: `result` holds the stable `id` and `position` of each. | — |
 | `set_stiffness` | step | Keep areas rigid, such as buttons or a collar, while the rest deforms: from 0 (free) to 1 (rigid). | `value: float [0, 1]`, `near_m: float >= 0`, `far_m: float > 0`, `mode: Literal['replace', 'max', 'min', 'add']` |
 | `symmetrize` | step | Make a mesh symmetric: both sides become the same, for positions, normals, morphs and the rest shape. | `axis: Literal['x', 'y', 'z']`, `center: float finite`, `source: Literal['average', 'positive', 'negative']`, `blend: float [0, 1]`, `tolerance_m: float > 0` |
-| `transform` | step | Scale, rotate or move a whole mesh by a 4 by 4 matrix (row-major, applied to column vectors). | — |
+| `transform` | step | Move up, turn or scale a whole mesh, as a head, hat or prop, about the model's origin, its center or a `pivot`. | `move_m: tuple[float, float, float] finite \| None`, `scale: (float \| tuple[float, float, float]) finite \| None` |
 
 ### `kata.algorithms.simulate`
 
