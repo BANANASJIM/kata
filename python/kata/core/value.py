@@ -938,7 +938,14 @@ def save(file: Path | IO[bytes], values: Mapping[str, Value], extra: Any = None)
         "digest": digests(values, extra),
     }
     columns["|"] = np.array(json.dumps(header, allow_nan=False))
-    np.savez_compressed(file, allow_pickle=False, **columns)
+    # Not np.savez: on Windows zipfile takes the backslashes of JSON in a name for path separators.
+    with zipfile.ZipFile(file, "w") as archive:
+        for key, array in columns.items():
+            member = zipfile.ZipInfo(key + ".npy")
+            member.filename = member.orig_filename
+            member.compress_type = zipfile.ZIP_DEFLATED
+            with archive.open(member, "w", force_zip64=True) as stream:
+                np.lib.format.write_array(stream, array, allow_pickle=False)
 
 
 def _check_description(name: str, meta: Any) -> None:
@@ -955,8 +962,18 @@ def _check_description(name: str, meta: Any) -> None:
     raise ValueError(message)
 
 
-def _header(archive: Any) -> tuple[dict[str, Any], Any, str | None]:
-    header = json.loads(str(archive["|"]))
+def _members(archive: zipfile.ZipFile) -> list[tuple[str, zipfile.ZipInfo]]:
+    return [(m.orig_filename.removesuffix(".npy"), m) for m in archive.infolist() if m.orig_filename != "|.npy"]
+
+
+def _read_array(archive: zipfile.ZipFile, member: zipfile.ZipInfo) -> NDArray[Any]:
+    # Two different JSON keys can normalize to the same filename. Open the original directory entry.
+    with archive.open(member) as stream:
+        return np.lib.format.read_array(stream, allow_pickle=False)
+
+
+def _header(archive: zipfile.ZipFile) -> tuple[dict[str, Any], Any, str | None]:
+    header = json.loads(str(_read_array(archive, archive.getinfo("|.npy"))))
     if not isinstance(header, dict) or header.get("format") != _ARCHIVE_FORMAT:
         message = f"unsupported value archive. Rebuild it with this version of Kata ({_ARCHIVE_FORMAT})"
         raise ValueError(message)
@@ -972,7 +989,7 @@ def _header(archive: Any) -> tuple[dict[str, Any], Any, str | None]:
         message = f"invalid archive extra: {err}"
         raise ValueError(message) from err
     if "columns" in header or "digest" in header:
-        columns = sorted(key for key in archive.files if key != "|")
+        columns = sorted(key for key, _ in _members(archive))
         if header.get("columns") != columns or not isinstance(header.get("digest"), str):
             message = "incomplete value archive. Rebuild it from its source"
             raise ValueError(message)
@@ -981,14 +998,14 @@ def _header(archive: Any) -> tuple[dict[str, Any], Any, str | None]:
 
 def metadata(file: Path) -> dict[str, Any]:
     """Read the named value descriptions without materializing any of their arrays."""
-    with file.open("rb") as stream, np.lib.npyio.NpzFile(stream) as archive:
+    with zipfile.ZipFile(file) as archive:
         return _header(archive)[0]
 
 
 def load(file: Path) -> tuple[dict[str, Value], Any]:
-    with file.open("rb") as stream, np.lib.npyio.NpzFile(stream) as archive:
+    with zipfile.ZipFile(file) as archive:
         metas, extra, expected = _header(archive)
-        columns = {key: archive[key] for key in archive.files if key != "|"}
+        columns = {key: _read_array(archive, member) for key, member in _members(archive)}
     try:
         values = unpack_named(metas, columns)
     except (KeyError, TypeError, ValueError, IndexError, OverflowError) as err:
