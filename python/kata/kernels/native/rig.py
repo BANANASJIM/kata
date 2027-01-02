@@ -196,6 +196,11 @@ def pose_skeleton(  # noqa: PLR0913
     return _rig(_kata.kernel_pose(_optional_skeleton(rig), turns, transforms, targets, drivers, bake, space))
 
 
+def carriers(rig: Mapping[str, Any], drivers: Mapping[str, Any]) -> dict[int, list[tuple[int, float]]]:
+    """The joints that can be turned which stand for each driven one, with shares that sum to one."""
+    return _kata.kernel_carriers(_optional_skeleton(rig), drivers)
+
+
 def measure_rest(mesh: Mesh) -> dict[str, Any]:
     return _kata.kernel_measure_rest(_part(mesh))
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import difflib
 import fnmatch
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal, TypedDict, overload
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, TypeGuard, overload
 
 import numpy as np
 
@@ -402,7 +402,7 @@ class Row(TypedDict):
     toward: str
 
 
-def is_row(value: Any) -> bool:
+def is_row(value: Any) -> TypeGuard[Row]:
     """Whether `value` is a mapping that gives a `Row`."""
     return isinstance(value, Mapping) and "beside" in value
 
@@ -520,9 +520,9 @@ def loop_rows(geometry: Geometry, given: str | Sequence[str] | Selector | ArrayL
 class Selector(TypedDict, total=False):
     """Union or intersection of nonempty operands, minus exclusions. Exclusions alone start with everything."""
 
-    union: Sequence[str | int | Sequence[int] | Selector]
-    intersect: Sequence[str | int | Sequence[int] | Selector]
-    exclude: Sequence[str | int | Sequence[int] | Selector]
+    union: Sequence[str | int | Sequence[int] | Row | Selector]
+    intersect: Sequence[str | int | Sequence[int] | Row | Selector]
+    exclude: Sequence[str | int | Sequence[int] | Row | Selector]
 
 
 def is_selector(value: Any) -> bool:
@@ -538,8 +538,11 @@ def _operands(items: Any, key: str, label: str) -> Sequence[Any]:
 
 
 def _check_selector_operand(item: Any, *, label: str, edge_pairs: bool, visit: Callable[[Any], None]) -> None:
-    if isinstance(item, Mapping):
+    if isinstance(item, Mapping) and not is_row(item):
         visit(item)
+    elif is_row(item):
+        for name in (item["beside"], item.get("toward")):
+            check_name(name, label)
     elif isinstance(item, str):
         check_name(item.removeprefix(REGION_PREFIX), label)
     elif edge_pairs:
@@ -583,7 +586,7 @@ def select[T](expression: Mapping[str, Any], universe: set[T], resolve: Callable
     active: set[int] = set()
 
     def operand(item: Any) -> set[T]:
-        if isinstance(item, Mapping):
+        if isinstance(item, Mapping) and not is_row(item):
             return evaluate(item)
         values = resolve(item)
         if missing := values - universe:
@@ -622,10 +625,10 @@ def _apply_selector[T](
 
 
 def _selected_ids(
-    expression: Mapping[str, Any], ids: NDArray[Any], named: Callable[[str], list[int]], label: str
+    expression: Mapping[str, Any], ids: NDArray[Any], named: Callable[[str | Row], list[int]], label: str
 ) -> list[int]:
     def resolve(item: Any) -> set[int]:
-        if isinstance(item, str):
+        if isinstance(item, str) or is_row(item):
             return set(named(item))
         return set(packing.parse_uint64_ids(item, name=label, allow_scalar=True, allow_empty=False).tolist())
 
@@ -810,7 +813,9 @@ def point_ids(
     namespaces = (geometry.whole.get("landmarks", {}), region_names(geometry.edge), region_names(geometry.face))
     resolver = _resolve_point_name_with_faces if allow_face_regions else _resolve_point_name
 
-    def named(name: str) -> list[int]:
+    def named(name: str | Row) -> list[int]:
+        if not isinstance(name, str):
+            return [int(point) for point in chain_ids(geometry, name, label=label)[0]]
         return resolver(geometry, name, namespaces, label=label, landmark_support=landmark_support)
 
     if isinstance(points, Mapping):
@@ -1004,7 +1009,7 @@ def _scatter_mapping_weights(
 def resolve_point_weights(
     geometry: Geometry,
     *,
-    ids: str | Sequence[int] | NDArray[np.uint64] | Selector | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | Row | Selector | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     default_all: Literal[True] = True,
@@ -1021,7 +1026,7 @@ def resolve_point_weights(
 def resolve_point_weights(
     geometry: Geometry,
     *,
-    ids: str | Sequence[int] | NDArray[np.uint64] | Selector | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | Row | Selector | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     default_all: Literal[False],
@@ -1037,7 +1042,7 @@ def resolve_point_weights(
 def resolve_point_weights(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    ids: str | Sequence[int] | NDArray[np.uint64] | Selector | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | Row | Selector | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     default_all: bool = True,

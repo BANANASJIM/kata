@@ -44,7 +44,7 @@ ignorelist = ["id", "license", "open"]
 python_version = "3.12"
 strict = true
 files = ["python", "tests", "board/kata_board", ".agents/skills"]
-mypy_path = "python:board:.agents/skills/kata/scripts:.agents/skills/kata-head/scripts:.agents/skills/kata-body/scripts:.agents/skills/kata-garment/scripts:.agents/skills/kata-hair/scripts"
+mypy_path = "python:board:.agents/skills/kata/scripts:.agents/skills/kata-head/scripts:.agents/skills/kata-body/scripts:.agents/skills/kata-garment/scripts:.agents/skills/kata-hair/scripts:.agents/skills/kata-rig/scripts"
 
 [[tool.mypy.overrides]]
 module = ["MaterialX", "MaterialX.*", "pxr", "pxr.*", "gmsh"]
@@ -59,6 +59,7 @@ pythonpath = [
     ".agents/skills/kata-body/scripts",
     ".agents/skills/kata-garment/scripts",
     ".agents/skills/kata-hair/scripts",
+    ".agents/skills/kata-rig/scripts",
 ]
 addopts = "--strict-markers --maxschedchunk 1"
 timeout = 300

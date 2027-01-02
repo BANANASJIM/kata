@@ -26,7 +26,12 @@ from kata.io.export.common import (
     _warn_srgb_data_binding,
 )
 from kata.io.export.deliver import NO_ORIGIN, Origin, material_slots, pick
-from kata.io.export.geometry import _remap_skin_joints, _report_first_person_loss, _resolve_optional_data
+from kata.io.export.geometry import (
+    _remap_skin_joints,
+    _report_first_person_loss,
+    _report_pose_drivers,
+    _resolve_optional_data,
+)
 from kata.io.export.gltf import _strip_transforms_recursive
 from kata.io.export.pbr import _validate_material_data
 from kata.io.export.textures import _lookup_image, _map_texture_transform, _tex_coord
@@ -679,6 +684,8 @@ def export_usd(  # noqa: PLR0913
     out_path, resolved_fmt = _resolve_format(path, format)
     manifest: list[dict[str, Any]] = []
     _report_first_person_loss(values, manifest)
+    if drivers is None:
+        _report_pose_drivers(values, manifest, "the stage takes the slot drivers alone, or one pose driver as drivers=")
     delivery = pick(values, origin, manifest, every_part=include_non_deliver)
     skeleton = delivery.skeleton
     rig = _pack_skeleton(

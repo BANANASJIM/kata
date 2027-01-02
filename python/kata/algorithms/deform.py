@@ -2205,6 +2205,38 @@ def _resolve_contact_pair_rows(
     return row_pairs
 
 
+@register(id="split_morphs")
+def split_morphs(
+    geometry: Geometry, *, morphs: Sequence[str], width_m: Positive = 0.02, axis: Literal["x", "y", "z"] = "x"
+) -> Geometry:
+    """Split a morph that moves both sides into a left and a right one, as a smile, a blink or raised shoulders.
+
+    `morphs` names those to split. `smile` becomes `smile.L` and `smile.R`, which add up to it again. They fade into
+    each other over `width_m` across the middle plane, and the left side is the one with positive `axis`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[-1, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> g = g.replace(point={"morph/smile": [[0, 1, 0]] * 3})
+    >>> out = split_morphs(g, morphs=["smile"])
+    >>> out.point["morph/smile.L"][:, 1].tolist(), out.point["morph/smile.R"][:, 1].tolist()
+    ([0.0, 1.0, 0.5], [1.0, 0.0, 0.5])
+    """
+    columns = [f"{packing.MORPH}{name}" for name in morphs]
+    if missing := [name for name, column in zip(morphs, columns, strict=True) if column not in geometry.point]:
+        has = sorted(name.removeprefix(packing.MORPH) for name in geometry.point if name.startswith(packing.MORPH))
+        message = f"no morph {missing[0]!r}{selection.did_you_mean(missing[0], has)}; morphs: {has}"
+        raise ValueError(message)
+    across = geometry.point["position"][:, "xyz".index(axis)].astype(np.float64)
+    ramp = np.clip(0.5 + across / width_m, 0, 1)
+    left = (ramp * ramp * (3 - 2 * ramp))[:, None]
+    point: dict[str, Any] = {}
+    for column in columns:
+        whole = geometry.point[column]
+        part = (whole * left).astype(np.float32)
+        point |= {column: None, f"{column}.L": part, f"{column}.R": whole - part}
+    return geometry.replace(point=point)
+
+
 @register(id="transfer_morphs", point_sources=points_from("target"))
 def transfer_morphs(  # noqa: PLR0913
     source: Geometry,

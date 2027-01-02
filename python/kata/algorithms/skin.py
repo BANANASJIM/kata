@@ -24,19 +24,23 @@ from kata.core.arguments import (
     UnitInterval,
 )
 from kata.core.value import Data, Geometry, Skeleton
-from kata.geometry import transfer
-from kata.kernels import native
+from kata.geometry import reach, transfer
+from kata.kernels import native, pose_driver
 from kata.kernels import skin as skin_kernel
 from kata.kernels import spring as spring_kernel
 from kata.kernels import strands as strand_kernel
 from kata.kernels.cage import split_components
 from kata.kernels.mesh import extract as mesh_extract
 from kata.kernels.mesh import mirror as mesh_mirror
+from kata.kernels.mesh import sides as mesh_sides
 
 _INFLUENCES = 4
 _PackedLimit = Annotated[int, Range(ge=1, le=_INFLUENCES)]
 _FitIterations = Annotated[int, Range(ge=0, le=np.iinfo(np.int32).max)]
 _NormalAngle = Annotated[float, Range(ge=0, le=180)]
+_ON_EDGE = 1e-3
+# An upper arm and the chest are three joints apart, and their skin is pinched in the armpit.
+_BENDS_WITH = 3
 _WORST_TRANSFERS = 16
 _DROP_WARNING = 0.10
 _FEW = 8
@@ -363,6 +367,143 @@ def _closest_points(  # noqa: PLR0913
         max_angle_deg=max_angle_deg,
         max_distance_m=max_distance_m,
     )
+
+
+def _followed(skeleton: Skeleton, drivers: Data | Mapping[str, Any] | None) -> NDArray[np.intp]:
+    """For each joint the one that stands for it: itself, or what a driven joint follows most."""
+    out = np.arange(len(skeleton.names))
+    if drivers is None:
+        return out
+    plain = drivers.to_plain() if isinstance(drivers, Data) else dict(drivers)
+    rules = pose_driver.joint_rules(plain)
+    for joint, row in native.carriers(packing.from_skeleton(skeleton), rules).items():
+        out[joint] = max(row, key=operator.itemgetter(1))[0]
+    return out
+
+
+class _Depth(NamedTuple):
+    """How far a point lies inside, where it is, the joints of it and of what it lies in, and all points inside."""
+
+    metres: float
+    at: list[float]
+    joints: tuple[int, int]
+    within: NDArray[np.bool_]
+
+
+def _bones_of(skeleton: Skeleton, geometry: Geometry) -> NDArray[np.intp]:
+    """The joint that each point goes with most."""
+    working, _ = _prepare_pose_skin(geometry, skeleton)
+    joints, weights = skin_kernel.skin_rows(
+        working.point["id"], working.point["skin_joint"], working.point["skin_weight"]
+    )
+    return np.asarray(joints[np.arange(len(joints)), weights.argmax(axis=1)], dtype=np.intp)
+
+
+class _Skin(NamedTuple):
+    """A posed skin, and the joint that stands for each point."""
+
+    surface: dict[str, Any]
+    skeleton: Skeleton
+    bone: NDArray[np.intp]
+    net: mesh_sides.Net
+
+    def deepest(self, inner: NDArray[np.bool_], crossing: NDArray[Any]) -> _Depth | None:
+        """How far the points of one side go into the other side, in the patch that begins where the skins cross."""
+        places, triangles = self.surface["positions"], self.surface["indices"]
+        others = ~inner[triangles].any(axis=1)
+        if not others.any():
+            return None
+        room = places[triangles[others]].reshape(-1, 3)
+        points = np.flatnonzero(inner & ((places >= room.min(axis=0)) & (places <= room.max(axis=0))).all(axis=1))
+        if not len(points):
+            return None
+        hit = native.closest_points(self.surface, places[points], np.flatnonzero(others))
+        cut = np.zeros(len(places), dtype=bool)
+        cut[np.intersect1d(triangles[others], triangles[~others])] = True
+        sure = (hit["barycentric"] * ~cut[triangles[hit["triangle"]]]).sum(axis=1) >= _ON_EDGE
+        depth = np.zeros(len(places))
+        depth[points] = np.where(sure, -hit["signed_distance"], 0)
+        within = mesh_sides.grown_within(self.net, depth > 0, crossing)
+        depth[~within] = 0
+        point = int(depth.argmax())
+        if not depth[point] > 0:
+            return None
+        into = triangles[hit["triangle"][np.searchsorted(points, point)]]
+        joints = int(self.bone[point]), int(self.bone[into[0]])
+        return _Depth(float(depth[point]), places[point].tolist(), joints, within)
+
+    def crossing(self, crossing: NDArray[Any], fold_m: float) -> tuple[dict[str, Any], NDArray[np.bool_]]:
+        """What to tell of a place where the skins cross, and the points that lie inside there."""
+        first, second = mesh_sides.two_sides(crossing, self.bone)
+        side, apart = mesh_sides.nearer(self.net, first, second)
+        found = [self.deepest(side == each, np.unique(crossing)) for each in (0, 1)]
+        nothing = np.zeros(len(side), dtype=bool)
+        at = self.surface["positions"][first].mean(axis=0).tolist()
+        graze = _Depth(0.0, at, (int(self.bone[first[0]]), int(self.bone[second[0]])), nothing)
+        best = max((depth for depth in found if depth), default=graze, key=lambda depth: depth.metres)
+        a, b = best.joints
+        holds = (
+            a == b or a in _ancestors(self.skeleton, b)[:_BENDS_WITH] or b in _ancestors(self.skeleton, a)[:_BENDS_WITH]
+        )
+        entry = {
+            "joints": (self.skeleton.names[a], self.skeleton.names[b]),
+            "deepest_m": best.metres,
+            "at": best.at,
+            "fold": apart <= fold_m and holds,
+            "faces": 0,
+            "others": [],
+        }
+        return entry, best.within
+
+
+@query(id="limb_crossings")
+def limb_crossings(
+    geometry: Geometry,
+    skeleton: Skeleton,
+    *,
+    drivers: Data | Mapping[str, Any] | None = None,
+    fold_m: NonNegative = 0.05,
+) -> list[dict[str, Any]]:
+    """Check a pose: does a hand or an arm clip through the body, penetrate the torso or another limb? Where, how deep.
+
+        posed = kata.posed(c, turns=turns)
+        for found in skin.limb_crossings(posed["body/skin"], c["skeleton"], drivers=c["drivers"]):
+            print(found["joints"], found["deepest_m"], found["at"], found["fold"])
+
+    `geometry` is the skin in the pose. There is one entry for each place where it passes through itself. `joints` are
+    the one that goes in and the one it goes into, where it is deepest, `deepest_m` how far in, and `at` where. `others`
+    take part as well, and `faces` counts the pairs of crossing triangles.
+
+    `fold` tells that the skin is only pinched where it bends, as inside an elbow, behind a knee or in an armpit: one of
+    the joints holds the other, and the skin leads from one side to the other within `fold_m`. Finished characters have
+    that as well, and only what you see counts. Folds come last. Fingers that go into each other are no fold.
+
+    With `drivers`, twist and helper joints count as the joints that they follow.
+    """
+    surface = packing.surface(geometry)
+    triangles = surface["indices"]
+    rows = native.intersecting_faces(surface["positions"], triangles)["crossing"]
+    if not len(rows):
+        return []
+    bone = _followed(skeleton, drivers)[_bones_of(skeleton, geometry)]
+    skin = _Skin(surface, skeleton, bone, mesh_sides.net(surface["positions"], triangles))
+    found: list[dict[str, Any]] = []
+    regions: list[NDArray[np.bool_]] = []
+    for pairs in sorted(mesh_sides.patches(triangles, rows), key=len, reverse=True):
+        crossing = triangles[pairs]
+        names = {int(joint) for joint in np.unique(bone[crossing[..., 0]])}
+        if len(names) < 2:  # noqa: PLR2004
+            continue
+        # A hand that is deep in the belly crosses its skin in several rings, and that is one place.
+        known = next((at for at, region in enumerate(regions) if region[crossing].any()), None)
+        if known is None:
+            entry, region = skin.crossing(crossing, fold_m)
+            found.append(entry)
+            regions.append(region)
+        entry = found[-1] if known is None else found[known]
+        entry["faces"] += len(pairs)
+        entry["others"] = sorted({*entry["others"], *(skeleton.names[joint] for joint in names)} - {*entry["joints"]})
+    return sorted(found, key=lambda each: (each["fold"], -each["deepest_m"]))
 
 
 @register(id="transfer_weights", point_sources=points_from("geometry"))
@@ -976,18 +1117,6 @@ def _apart_from_each_other(level: Sequence[_Bend]) -> list[_Bend]:
     return [replace(bend, share=np.where(taken & ~own, 0, bend.share)) for bend, own in zip(level, inner, strict=True)]
 
 
-def _distance(geometry: Geometry, rows: NDArray[np.intp]) -> NDArray[np.float64]:
-    """How far each point is from some along the surface, and endless on pieces of the mesh that have none of them."""
-    far = np.zeros(len(geometry.point["id"]), dtype=bool)
-    seeds = list(rows)
-    for piece, _ in split_components(len(far), packing.triangles(geometry)):
-        if not np.isin(piece, rows).any():
-            far[piece] = True
-            seeds.append(piece[0])
-    found = native.heat_distance(packing.surface(geometry), geometry.point["position"][seeds])
-    return np.where(far, np.inf, found)
-
-
 def _wide_share(
     geometry: Geometry, name: str, blend: Mapping[str, Any], line: NDArray[np.intp], beyond: NDArray[np.bool_]
 ) -> NDArray[np.float64]:
@@ -998,8 +1127,8 @@ def _wide_share(
     ramp = np.ones(len(beyond))
     if "widths" in blend:
         seeds = geometry.point["position"][np.unique(line)]
-        away = np.where(beyond, 0, _distance(geometry, np.unique(line)))
-        ramp = np.clip(1 - away / (blend["widths"] * _width(seeds)), 0, 1)
+        away = np.where(beyond, 0, reach.distance_along(geometry, np.unique(line)))
+        ramp = np.clip(1 - away / (blend["widths"] * reach.width(seeds)), 0, 1)
     if "none_at" in blend:
         none = _free_points(geometry, name, blend["none_at"], beyond)
         ramp = np.minimum(ramp, _harmonic_share(geometry, beyond, none))
@@ -1079,18 +1208,12 @@ def _bends(
     return found
 
 
-def _width(line: NDArray[Any]) -> float:
-    """How wide a line is: twice the distance of its points from their middle."""
-    places = np.asarray(line, dtype=np.float64)
-    return 2 * float(np.linalg.norm(places - places.mean(axis=0), axis=1).mean())
-
-
 def _ahead(geometry: Geometry, skeleton: Skeleton, bend: _Bend) -> tuple[float, float]:
     """How far the middle of a line lies beyond its joint along the bone, and how wide the line is."""
     ring = geometry.point["position"][bend.line].astype(np.float64)
     middle = ring.mean(axis=0)
     ahead = (middle - _bones(skeleton, bend.joint)[0, 0]) @ _toward(skeleton, bend.joint)
-    return float(ahead), _width(ring)
+    return float(ahead), reach.width(ring)
 
 
 def _odd_lines(geometry: Geometry, skeleton: Skeleton, bends: Mapping[str, _Bend]) -> list[str]:
@@ -1187,6 +1310,8 @@ def bind_lines(  # noqa: PLR0913
     with one whose line lies further out:
 
         bind_lines(body, skeleton, lines={"shin.L": "knee.L", "foot.L": "ankle.L"}, rows={"shin.L": 3}, mirror=True)
+
+    For a body of Kata, the shared recipe `rig.body` has all of these lines: `c.use(library.get("rig.body"), id="rig")`.
 
     - **A hinge, such as a knee or a finger joint:** the name of a line, or a row beside one, `{"beside": "elbow.L",
       "rows": 2, "toward": "biceps.L"}`. The points of the line go halfway, and `rows` rows on both sides blend.

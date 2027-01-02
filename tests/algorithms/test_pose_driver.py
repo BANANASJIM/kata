@@ -737,3 +737,38 @@ def test_small_hull_distance_survives_a_distant_vertex() -> None:
     centers = np.array([[0.0, 0.0], [1e10, 0.0]])
     proximity = pose_driver.query_proximity(centers, ["rest", "a"], np.array([1.0, 1e-7]))
     assert proximity.hull_distance == pytest.approx(1e-7)
+
+
+def test_a_pose_names_no_joint_that_only_its_parents_move() -> None:
+    """Rounding of far places must not count as a move: a helper joint may then no longer follow its driver."""
+    chain = [(f"j{i}", [0.3 * i, 7 - 0.1 * i, 0.2 * i]) for i in range(12)]
+    s = rig.append_chains(chains=[[("base", [0, 7, 0]), *chain[1:]]])
+    raised = rig.pose_skeleton(s, turns={"j3": {"z": 60}})
+    driver, _ = rig.fit_pose_driver(s, driver_joints=["j3"], morph_weights={"up": {"up": 1.0}}, up=raised)
+    for degrees in np.linspace(3, 80, 12):
+        pose, _ = rig.eval_pose_driver(s, driver, turns={"base": {"y": float(degrees)}, "j3": {"z": 20}})
+        assert set(pose.value["transforms"]) == {"base", "j3"}
+
+
+def test_a_character_poses_alike_with_its_pose_driver_in_any_slot() -> None:
+    s = rig.append_chains(chains=[[("root", [0, 0, 0]), ("mid", [0, 1, 0]), ("low", [0, 2, 0]), ("tip", [0, 3, 0.1])]])
+    raised = rig.pose_skeleton(s, turns={"mid": {"z": 60}})
+    driver, _ = rig.fit_pose_driver(s, driver_joints=["mid"], morph_weights={"up": {"up": 1.0}}, up=raised)
+    g = Geometry.polygons([[0, 1.5, 0], [0.1, 1.5, 0], [0, 1.6, 0]], [0, 1, 2]).replace(
+        point={"skin_joint": [[1]] * 3, "skin_weight": [[1.0]] * 3, "morph/up": [[0, 0, 0.1]] * 3},
+        whole={"joints": s.names},
+    )
+    shown = {}
+    for slot in ("drivers", "shape/driver"):
+        values = {"skeleton": s, "part": g, slot: driver}
+        posed = kata.posed(values, turns={"mid": {"z": 60}})["part"]
+        assert isinstance(posed, Geometry)
+        shown[slot] = posed.point["position"]
+        touch = {"at": [0.5, 1.5, 0], "pole": [1, 0, 0], "bends": [1, 0, 0]}
+        turns, _ = kata.reach(values, {"tip": touch})
+        assert set(turns) == {"mid", "low"}
+        assert not skin.limb_crossings(g, s, drivers=driver)
+    np.testing.assert_allclose(shown["drivers"], shown["shape/driver"])
+    np.testing.assert_allclose(shown["drivers"][:, 2], 0.1, atol=1e-4)
+    with pytest.raises(ValueError, match="give what eval_pose_driver makes of it as pose"):
+        rig.pose_skeleton(s, turns={"mid": {"z": 60}}, drivers=driver)

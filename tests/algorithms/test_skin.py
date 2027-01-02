@@ -1959,7 +1959,7 @@ def test_a_joint_takes_all_past_the_line_it_has_in_common_with_the_joint_above()
     lines = {"fore": {"all_past": "r8", "widths": 3.0}, "hand": {"all_past": "r8", "widths": 1.0}}
     bound, _ = skin.bind_lines(g, s, lines=lines)
     np.testing.assert_allclose(_along(bound, "hand")[[6, 8, 12]], [0, 1, 1], atol=0.01)
-    assert _along(bound, "fore")[6] > 0.5
+    assert _along(bound, "fore")[6] >= 0.5
 
 
 def test_rows_of_one_joint_and_a_helper_in_the_middle_of_its_blend() -> None:

@@ -11,7 +11,9 @@ import pytest
 
 import kata
 from kata.algorithms import mesh, sculpt, shape, simulate, source
-from kata.core import packing
+from kata.core import packing, selection
+from kata.core.value import Geometry
+from kata.geometry.folds import check_folds
 from tests.algorithms.face_fixtures import face_mask
 from tests.algorithms.shape_fixtures import icosphere, quad_grid, seamed_grid, tri_grid
 from tests.core import toy
@@ -1333,3 +1335,73 @@ def test_morph_names_and_points_that_are_not_finite_are_told() -> None:
     hole = rest.replace(point={"position": np.where(np.arange(4)[:, None] == 1, np.nan, rest.point["position"])})
     _, report = shape.morph(rest, aa=hole)
     assert report["warnings"] == ["aa: 1 points of the shape or the geometry are not finite, [30]"]
+
+
+def test_fair_reaches_as_far_as_the_line_is_wide_on_both_sides() -> None:
+    def tubes(scale: float) -> Geometry:
+        turn, along = np.meshgrid(np.arange(12) * np.pi / 6, np.linspace(0, 1, 41))
+        bump = 0.1 + 0.01 * np.cos(np.pi * np.arange(41))[:, None]
+        left = np.stack([0.5 + bump * np.cos(turn), along, bump * np.sin(turn)], -1).reshape(-1, 3) * scale
+        i = np.arange(40 * 12).reshape(40, 12)
+        ring = np.roll(i, -1, 1)
+        quads = np.stack([i, i + 12, ring + 12, ring], -1).reshape(-1, 4)
+        g = Geometry.polygons(np.r_[left, left * [-1, 1, 1]], np.r_[quads, quads[:, ::-1] + len(left)].ravel(), 4)
+        for side, first in (("L", 0), ("R", len(left))):
+            ids = g.point["id"][first + 20 * 12 : first + 21 * 12].tolist()
+            g, _ = mesh.tag_region(g, f"middle.{side}", line=[*ids, ids[0]])
+        return g
+
+    for scale in (1.0, 2.5):
+        g = tubes(scale)
+        out, _ = shape.fair(g, mode="uniform", ids="middle.L", reach_widths=1.5, mirror=True)
+        moved = np.linalg.norm(out.point["position"] - g.point["position"], axis=1).reshape(2, 41, 12).max(2)
+        np.testing.assert_allclose(moved[0], moved[1], atol=1e-6)
+        away = abs(np.linspace(0, 1, 41) - 0.5)
+        assert moved[0][away < 0.05].min() > 0.002 * scale
+        assert moved[0][away > 0.33].max() < 1e-6, "a width is 0.2"
+    one, _ = shape.fair(g, mode="uniform", ids="middle.L", reach_widths=1.5)
+    half = len(g.point["id"]) // 2
+    np.testing.assert_array_equal(one.point["position"][half:], g.point["position"][half:])
+    with pytest.raises(ValueError, match="go with ids"):
+        shape.fair(g, mode="uniform", reach_widths=1.0)
+
+
+def test_a_row_beside_a_line_is_an_operand_of_a_selector() -> None:
+    turn, up = np.meshgrid(np.arange(6) * np.pi / 3, np.arange(5.0))
+    i = np.arange(24).reshape(4, 6)
+    quads = np.stack([i, i + 6, np.roll(i, -1, 1) + 6, np.roll(i, -1, 1)], -1)
+    g = Geometry.polygons(np.stack([np.cos(turn), up, np.sin(turn)], -1).reshape(-1, 3), quads.ravel(), 4)
+    ids = g.point["id"].reshape(5, 6).tolist()
+    for name, line in {"low": ids[1], "high": ids[4]}.items():
+        g, _ = mesh.tag_region(g, name, line=[*line, line[0]])
+    row = {"beside": "low", "rows": 2, "toward": "high"}
+    found = selection.point_ids(g, {"union": ["low", row], "exclude": [ids[3][0]]})
+    assert sorted(found) == sorted([*ids[1], *ids[3][1:]])
+
+
+def test_a_triangle_that_turns_back_to_its_surroundings_is_no_fold() -> None:
+    i = np.arange(20).reshape(4, 5)[:, :4].ravel()
+    flat = np.array([[x, y, 0.0] for y in range(5) for x in range(5)])
+    quads = np.stack([i, i + 1, i + 6, i + 5], -1)
+    folded = flat.copy()
+    folded[12] = [3.6, 2, 0.05]
+    bad = Geometry.polygons(folded, quads.ravel(), 4)
+    good = bad.replace(point={"position": flat})
+    assert check_folds(good, bad, None)[1], "one that turns over is told"
+    assert not check_folds(bad, good, None)[1]
+
+
+@pytest.mark.parametrize("columns", [5, 1])
+def test_a_sheet_folded_onto_itself_is_told_in_full(columns: int) -> None:
+    n = 21
+    i = np.arange((n - 1) * n).reshape(n - 1, n)[:, : n - 1].ravel()
+    flat = np.array([[x, y, 0.0] for y in range(n) for x in range(n)])
+    g = Geometry.polygons(flat, np.stack([i, i + 1, i + n + 1, i + n], -1).ravel(), 4)
+    over = flat[:, 0] > n - 1 - columns
+    folded = flat.copy()
+    folded[over] = flat[over] * [-1, 1, 1] + [2 * (n - 1 - columns), 0, 0.3]
+    bad = g.replace(point={"position": folded})
+    report, warnings = check_folds(g, bad, None)
+    assert report["inverted"] == columns * (n - 1) * 2
+    assert warnings
+    assert check_folds(g, g.replace(point={"position": flat * [-1, 1, 1]}), None)[0]["inverted"] == 2 * (n - 1) ** 2

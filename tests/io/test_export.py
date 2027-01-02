@@ -2832,6 +2832,39 @@ def test_vrm1_aim_constraint_and_proximal_twist_export_roundtrip(tmp_path: Path)
     assert back_drivers.value["twist.UpperArm.L.01"]["roll"] == "X"
 
 
+def test_skin_on_driven_joints_follows_the_limb_in_plain_gltf(tmp_path: Path) -> None:
+    values = _apose_arm_values()
+    skeleton = values["skeleton"]
+    assert isinstance(skeleton, Skeleton)
+    values |= rig.twist_chain(skeleton, "UpperArm.L", "LowerArm.L", count=2, mode="proximal")
+    grown = values["skeleton"]
+    assert isinstance(grown, Skeleton)
+    row = np.arange(4)
+    names = ["twist.UpperArm.L.swing", "twist.UpperArm.L.frame", "twist.UpperArm.L.01", "twist.UpperArm.L.02"]
+    at = rig.world_matrices(grown)[grown.names.index(names[3]), :3, 3]
+    values["part/sleeve"] = Geometry.polygons(at + 0.02 * np.eye(4)[:, :3], [[0, 1, 2], [0, 2, 3]]).replace(
+        point={"skin_joint": [[grown.names.index(names[i])] for i in row], "skin_weight": np.ones((4, 1))},
+        whole={"joints": grown.names},
+    )
+    blob, report = kata.export_glb(values)
+    told = {e["subject"]: e["note"] for e in report["manifest"] if e["subject"].startswith("driver ")}
+    assert set(told) == {f"driver {name}" for name in names if not name.endswith("frame")}
+    assert all("its skin now follows UpperArm.L" in note for note in told.values())
+    file = tmp_path / "plain.glb"
+    file.write_bytes(blob)
+    back = kata.io.external.read(file)[0]
+    rest, sleeve = back["skeleton"], back["part/sleeve"]
+    assert isinstance(rest, Skeleton)
+    assert isinstance(sleeve, Geometry)
+    posed = skin.pose_skin(sleeve, rig.pose_skeleton(rest, turns={"UpperArm.L": {"z": 60}}))
+    before, after = (
+        rig.world_matrices(s)[rest.names.index("UpperArm.L")]
+        for s in (rest, rig.pose_skeleton(rest, turns={"UpperArm.L": {"z": 60}}))
+    )
+    points = np.c_[sleeve.point["position"], np.ones(len(sleeve.point["id"]))]
+    np.testing.assert_allclose(posed.point["position"], (points @ (after @ np.linalg.inv(before)).T)[:, :3], atol=1e-5)
+
+
 def test_khr_texture_transform_roundtrips_glb_and_vrm(tmp_path: Path) -> None:
     tf_pbr = {"offset": [0.25, 0.5], "scale": [0.5, 0.5], "rotation": 0.25}
     tf_toon = {"offset": [0.1, 0.2], "scale": [2.0, 2.0]}
@@ -3021,7 +3054,8 @@ def _assert_three_vrm_proximal_parity(
             assert _quat_angle_deg(kata_q, probe["posed"][label][jname]["quat"]) < 0.1
 
 
-def test_vrm1_apose_to_tpose_proximal_twist_has_zero_rest_snap(tmp_path: Path) -> None:
+@pytest.mark.parametrize("bound_to", ["twist.UpperArm.L.02", "twist.UpperArm.L.frame"])
+def test_vrm1_apose_to_tpose_proximal_twist_has_zero_rest_snap(tmp_path: Path, bound_to: str) -> None:
     values = _humanoid_values()
     base_skel = values["skeleton"]
     assert isinstance(base_skel, Skeleton)
@@ -3041,7 +3075,7 @@ def test_vrm1_apose_to_tpose_proximal_twist_has_zero_rest_snap(tmp_path: Path) -
     tri_pts = np.vstack([tw2_pos, tw2_pos + np.array([0.02, 0.0, 0.0]), tw2_pos + np.array([0.0, 0.02, 0.0])])
     sleeve = Geometry.polygons(tri_pts, [0, 1, 2]).replace(
         point={
-            "skin_joint": np.tile([tw2_idx, 0, 0, 0], (3, 1)).astype(np.uint16),
+            "skin_joint": np.tile([arm_skel.names.index(bound_to), 0, 0, 0], (3, 1)).astype(np.uint16),
             "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (3, 1)).astype(np.float32),
         },
         corner={"uv": np.array([[0, 0], [1, 0], [0, 1]], dtype=np.float32)},

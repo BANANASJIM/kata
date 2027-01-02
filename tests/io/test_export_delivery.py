@@ -1084,3 +1084,18 @@ def test_what_is_no_value_is_refused_and_not_left_out_in_silence(export: str) ->
         calls[export]({"left": part, "skeleton": mesh.mirror(_bones())})
     with pytest.raises(TypeError, match=r"'material/skin' holds a dict.*wrap plain data as kata\.Data"):
         calls[export]({"left": part, "material/skin": {"open_pbr": {}}})
+
+
+def test_clothes_made_from_a_posed_body_leave_with_it(tmp_path: Path) -> None:
+    bones = _bones()
+    c = _start(tmp_path, body=_skinned(_quad(size=0.3), bones), skeleton=bones)
+    c = c.apply(rig.pose_skeleton, "test/a", skeleton="skeleton", turns={"head": {"z": 60}})
+    c = c.apply(skin.pose_skin, "outfit/cape", id="start", geometry="body", skeleton="test/a")
+    cape = c["outfit/cape"]
+    assert isinstance(cape, Geometry)
+    ids = cape.point["id"][:2].tolist()
+    c = c.apply(shape.offset, "outfit/cape", id="shape", ids=ids, delta=[0, 0, 0.2], frame="world")
+    c = c.apply(skin.bind_rigid, "outfit/cape", id="bind", skeleton=kata.Live("skeleton"), joint="head")
+    assert "outfit/cape" in kata.export_glb(c)[1]["exported"].values()
+    at_rest = kata.posed(c, turns={"head": {"z": 0}})
+    assert "outfit/cape" in at_rest

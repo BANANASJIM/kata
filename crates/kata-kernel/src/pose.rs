@@ -423,9 +423,7 @@ pub fn rest_to(
     if !rested.results.iter().any(|result| matches!(result, Aimed::Turned(_))) {
         return Ok(rested);
     }
-    if !tree.drivers.is_empty() && driver::apply(skeleton, &mut aimed, &tree.drivers).is_ok() {
-        realign_roll_frames(skeleton, &mut aimed, &tree.drivers);
-    }
+    let driven = !tree.drivers.is_empty() && driver::apply(skeleton, &mut aimed, &tree.drivers).is_ok();
     rested.tree = bake_with_normals(
         &PartTree {
             skeleton: Some(aimed),
@@ -433,6 +431,11 @@ pub fn rest_to(
         },
         normals,
     )?;
+    // After the bake, so that the skin bound to a frame node is carried by the turn it had.
+    if let (true, Some(aimed)) = (driven, &mut rested.tree.skeleton) {
+        realign_roll_frames(skeleton, aimed, &tree.drivers);
+        aimed.inverse_binds = inverse_binds(aimed);
+    }
     rested.left = tree
         .parts
         .iter()

@@ -45,6 +45,8 @@ pub struct Skeleton {
     pub namespaces: Vec<Namespace>,
     pub unmapped: String,
     pub facing: Facing,
+    /// Where the joint in the middle of a limb points at rest as it begins to bend: an elbow back, a knee forward.
+    pub limb_bends: BTreeMap<String, [f32; 3]>,
 }
 
 /// Placement for a newly authored shoulder. Imported rest transforms remain authoritative.

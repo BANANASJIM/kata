@@ -3,20 +3,25 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Sequence
 
     from numpy.typing import NDArray
 
+POSE_DRIVER = "pose_driver"
 KERNELS = ("wendland", "thin_plate", "multiquadric")
 _QUAT_EPS = 1e-12
+_NO_ROLL = 1e-6
 _DUP_FEATURE_EPS = 1e-7
 _MOVE_EPS_M = 1e-7
+# What single precision adds to a place of a joint below a long chain of others, for each metre.
+_ROUNDING = 1e-5
 _TURN_EPS_RAD = 1e-8
 _REST_TARGET_EPS = 1e-5
 _ZERO_TRANS_M = 5e-5
@@ -152,13 +157,27 @@ def quat_angle_deg(a: NDArray[np.float64], b: NDArray[np.float64]) -> float:
     return math.degrees(float(np.linalg.norm(quat_log(quat_mul(quat_conj(a), b)))))
 
 
+def joint_rules(drivers: Mapping[str, Any]) -> dict[str, Any]:
+    """The joints that follow others among what a slot of drivers holds, which can be a fitted pose driver instead."""
+    if drivers.get("kind") == POSE_DRIVER:
+        return {}
+    return {
+        joint: rule
+        for joint, rule in drivers.items()
+        if not (isinstance(rule, Mapping) and rule.get("kind") == POSE_DRIVER)
+    }
+
+
 def diff_transforms(
     rest: Mapping[str, Any],
     translations: NDArray[np.float64],
     rotations: NDArray[np.float64],
     worlds: Callable[[Mapping[str, Any]], NDArray[np.float32]],
 ) -> dict[str, dict[str, Any]]:
-    """Invert the native joint solver's rest-frame turns and displacements for a set of local TRS rows."""
+    """Invert the native joint solver's rest-frame turns and displacements for a set of local TRS rows.
+
+    A joint whose row is that of the rest moves only if the scale of its parents asks for it, and not by rounding.
+    """
     if not rest["names"]:
         return {}
     parents = rest["parents"]
@@ -177,6 +196,9 @@ def diff_transforms(
     offsets = np.vstack((posed[:, :3, 3], np.zeros(3)))
     pivots = np.vstack((rest_world[:, :3, 3], np.zeros(3)))
     moves = np.einsum("nji,nj->ni", parent_axes, offsets[:-1] - offsets[parents]) - (pivots[:-1] - pivots[parents])
+    same = (translations.astype(np.float32) == rest["translations"]).all(1)
+    same &= (rotations.astype(np.float32) == rest["rotations"]).all(1)
+    least = np.where(same, _ROUNDING * max(1.0, float(abs(rest_world[:, :3, 3]).max())), _MOVE_EPS_M)
     return {
         name: {
             "local": True,
@@ -184,17 +206,32 @@ def diff_transforms(
             "rotation": quat_exp(axes[i].T @ turns[i]).tolist(),
         }
         for i, name in enumerate(rest["names"])
-        if np.linalg.norm(moves[i]) > _MOVE_EPS_M or np.linalg.norm(turns[i]) > _TURN_EPS_RAD
+        if np.linalg.norm(moves[i]) > least[i] or np.linalg.norm(turns[i]) > _TURN_EPS_RAD
     }
+
+
+def without_roll(turn: NDArray[np.float64], axis: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The turn that brings `axis` where `turn` (XYZW) brings it, by the shortest way."""
+    roll = np.append(axis * (turn[:3] @ axis), turn[3])
+    size = float(np.linalg.norm(roll))
+    # A half turn to the opposite direction has no roll of its own.
+    return turn if size < _NO_ROLL else quat_mul(turn, quat_conj(roll / size))
 
 
 def encode_driver_feature(
     rest_rots: NDArray[np.float64],
     sample_rots: NDArray[np.float64],
     control_vals: NDArray[np.float64],
+    axes: NDArray[np.float64] | None,
 ) -> NDArray[np.float64]:
-    """Encode rest-relative SO(3) log-rotations of driver joints concatenated with scalar controls."""
-    parts = [quat_log(quat_mul(quat_conj(rest_rots[i]), sample_rots[i])) for i in range(len(rest_rots))]
+    """Encode rest-relative SO(3) log-rotations of driver joints concatenated with scalar controls.
+
+    With `axes`, the length of each joint in its own frame, a roll about it does not count.
+    """
+    turns = [quat_mul(quat_conj(rest_rots[i]), sample_rots[i]) for i in range(len(rest_rots))]
+    if axes is not None:
+        turns = [without_roll(turn, axis) for turn, axis in zip(turns, axes, strict=True)]
+    parts = [quat_log(turn) for turn in turns]
     if len(control_vals):
         parts.append(np.asarray(control_vals, dtype=np.float64))
     return np.concatenate(parts) if parts else np.empty(0, dtype=np.float64)

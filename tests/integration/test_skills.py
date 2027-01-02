@@ -42,6 +42,7 @@ def furthest_mm(mine: kata.Geometry, ref: kata.Geometry) -> float:
         ("kata-body/scripts/body_demo.py", ["body"], ["body.png", "body.kata"]),
         ("kata-garment/scripts/cloth_demo.py", [], ["skirt.png", "pleat.png", "worn.png", "skirt.json"]),
         ("kata-hair/scripts/hair_demo.py", [], ["whole.png", "layers.png", "swept.png", "swept.kata"]),
+        ("kata-rig/scripts/rig_demo.py", [], ["poses.png", "body.kata", "body.vrm", "body.glb"]),
     ],
 )
 def test_the_example_runs_in_an_empty_folder(tmp_path: Path, script: str, kinds: list[str], made: list[str]) -> None:
@@ -63,7 +64,8 @@ def test_a_face_follows_the_reference_and_keeps_only_its_own_curves() -> None:
     step = next(e for e in chin.recipe.entries if e.id == "match")
     curves = step.parameters["settings"]["curves"].values()
     places = np.array([p for line in curves for p in line["curve"]["controls"].values()])
-    to_points = np.linalg.norm(places[:, None] - ref.point["position"][None], axis=2).min(1)
+    lone = np.repeat(np.arange(len(ref.point["id"])), 3)  # each point as a triangle of its own
+    to_points = skin.closest_points(kata.Geometry.polygons(ref.point["position"], lone), places)["distance"]
     assert np.median(to_points) > 0.0002, "the curves go through points of the reference"
     assert len(places) < len(ref.point["id"]) / 10
 

@@ -151,6 +151,16 @@ pub(super) fn kernel_pose(
     Ok(Skeleton::with_meta(out, s))
 }
 
+/// The undriven joints that stand for each driven one, with their shares.
+#[pyfunction]
+pub(super) fn kernel_carriers(
+    s: Option<&Skeleton>,
+    drivers: &Bound<'_, PyAny>,
+) -> PyResult<BTreeMap<usize, Vec<(usize, f32)>>> {
+    let drivers: BTreeMap<String, kata_model::driver::Driver> = from_python(drivers, "drivers")?;
+    kata_kernel::driver::carriers(&rig(s), &drivers).map_err(input)
+}
+
 #[pyfunction(signature = (positions, widths, edges, skeleton, parent, count, *, joints_per_chain, name, symmetry_axis = None, start = 0.0, structures = None))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_cluster_chains<'py>(

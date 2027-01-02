@@ -17,7 +17,13 @@ from kata.io.export.common import (
     _thaw,
 )
 from kata.io.export.deliver import NO_ORIGIN, Origin, pick, with_faces
-from kata.io.export.geometry import _collect_parts, _remap_mapping, _report_first_person_loss, _resolve_optional_data
+from kata.io.export.geometry import (
+    _collect_parts,
+    _remap_mapping,
+    _report_first_person_loss,
+    _report_pose_drivers,
+    _resolve_optional_data,
+)
 from kata.io.export.mtoon import _map_kata_toon_to_mtoon
 from kata.io.export.names import standard_mapping
 from kata.io.export.pbr import _translate_pbr_material, _validate_material_data
@@ -128,17 +134,19 @@ def _attach_open_pbr_transforms(mat: dict[str, Any], transforms: Mapping[str, di
 
 
 def _filter_gltf_drivers(
+    values: Mapping[str, Value],
     resolved_drivers: dict[str, Any] | None,
     manifest: list[dict[str, Any]],
     *,
     target: str,
 ) -> dict[str, Any] | None:
+    note = (
+        f"{target} has no place for a pose_driver, which needs a program that works it out in each pose; "
+        "export_usd keeps one, given as drivers= or in the slot drivers"
+    )
+    _report_pose_drivers(values, manifest, note)
     if resolved_drivers is None:
         return None
-    note = (
-        f"pose_driver RBF table is not supported in {target} "
-        "(requires runtime PSD; use export_usd for lossless preservation)"
-    )
     if resolved_drivers.get("kind") == "pose_driver":
         _manifest_entry(manifest, "dropped", "drivers", note)
         return None
@@ -252,6 +260,7 @@ def export_glb(  # noqa: PLR0913
         manifest,
     )
     resolved_drivers = _filter_gltf_drivers(
+        values,
         _resolve_optional_data(values, "drivers", drivers, manifest),
         manifest,
         target="plain glTF",
@@ -419,6 +428,7 @@ def export_vrm(  # noqa: PLR0913
         manifest,
     )
     resolved_drivers = _filter_gltf_drivers(
+        values,
         _resolve_optional_data(values, "drivers", drivers, manifest),
         manifest,
         target="VRM 1.0",

@@ -171,7 +171,8 @@ def render_skill() -> str:
         (
             "These skills beside this one each begin with an example that runs without any files: "
             "[head](../kata-head/SKILL.md), [body, hands and feet](../kata-body/SKILL.md), "
-            "[clothes](../kata-garment/SKILL.md), [hair](../kata-hair/SKILL.md). "
+            "[clothes](../kata-garment/SKILL.md), [hair](../kata-hair/SKILL.md). To make a body move, see "
+            "[rigging and posing](../kata-rig/SKILL.md). "
             "[Comparing with a reference](references/compare.md) tells how to judge the result."
         ),
         "",
@@ -254,6 +255,12 @@ def render_skill() -> str:
             "root of the repository -> `kata.Character(library).use(library.get('head.start_nelly'), id='start')` -> "
             "`surface.subd_curves(c['start/cage'], ['eye_upper.L'])` reads a line, `surface.subd_fit` with the changed "
             "line pulls the cage. `library.ids(form='recipe')` lists what there is |"
+        ),
+        (
+            "| Make a body move | `c.use(library.get('rig.body'), id='rig')` adds joints, weights, helper joints and "
+            "shoulder shapes to a body of Kata -> `kata.posed(c, turns={'upper_arm.L': {'z': 52}}, mirror=True)` shows "
+            "a pose, and `kata.reach` finds the turns that put a hand on the body -> `c.revise('rig/arms', rows=...)` "
+            "changes how a joint bends -> `kata.export_vrm(c, meta=...)` |"
         ),
         (
             "| Add many parts at once | "
