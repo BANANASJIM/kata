@@ -42,7 +42,7 @@ def _pairs(row: Mapping[str, Any]) -> list[tuple[Any, Any]]:
     return list(itertools.pairwise(indices))
 
 
-def order(rows: Mapping[str, Any]) -> dict[str, int]:
+def _order(rows: Mapping[str, Any]) -> dict[str, set[str]]:
     graph: dict[str, set[str]] = {name: set() for name in rows}
     for name, row in rows.items():
         graph.update({f"{name}/{i}": set() for i in range(row["count"])})
@@ -53,6 +53,10 @@ def order(rows: Mapping[str, Any]) -> dict[str, int]:
                 message = f"{name}.over needs row names or strip indices from 0 to {row['count'] - 1}, got {a} over {b}"
                 raise ValueError(message)
             graph[a].add(b)
+    return graph
+
+
+def levels_for(graph: dict[str, set[str]]) -> dict[str, int]:
     levels: dict[str, int] = {}
     try:
         for key in TopologicalSorter(graph).static_order():
@@ -219,14 +223,15 @@ def layout(
     mesh: dict[str, Any], spec: dict[str, Any], rows: Mapping[str, Any], obstacles: list[dict[str, Any]] | None
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     rows = {name: _resize(row) for name, row in rows.items()}
-    levels = order(rows)
+    graph = _order(rows)
+    levels = levels_for(graph)
     support = mesh["positions"]
     origin = (support.min(axis=0) + support.max(axis=0)) / 2
     tree = _Tree()
     for name, row in rows.items():
         try:
             if "profiles" in row:
-                _fitted(tree, name, row, spec=spec, origin=origin, levels=levels)
+                _fitted(tree, name, row, spec=spec, origin=origin)
                 continue
             widths = _sample(row.get("widths", 1.0), row["count"])
             cuts = np.r_[0, np.cumsum(widths)] / widths.sum()
@@ -261,6 +266,9 @@ def layout(
                 else "Raise lift_profile, give through lines or detach_u"
             )
             report["warnings"].append(f"{key}: {depth * 1000:.2f} mm inside support. {advice}")
+    report["over"] = [
+        (a, b) for a in graph if a not in tree.ring and a in tree.misses for b in sorted(graph[a]) if b in tree.misses
+    ]
     return point, edge, report
 
 
@@ -286,15 +294,6 @@ def _tip(left: Array, right: Array, mid: Array, u: Array, begin: float) -> Array
     return scale
 
 
-def _banks(row: Mapping[str, Any], name: str, i: int, levels: dict[str, int]) -> tuple[float, float]:
-    """Local differences of order tilt the rims. Repeating the tilt never raises the entire row."""
-    order = row.get("over")
-    if isinstance(order, str):
-        return (0.0, 1.0) if order == "next" else (1.0, 0.0)
-    here = levels[f"{name}/{i}"]
-    return (float(here > levels.get(f"{name}/{i - 1}", here)), float(here > levels.get(f"{name}/{i + 1}", here)))
-
-
 def _row(  # noqa: PLR0913
     tree: _Tree,
     name: str,
@@ -313,6 +312,9 @@ def _row(  # noqa: PLR0913
     stop = _sample(row.get("split_u", default), max(1, n - 1))
     # Round a closed hem the last strip shares its edge with the first.
     closed = n > _OPEN_ONLY and np.allclose(lines[0], lines[-1])
+    if closed and isinstance(row.get("over"), str):
+        # A continuous ring repeats its tilt through the last seam. There is no innermost strip.
+        tree.ring.update(f"{name}/{i}" for i in range(n))
     split = np.r_[stop[0], stop, stop[0] if closed else stop[-1]]
     span = np.linalg.norm(np.diff(lines, axis=0), axis=2)
     centre = (cuts[1:] + cuts[:-1]) / 2
@@ -331,7 +333,8 @@ def _row(  # noqa: PLR0913
             path[:] += out[j] * levels[name] * gap * raised
             if release == 0 or (release == 1 and default == 0):
                 path[:] += (path - centreline) * (overlap - 1)
-                path[:] += facing * _banks(row, name, i, levels)[j - i] * gap * raised
+                if key in tree.ring and j - i == int(row["over"] == "next"):
+                    path[:] += facing * gap * raised
             uncut.append(path.copy())
             if release == 1:
                 continue
@@ -365,6 +368,7 @@ class _Tree:
         self.ids: list[Any] = []
         self.edges: list[tuple[int, int]] = []
         self.regions: dict[str, list[int]] = {}
+        self.ring: set[str] = set()
         self.misses: dict[str, float] = {}
         self.warnings: list[str] = []
         self.size = 0
@@ -498,22 +502,20 @@ def _limit_overshoot(left: Array, right: Array, stride: int) -> None:
 
 def _rim_paths(  # noqa: PLR0913
     line: Array, p: Mapping[str, Any], key: str, at: Array, u: Array, *, joined: bool
-) -> tuple[Array, Array, Array, Array, Array]:
+) -> tuple[Array, Array, Array]:
     mid = spline(line, at, u)
-    span = profile(np.asarray(p["width_m"]), u)
-    span[:-1] = np.maximum(span[:-1], np.finfo(np.float32).eps)
-    span[-1] = 0
     if joined:
         chord = np.asarray(p["width_m"])[:, None] * np.asarray(p["across"])
         left, right = spline(line - chord / 2, at, u), spline(line + chord / 2, at, u)
-        return mid, span, left, right, np.ones_like(u)
+        return left, right, np.ones_like(u)
+    span = profile(np.asarray(p["width_m"]), u)
+    span[:-1] = np.maximum(span[:-1], np.finfo(np.float32).eps)
+    span[-1] = 0
     side, sign = _across_directions(mid, p, key, at, u)
-    return mid, span, mid - side * span[:, None] / 2, mid + side * span[:, None] / 2, sign
+    return mid - side * span[:, None] / 2, mid + side * span[:, None] / 2, sign
 
 
-def _fitted(  # noqa: PLR0913
-    tree: _Tree, name: str, row: Mapping[str, Any], *, spec: Mapping[str, Any], origin: Array, levels: dict[str, int]
-) -> None:
+def _fitted(tree: _Tree, name: str, row: Mapping[str, Any], *, spec: Mapping[str, Any], origin: Array) -> None:
     """The transverse lines pass through strip centres when each has its own section measurements."""
     profiles = row["profiles"]
     n = len(profiles)
@@ -538,29 +540,18 @@ def _fitted(  # noqa: PLR0913
         if joined:
             steps = int(np.ceil(steps / (len(at) - 1))) * (len(at) - 1)
         u = np.linspace(0, 1, steps + 1)
-        mid, span, left, right, sign = _rim_paths(line, p, key, at, u, joined=bool(joined))
-        low, high = _banks(row, name, i, levels)
-        tilt = (high - low) * np.minimum(span * _MAX_SLOPE, spec["clearance_m"])
-        offset = _facing(left, right, mid - origin) * tilt[:, None] / 2
-        left -= offset
-        right += offset
+        left, right, sign = _rim_paths(line, p, key, at, u, joined=bool(joined))
         if i and stop[i - 1] > 0 and previous is not None:
             left[u <= stop[i - 1]] = previous[u <= stop[i - 1]]
         previous = right
         if joined:
             _limit_overshoot(left, right, steps // (len(at) - 1))
-        else:
-            # Layer tilt can reverse the section after the directions were transported.
-            chord = right - left
-            flip = _section_sign(mid, chord)
-            left, right = mid - flip[:, None] * chord / 2, mid + flip[:, None] * chord / 2
-            sign *= flip
         bias = profile(np.asarray(p["bias"]), u) * sign
         height = profile(np.asarray(p["crest_m"]), u)
-        normal = _facing(left, right, mid - origin)
+        normal = _facing(left, right, (left + right) / 2 - origin)
         crest = (left + right) / 2 + (right - left) * bias[:, None] + normal * height[:, None]
         for label, j, path in (("A", i, left), ("B", i + 1, right)):
             share = int(np.searchsorted(u, stop[j - 1], side="right")) if 0 < j < n else 0
             tree.add(f"{key}/{label}", path, f"{name}/edge/{j}", share)
         tree.add(f"{key}/T", crest)
-        tree.misses[key] = float(np.linalg.norm(mid[-1] - line[-1]))
+        tree.misses[key] = float(np.linalg.norm((left[-1] + right[-1]) / 2 - line[-1]))

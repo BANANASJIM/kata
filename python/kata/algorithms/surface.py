@@ -31,7 +31,7 @@ from kata.core.arguments import (
     real,
 )
 from kata.core.value import Data, Geometry, Skeleton, public_report
-from kata.geometry import curve_schema
+from kata.geometry import curve_schema, strip_layers
 from kata.kernels import lift as lift_kernel
 from kata.kernels import measure_rows, native, row_coverage, strands
 from kata.kernels import normals as normals_kernel
@@ -3141,8 +3141,9 @@ def surface_trace_guides(  # noqa: PLR0913
     spacing by up to that fraction while keeping the same boundaries.
 
     `width_overlap` multiplies the width of independent strips. `over="next"` lays each over the next,
-    `"previous"` reverses it. Or give [above, below] pairs by strip index or row name. Each strip tilts by
-    `clearance_m` between its rims without stacking the offsets along the row. With overlap or ordering,
+    `"previous"` reverses it. Or give [above, below] pairs by strip index or row name. Strip pairs
+    seat their overlapping rims from the inside out at `clearance_m`. Inspect `layers` as for
+    `curve_strip_contacts`. A closed ring repeats the same tilt all the way round. With overlap or ordering,
     edges are independent by
     default. Otherwise they share their first half. `taper_from` sets the earliest narrowing along the
     path. Width and thickness taper together to a fine point. `step_m` sets sampling. Rows derive
@@ -3274,7 +3275,7 @@ def surface_trace_guides(  # noqa: PLR0913
     if rows is not None:
         resolved = _resolve_rows(surface, rows, mirror=mirror)
         point, edge, report = row_kernel.layout(packed_surface, spec, resolved, obs_meshes)
-        return Geometry(point=point, edge=edge, whole={"deliver": False}), report
+        return strip_layers.finish(point, edge, report, clearance_m)
     mesh, report = native.surface_trace_guides(packed_surface, spec, obstacles=obs_meshes)
     told = {"stuck": "run on the spot, as they find no way past an obstacle", "through": "go through an obstacle"}
     report["warnings"] = [
@@ -3583,6 +3584,7 @@ def extract_strands(  # noqa: PLR0913
     the local tolerance and the peak also exceeds the absolute limit. See `deviation` for both.
 
     The drawing under `curves` carries curve_width, curve_thickness and curve_normal at each station.
+    `over` lists inferred [upper, lower] strip names for `curve_strip_contacts`. Check them before applying any.
     The rows give transverse lines and section profiles. The report lists `joined` rims sharing
     an original border, `tucked` lower rims and `crossed` roots. `tuck_m` sets the local underlap.
     Set it to zero for shared borders alone. Inspect the finished loft using `coverage_raycast`.
@@ -3609,6 +3611,9 @@ def extract_strands(  # noqa: PLR0913
         max_deviation=max_deviation,
         max_deviation_m=max_deviation_m,
     )
+    report["over"] = [
+        [f"{name}/{a}", f"{name}/{b}"] for name, row in report["rows"].items() for a, b in row.pop("over")
+    ]
     if surface is None:
         report["warnings"] = ["Coverage unchecked. Supply an aligned support to compare the finished loft"]
     if not report["rows"]:

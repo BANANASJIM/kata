@@ -162,7 +162,7 @@ c = c.revise("trace", rows={"back.L": dict(rows["back.L"], count=9)})
 
 - For a smooth run, omit `over` and `width_overlap`. `split_u` sets where each seam opens. The free ends narrow in
   width and thickness together. To keep a cut edge, give `split_u=1` and `tip="blunt_cap"`.
-- For overlapping strips, use `over="next"` or `"previous"` to tilt each strip over its neighbour. The order survives a count change.
+- For overlapping strips, use `over="next"` or `"previous"` to seat each rim on its neighbour. The order survives a count change.
   The tilt stays local, including around a closed hem. Use `accents=False` to give all crests the same relative rise.
 - Without `through`, use `smooth_radius_m` on the trace step to soften small bumps on the support. In a row,
   set `lift_profile` in metres and `detach_u` where it should leave the support.
@@ -219,6 +219,38 @@ Before editing, compare the finished loft against the source with
 `surface.coverage_raycast(skin, locks, reference=reference, read=read, loft=loft_report)["fit"]`.
 Check the roots, exposed skin and layer changes in matching views. A fork can yield multiple strips.
 Change `count` to redistribute a row. Keep a copy of the unedited drawing.
+
+## Lay one strip on another
+
+Use this for a wandering edge where two strips cross, or a rim that stands away from the strip
+beneath it. In a new drawing, give `over=[[0, 1], [1, 2]]` in the row to lay 0 over 1 over 2.
+On a fitted drawing the inferred order is a suggestion in `read["over"]`. Inspect it first.
+
+```python
+survey = curve.curve_strip_contacts(demo["fit"], over=read["over"], clearance_m=0.0006)
+print(survey["contacts"][:5])
+```
+
+`contacts` lists the largest distances first. A negative `gap_m` means the rim goes through the
+strip named by `under`. A positive one means it floats above. Look at the interval `u` on the named
+rim in a grazing view. Leave hidden roots and intentional gaps alone. Check the order against
+the picture. Use the full rim name `row0/0/B` to hold A fixed, or `row0/0` for both rims.
+
+Put all chosen pairs in one call. Each rim lands on the new position of its neighbour.
+Here the first two contacts stand in for your selection.
+
+```python
+chosen = [(hit["rim"], hit["under"]) for hit in survey["contacts"][:2]]
+plan = curve.curve_strip_contacts(demo["fit"], over=chosen, clearance_m=0.0006)
+if plan["edits"]:
+    seated = demo.apply(curve.curve_edit, "fit", id="seat", curves=kata.At("fit"), edits=plan["edits"])
+    print(plan["moved_m"], plan["crossings"], plan["warnings"])
+    original = seated.remove("seat")
+```
+
+For a tip meant to lift away, set `free_from=0.8` to keep the last fifth. Compare the live loft
+from above and from the side. Check the opposite edge, the parting and the ends. Use
+`close_slits` for a hole with no strip underneath.
 
 ## Close a long gap
 
