@@ -119,6 +119,9 @@ EDITS: dict[str, Callable[[], tuple[Geometry, Any]]] = {
     "combine.stitch": lambda: mesh.combine(a=_full(_tube()), b=_full(_tube(1.1)), stitch="a"),
     "weld": lambda: (mesh.weld(_full(_grid()))[0], None),
     "extract_faces": lambda: mesh.extract_faces(_full(_grid()), faces=_MIDDLE),
+    "extract_faces.plane": lambda: mesh.extract_faces(
+        _full(_grid()), plane={"origin": [2.25, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}, cut_line="cut"
+    ),
 }
 
 
@@ -293,6 +296,16 @@ SPREADS: dict[str, tuple[Callable[[], tuple[list[Geometry], Geometry]], float, f
     "subdivide_region": (lambda: _done(topology.subdivide_region, _spread(_grid()), ids=_MIDDLE), 1.0, 0.5, 1e-5),
     "ring_insert": (lambda: _done(topology.ring_insert, _spread(_grid()), edge=[0, 1]), 0.5, 0.5, 1e-5),
     "extract_faces": (lambda: _done(mesh.extract_faces, _spread(_grid()), faces=_MIDDLE), 0.0, 0.0, 1e-5),
+    "extract_faces.plane": (
+        lambda: _done(
+            mesh.extract_faces,
+            _spread(_grid()),
+            plane={"origin": [2.25, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]},
+        ),
+        0.75,
+        0.5,
+        1e-5,
+    ),
 }
 
 

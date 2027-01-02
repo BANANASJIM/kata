@@ -270,9 +270,17 @@ def render_skill() -> str:
         (
             "| Fit hands, feet and a head already in place | "
             "`g, report = mesh.combine(stitch='body', body=body, head=head, mirror=True, "
-            "**{'hand.L': hand, 'foot.L': foot})` fits and welds the closest open rings of equal size. "
-            "`report['warnings']` names a part left too far from its opening and any sharp turn. After shaping "
-            "or subdivision, `mesh.extract_faces(g, part='hand.R')` returns the hand with its own point and face IDs |"
+            "**{'hand.L': hand, 'foot.L': foot})` fits and welds the closest open rings of equal size without "
+            "collapsing duplicate-vertex UV seams (`seam_check`, `seam_sync`, `stitch_seam` and `cap_holes` keep UV "
+            "seams split too). `report['warnings']` names a part left too far from its opening and any sharp turn. "
+            "After shaping or subdivision, `mesh.extract_faces(g, part='hand.R')` returns the hand with its own point "
+            "and face IDs |"
+        ),
+        (
+            "| Cut a mesh with a plane | "
+            "`half, report = mesh.extract_faces(g, plane={'origin': p, 'normal': n}, cut_line='rim')` "
+            "keeps `(x - p) · n >= 0` for triangles, quads and n-gons, carries all attributes, and names the cut "
+            "rim in `edge['region/rim']` |"
         ),
         (
             "| Start from a ready head, hand, foot or body | `library = kata.Library('library')`, the folder in the "

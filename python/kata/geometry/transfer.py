@@ -42,7 +42,11 @@ def _csr(csr: Mapping[str, Any]) -> carry.Sources:
 
 
 def _edges(g: Geometry) -> Array:
+    if "point" not in g.corner or "size" not in g.face:
+        return np.asarray(g.edge.get("point", _NO_EDGES))
     corners, sizes = g.corner["point"], g.face["size"]
+    if len(sizes) == 0:
+        return _NO_EDGES
     following = np.roll(corners, -1)
     ends = np.cumsum(sizes, dtype=int)
     following[ends - 1] = corners[ends - sizes]
