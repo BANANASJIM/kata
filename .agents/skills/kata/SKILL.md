@@ -31,6 +31,20 @@ kata.spec("standard")  # the part slots, joints, expressions and landmarks a fin
 
 These skills beside this one each begin with an example that runs without any files: [head](../kata-head/SKILL.md), [body, hands and feet](../kata-body/SKILL.md), [clothes](../kata-garment/SKILL.md), [hair](../kata-hair/SKILL.md). To make a body move, see [rigging and posing](../kata-rig/SKILL.md). [Comparing with a reference](references/compare.md) tells how to judge the result.
 
+## Replay a strip from two rails
+
+Fit only the edges, ridges and turns that define the shape. Spans between curves are straight. Use `surface.surface_loft` for smooth interpolation across them. Do not fit a curve to every row or column of an existing mesh.
+
+```python
+from kata.algorithms import mesh, surface
+
+a = surface.curve_fit([[0, 0, 0], [1, 0, 0]], "left")
+b = surface.curve_fit([[0, 1, 0], [1, 1, 0]], "right")
+strip, report = mesh.sheets({"strip": {"rails": [a["curve"], b["curve"]], "count": 16}})
+```
+
+Use `sections` for cross sections. Their curves must all be open or all closed. Closed sections close the seam automatically. Rails must be open and run in the same direction. Unequal arc lengths can misalign landmarks. Change `count` to vary density along the curves. Rebuild fixed grids such as `states` and UVs at the new density.
+
 ## Common Chains
 
 | Workflow | Chain |
@@ -348,7 +362,7 @@ Combine, cut, mirror, weld, name and check meshes; find crossings, holes and loo
 | `seam_sync` | step | Align and synchronize the boundary vertices of two meshes that meet, moving one to close a neck or wrist gap. | `position_blend: float [0, 1]`, `transition_rings: int >= 0`, `max_distance_m: float >= 0` |
 | `set_deliver` | step | Leave a part out of exported files, such as a helper mesh (`False`), or mark it as finished (`True`). | — |
 | `set_landmarks` | step | Name places on a mesh, such as the chin or the tip of the nose, by point ID, name or nearest position. | — |
-| `sheets` | step | Turn grids of points that you computed into one mesh. | — |
+| `sheets` | step | Build a sheet or ribbon mesh from named curves, rails, sections or point grids. | `SheetGrid.count: int >= 2` |
 | `stitch_seam` | step | Weld a part onto another along their open edges, as a hand to an arm, with matching normals, weights, UVs. | `align: Literal['similarity', 'rigid', 'none']`, `mode: Literal['weld', 'keep_split']`, `balance: float [0, 1]`, `normal_mode: Literal['average', 'host', 'part']`, `skin_mode: Literal['blend', 'host', 'part']`, `transition_rings: int >= 0` |
 | `symmetry_map` | query | Find the twin of each point on the other side of a mesh, and check whether the mesh is symmetric. | `axis: Literal['x', 'y', 'z']`, `center: float finite`, `tolerance_m: float > 0` |
 | `tag_region` | step | Name a group of faces or a line of edges (a region, like a vertex group), for later steps to take by name. | — |
