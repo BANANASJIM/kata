@@ -660,25 +660,32 @@ def _draw(desk: _Desk, sides: Sequence[str]) -> tuple[dict[str, _Line], dict[str
     return drawn, boxes
 
 
-def _self_folds(
+def _audit_folds(
     strokes: Mapping[str, Stroke],
     sides: Sequence[str],
     drawn: Mapping[str, _Line],
     surface: stroke_kernel.Surface,
-) -> dict[str, dict[str, dict[str, int]]]:
-    """Per-stroke fold and self-crossing audit merged across mirrored sides."""
-    per_grid = stroke_kernel.audit_self_folds(drawn, surface)
-    found: dict[str, dict[str, dict[str, int]]] = {}
+) -> tuple[dict[str, dict[str, dict[str, int]]], dict[str, dict[str, int]]]:
+    """Per-stroke real self-fold and driver-overlap audits merged across mirrored sides."""
+    per_grid_folds, per_grid_overlaps = stroke_kernel.audit_folds(drawn, surface)
+    folds: dict[str, dict[str, dict[str, int]]] = {}
+    overlaps: dict[str, dict[str, int]] = {}
     for name in strokes:
-        merged: dict[str, dict[str, int]] = {}
+        merged_folds: dict[str, dict[str, int]] = {}
+        merged_overlaps: dict[str, int] = {}
         for side in sides:
-            for state, counts in per_grid.get(_grid(name, side), {}).items():
-                slot = merged.setdefault(state, {"crossings": 0, "folded_triangles": 0})
+            grid = _grid(name, side)
+            for state, counts in per_grid_folds.get(grid, {}).items():
+                slot = merged_folds.setdefault(state, {"crossings": 0, "folded_triangles": 0})
                 slot["crossings"] += counts["crossings"]
                 slot["folded_triangles"] += counts["folded_triangles"]
-        if merged:
-            found[name] = merged
-    return found
+            for state, count in per_grid_overlaps.get(grid, {}).items():
+                merged_overlaps[state] = merged_overlaps.get(state, 0) + count
+        if merged_folds:
+            folds[name] = merged_folds
+        if merged_overlaps:
+            overlaps[name] = merged_overlaps
+    return folds, overlaps
 
 
 @register(id="layer_strip")
@@ -741,6 +748,8 @@ def layer_strip(  # noqa: PLR0913
     middle of a scar over an open eye, or behind other skin.
     `report["clearance_m"]` gives the largest extra forward correction per stroke.
     `report["self_folds"]` reports any stroke and state with residual self-crossings or folded triangles.
+    `report["driver_overlaps"]` reports stroke-triangle crossings inherited from pre-existing overlapping triangles on
+    the driver surface (such as closed lips), separate from real stroke folds.
     `report["stroke_crossings"]` reports any pair of strokes and state or mix with residual inter-stroke crossings.
 
     Makeup with an edge is a stroke; what fades out is painted with `texture.paint`.
@@ -781,13 +790,14 @@ def layer_strip(  # noqa: PLR0913
         if morph:
             pose = morph[:-2] if mirror else morph
             fresh.setdefault(pose, set()).add(morph)
-    folds = _self_folds(strokes, sides, drawn, desk.surface)
+    folds, driver_overlaps = _audit_folds(strokes, sides, drawn, desk.surface)
     crossings = stroke_kernel.stroke_crossings(drawn, desk.surface)
     report: dict[str, Any] = {
         "strokes": {name: _told(desk, name, sides, drawn) for name in strokes},
         "landed": {name: round(min(drawn[_grid(name, side)].landed for side in sides), 4) for name in strokes},
         "clearance_m": {name: max(drawn[_grid(name, side)].clearance for side in sides) for name in strokes},
         "self_folds": folds,
+        "driver_overlaps": driver_overlaps,
         "stroke_crossings": crossings,
         "expressions": {
             pose: {"morphs": [{"morph": morph, "weight": 1.0} for morph in sorted(morphs)]}

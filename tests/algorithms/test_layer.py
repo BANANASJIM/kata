@@ -3963,3 +3963,88 @@ def test_guard_all_reconverges_arc_induced_mix_self_crossings() -> None:
             len(native.intersecting_faces(mixed(j_cards, weights).point["position"], j_tris, touch=0.0)["crossing"])
             == 0
         ), weights
+
+
+def _lip_pocket_mesh(*, overlap_mm: float = 0.0) -> Geometry:
+    """Two-lip surface turning into an unseen overhanging mouth pocket, optionally overlapping at the seam."""
+    x = np.linspace(-0.02, 0.02, 41)
+    shift = overlap_mm * 0.001
+    # Lower chin -> lower lip crest -> folds back under lower lip into -4 mm unseen mouth cavity
+    # -> back wall -> folds back under upper lip -> upper lip crest -> philtrum/nose base.
+    profile_yz = np.array(
+        [
+            [0.0180, 0.0000],
+            [0.0235, 0.0008],
+            [0.0258, 0.0005],
+            [0.02649 + shift, 0.0001],
+            [0.0258, -0.0014],
+            [0.0245, -0.0040],
+            [0.0285, -0.0040],
+            [0.0272, -0.0014],
+            [0.02651 - shift, 0.0001],
+            [0.0275, 0.0006],
+            [0.0298, 0.0009],
+            [0.0390, 0.0000],
+        ],
+        dtype=float,
+    )
+    pts = np.array([[xi, y, z - 12.0 * xi * xi] for y, z in profile_yz for xi in x], dtype=np.float32)
+    at = np.arange(len(pts)).reshape(len(profile_yz), len(x))
+    quads = np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:], at[1:, :-1]], axis=-1).reshape(-1)
+    return Geometry.polygons(pts, quads, 4)
+
+
+def test_laid_stroke_traces_visible_surface_across_closed_lip_pocket_and_smooth_head() -> None:
+    line = [[-0.0126, 0.0282], [-0.007, 0.0266], [0.0, 0.0265], [0.007, 0.0266], [0.0126, 0.0282]]
+    stroke: dict[str, Any] = {"points": line, "width": [0.0001, 0.0012, 0.0006, 0.0012, 0.0]}
+
+    # 1. Smooth curved surface: zero folds, zero driver overlaps, zero warnings.
+    smooth = _shaped(
+        _wall(41).replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None}),
+        lambda x, y: -6.0 * (x - 0.025) ** 2 - 4.0 * (y - 0.025) ** 2,
+    )
+    smooth_stroke: dict[str, Any] = {
+        "points": [[0.012, 0.027], [0.025, 0.025], [0.038, 0.027]],
+        "width": [0.0001, 0.0012, 0.0],
+    }
+    _, smooth_rep = layer_strip(smooth, strokes={"mouth": smooth_stroke}, spacing_m=0.00045, co_active=[])
+    assert smooth_rep["self_folds"] == {}
+    assert smooth_rep["driver_overlaps"] == {}
+    assert smooth_rep["warnings"] == []
+
+    # 2. Clean closed-lip pocket (0 driver intersections): traces visible lips without diving into the -4 mm cavity.
+    pocket = _lip_pocket_mesh(overlap_mm=0.0)
+    pocket_hits = native.intersecting_faces(pocket.point["position"], packing.triangles(pocket), touch=0.0)["crossing"]
+    assert len(pocket_hits) == 0
+    strip, rep = layer_strip(pocket, strokes={"mouth": stroke}, spacing_m=0.00045, co_active=[])
+    assert rep["self_folds"] == {}
+    assert rep["driver_overlaps"] == {}
+    assert rep["warnings"] == []
+    assert rep["landed"]["mouth"] > 0.95
+    # Visible lip crests at x = +/-12.6 mm sit at z >= -0.0018 m; interior mouth pocket sits at z <= -0.004 m.
+    assert float(strip.point["position"][:, 2].min()) > -0.0020
+
+
+def test_laid_stroke_separates_real_folds_from_driver_boundary_overlaps() -> None:
+    line = [[-0.0126, 0.0282], [-0.007, 0.0266], [0.0, 0.0265], [0.007, 0.0266], [0.0126, 0.0282]]
+    mouth_stroke: dict[str, Any] = {"points": line, "width": [0.0001, 0.0012, 0.0006, 0.0012, 0.0]}
+
+    # Pre-existing overlapping closed-lip boundaries on the driver surface.
+    closed = _lip_pocket_mesh(overlap_mm=0.5)
+    closed_hits = native.intersecting_faces(closed.point["position"], packing.triangles(closed), touch=0.0)["crossing"]
+    assert len(closed_hits) > 0
+    strip, rep = layer_strip(closed, strokes={"mouth": mouth_stroke}, spacing_m=0.00045, co_active=[])
+    assert rep["self_folds"] == {}
+    assert rep["driver_overlaps"]["mouth"]["rest"] > 0
+    assert rep["warnings"] == []
+    assert float(strip.point["position"][:, 2].min()) > -0.0020
+
+    # A genuinely self-crossing figure-8 stroke on the smooth region is caught in self_folds and warnings.
+    loop_stroke: dict[str, Any] = {
+        "points": [[-0.010, 0.035], [0.010, 0.037], [0.010, 0.033], [-0.010, 0.037]],
+        "width": 0.0015,
+    }
+    _, loop_rep = layer_strip(closed, strokes={"loop": loop_stroke}, spacing_m=0.0005, co_active=[])
+    assert loop_rep["self_folds"]["loop"]["rest"]["crossings"] > 0
+    assert loop_rep["driver_overlaps"] == {}
+    assert any("folds or self-crosses" in w for w in loop_rep["warnings"])
