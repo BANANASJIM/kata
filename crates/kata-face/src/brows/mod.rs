@@ -137,4 +137,88 @@ mod tests {
                 < f64::from(SYMMETRY_M)
         );
     }
+
+    #[test]
+    fn off_center_face_matches_centered_brows_across_all_input_modes() {
+        let base = grid();
+        let (centered_lm, _) = rig(base.clone(), None, None, curves::Lines::new(), false).expect("centered landmarks");
+        let shift = Vec3::new(10.0, 5.0, 2.0);
+        let translate = |mut m: Mesh, delta: Vec3| -> Mesh {
+            m.positions = m
+                .positions
+                .iter()
+                .map(|&p| (Vec3::from(p) + delta).to_array())
+                .collect();
+            m
+        };
+
+        // 1. Landmark-driven brows on both +X and -X translated faces match centered morphs.
+        for delta in [shift, Vec3::new(-7.5, -2.0, 1.0)] {
+            let moved = translate(base.clone(), delta);
+            let (built, _) = rig(moved, None, None, curves::Lines::new(), false).expect("translated landmarks");
+            for (name, expected) in &centered_lm.morphs {
+                let actual = &built
+                    .morphs
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .expect("matching morph")
+                    .1
+                    .positions;
+                for (i, (a, e)) in actual.iter().zip(expected.positions.iter()).enumerate() {
+                    assert!(
+                        Vec3::from(*a).distance(Vec3::from(*e)) < 1e-5,
+                        "delta={delta:?} morph {name} drifted at {i}: {a:?} vs {e:?}"
+                    );
+                }
+            }
+        }
+
+        // 2. Front-projected rest line mirrors across face midline (not x = 0).
+        let mut bare_centered = base;
+        bare_centered.landmarks.clear();
+        let centered_lines = serde_json::from_value(json!({"rest": [[0.01, 0.02], [0.03, 0.02]]})).expect("lines");
+        let (centered_curve, _) =
+            rig(bare_centered.clone(), None, None, centered_lines, false).expect("centered curve");
+        let moved_bare = translate(bare_centered, shift);
+        let moved_lines = serde_json::from_value(json!({
+            "rest": [[0.01 + f64::from(shift.x), 0.02 + f64::from(shift.y)], [0.03 + f64::from(shift.x), 0.02 + f64::from(shift.y)]]
+        }))
+        .expect("shifted lines");
+        let (moved_curve, moved_res) = rig(moved_bare, None, None, moved_lines, false).expect("translated curve");
+        let right_inner_x = moved_res.report["brows"]["rest.R"][0][0].as_f64().expect("rest.R x");
+        assert!(
+            (right_inner_x - (f64::from(shift.x) - 0.01)).abs() < 1e-5,
+            "{right_inner_x}"
+        );
+        for (name, expected) in &centered_curve.morphs {
+            let actual = &moved_curve
+                .morphs
+                .iter()
+                .find(|(n, _)| n == name)
+                .expect("morph")
+                .1
+                .positions;
+            for (a, e) in actual.iter().zip(expected.positions.iter()) {
+                assert!(Vec3::from(*a).distance(Vec3::from(*e)) < 1e-5, "{name}: {a:?} vs {e:?}");
+            }
+        }
+
+        // 3. Edge-region-only brows keep inner-to-outer order on translated faces.
+        let mut edge_only = moved_curve;
+        edge_only.landmarks.clear();
+        edge_only.morphs.clear();
+        let (from_edges, _) = rig(edge_only, None, None, curves::Lines::new(), false).expect("translated edge regions");
+        for (name, expected) in &centered_curve.morphs {
+            let actual = &from_edges
+                .morphs
+                .iter()
+                .find(|(n, _)| n == name)
+                .expect("morph")
+                .1
+                .positions;
+            for (a, e) in actual.iter().zip(expected.positions.iter()) {
+                assert!(Vec3::from(*a).distance(Vec3::from(*e)) < 1e-5, "{name}: {a:?} vs {e:?}");
+            }
+        }
+    }
 }

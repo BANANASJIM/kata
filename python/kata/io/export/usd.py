@@ -29,7 +29,6 @@ from kata.io.export.deliver import NO_ORIGIN, Origin, material_slots, pick
 from kata.io.export.geometry import (
     _remap_skin_joints,
     _report_first_person_loss,
-    _report_pose_drivers,
     _resolve_optional_data,
 )
 from kata.io.export.gltf import _strip_transforms_recursive
@@ -624,6 +623,16 @@ def _pack_part_for_usd(
     }
 
 
+def _pose_driver_slots(values: Mapping[str, Value]) -> dict[str, tuple[dict[str, Any], Mapping[str, Any]]]:
+    found: dict[str, tuple[dict[str, Any], Mapping[str, Any]]] = {}
+    for slot, held in values.items():
+        if slot in ("drivers", "mapping"):
+            continue
+        if isinstance(held, Data) and isinstance(held.value, Mapping) and held.value.get("kind") == "pose_driver":
+            found[slot] = (dict(_thaw(held.value)), held.arrays)
+    return found
+
+
 def _pack_skeleton(
     values: Mapping[str, Value],
     skeleton: Skeleton | None,
@@ -641,6 +650,12 @@ def _pack_skeleton(
             _manifest_entry(manifest, "dropped", key, f"{key} omitted from USD")
         else:
             rig[key] = (data, arrays)
+    if pose_drivers := _pose_driver_slots(values):
+        if rig is None:
+            for slot in pose_drivers:
+                _manifest_entry(manifest, "dropped", f"driver {slot}", "pose_driver omitted from USD (no skeleton)")
+        else:
+            rig["pose_drivers"] = pose_drivers
     return rig
 
 
@@ -672,8 +687,9 @@ def export_usd(  # noqa: PLR0913
     `format` is inferred from `path`'s suffix or defaults to `"usdz"` when `path` is None; when `path` is given,
     writes the stage (plus companion textures for non-USDZ formats) to disk as well as returning the bytes.
     Preserves quads, edge/corner creases, `kata:*` primvars, `UsdSkel`, and MaterialX `open_pbr_surface`.
-    The Skeleton prim stores non-default scale inheritance and follow links, plus the `mapping` and `drivers`
-    slots (including fitted pose driver arrays) as custom `kata:*` attributes. Explicit arguments override the slots.
+    The Skeleton prim stores non-default scale inheritance and follow links, plus `mapping`, `drivers`, and every
+    `pose_driver` slot (including fitted pose driver arrays) as custom `kata:*` attributes. Explicit arguments override
+    the `mapping` and `drivers` slots; `spring_bones` is recorded as omitted in `report["losses"]` when supplied.
     Kata reads this data back. Other USD consumers need their own support to evaluate it.
     Faceless edge-curve geometries (`len(face["size"]) == 0` with `edge["point"]`) export as linear
     `UsdGeom.BasisCurves` with `widths`, `curve_normal`, `point["curve_*"]` vertex primvars, `edge["curve_*"]`
@@ -684,8 +700,6 @@ def export_usd(  # noqa: PLR0913
     out_path, resolved_fmt = _resolve_format(path, format)
     manifest: list[dict[str, Any]] = []
     _report_first_person_loss(values, manifest)
-    if drivers is None:
-        _report_pose_drivers(values, manifest, "the stage takes the slot drivers alone, or one pose driver as drivers=")
     delivery = pick(values, origin, manifest, every_part=include_non_deliver)
     skeleton = delivery.skeleton
     rig = _pack_skeleton(

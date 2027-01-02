@@ -1053,3 +1053,39 @@ def test_body_selectors_and_unknown_cuff_id_errors() -> None:
 
     for algo_id in ("body_proportion", "cuff_check", "muscle_profile", "muscle_shape"):
         assert "Selector" in registered(algo_id).spec["schemas"], algo_id
+
+
+def test_body_tools_expose_typeddict_schemas_and_muscle_shape_reports_moved() -> None:
+    prop_schemas = registered("body_proportion").spec["schemas"]
+    assert {"ProportionLayoutSpec", "BodySegmentSpec", "ProportionControlsSpec", "ProportionProfileSpec"} <= set(
+        prop_schemas
+    )
+    assert {"width", "depth"} <= set(prop_schemas["ProportionProfileSpec"])
+
+    align_schemas = registered("structure_align").spec["schemas"]
+    assert {
+        "StructureLayoutSpec",
+        "BodySegmentSpec",
+        "StructureRuleSpec",
+        "StructureBodySpec",
+        "StructureMuscleSpec",
+        "StructureAttachmentMoveSpec",
+        "StructureFitSpec",
+    } <= set(align_schemas)
+    assert {"from", "passes"} == set(align_schemas["StructureBodySpec"])
+    assert align_schemas["StructureFitSpec"]["rounds"]["range"] == ">= 1"
+    assert prop_schemas["ProportionLayoutSpec"]["ends"]["range"] == "[0, 0.5)"
+
+    prof_schemas = registered("muscle_profile").spec["schemas"]
+    assert {"MuscleProfileSpec", "MuscleSectionSpec"} <= set(prof_schemas)
+    assert {"at", "width_scale", "depth_scale", "guide_m", "roll_deg"} == set(prof_schemas["MuscleSectionSpec"])
+
+    shape_schemas = registered("muscle_shape").spec["schemas"]
+    assert {"MuscleShapeSpec", "MuscleSectionSpec"} <= set(shape_schemas)
+
+    _, moved_rep = body.muscle_shape(
+        STRIP, origin_ids=[10, 11], insertion_ids=[14, 15], shape={"width_axis": [1, 0, 0], "guide_m": [0, 0, 1]}
+    )
+    assert moved_rep["moved"] == 2
+    _, noop_rep = body.muscle_shape(STRIP, origin_ids=[10, 11], insertion_ids=[14, 15], shape={"width_axis": [1, 0, 0]})
+    assert noop_rep["moved"] == 0

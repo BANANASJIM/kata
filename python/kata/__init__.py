@@ -1189,6 +1189,7 @@ def export_usd(  # noqa: PLR0913
     image_files: Mapping[str, str] | None = None,
     mapping: Data | Mapping[str, Any] | None = None,
     drivers: Data | Mapping[str, Any] | None = None,
+    spring_bones: Data | Mapping[str, Any] | None = None,
     include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character as OpenUSD (`.usdz`, `.usda`, `.usdc`, `.usd`), for Blender, Houdini or Omniverse.
@@ -1198,8 +1199,10 @@ def export_usd(  # noqa: PLR0913
     `format` is inferred from `path`'s suffix or defaults to `"usdz"` when `path` is None; when `path` is given,
     writes the stage (plus companion textures for non-USDZ formats) to disk as well as returning the bytes.
     Preserves quads, edge/corner creases, `kata:*` primvars, `UsdSkel`, and MaterialX `open_pbr_surface`.
-    The Skeleton prim stores non-default scale inheritance and follow links, plus the `mapping` and `drivers`
-    slots (including fitted pose driver arrays) as custom `kata:*` attributes. Explicit arguments override the slots.
+    The Skeleton prim stores non-default scale inheritance and follow links, plus `mapping`, `drivers`, and every
+    `pose_driver` slot (including fitted pose driver arrays) as custom `kata:*` attributes. Explicit arguments override
+    the `mapping` and `drivers` slots.
+    `spring_bones` is recorded as omitted in `report["losses"]` when supplied.
     Kata reads this data back. Other USD consumers need their own support to evaluate it.
     Faceless edge-curve geometries (`len(face["size"]) == 0` with `edge["point"]`) export as linear
     `UsdGeom.BasisCurves` with `widths`, `curve_normal`, `point["curve_*"]` vertex primvars, `edge["curve_*"]`
@@ -1215,6 +1218,7 @@ def export_usd(  # noqa: PLR0913
         image_files=image_files,
         mapping=mapping,
         drivers=drivers,
+        spring_bones=spring_bones,
         include_non_deliver=include_non_deliver,
     )
 
@@ -1400,6 +1404,53 @@ def posed(  # noqa: PLR0913
     return {slot: move(slot, value) for slot, value in values.items()}
 
 
+_EXPORT_HANDLERS: dict[str, Any] = {
+    "gltf": io_export.export_glb,
+    "vrm1": io_export.export_vrm,
+    "mtlx": io_export.export_mtlx,
+    "usd": io_export.export_usd,
+}
+_EXPORT_INTERNAL = frozenset({"values", "origin", "profile", "format"})
+
+
+def _export_options(handler: Any) -> frozenset[str]:
+    return frozenset(
+        name
+        for name in _inspect.signature(handler).parameters
+        if not name.startswith("_") and name not in _EXPORT_INTERNAL
+    )
+
+
+def _export_dispatch(
+    target: Character | Mapping[str, Value],
+    format_name: str | Path,
+    kind: str,
+    given: Mapping[str, Any],
+    **extra: Any,
+) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
+    options = {fmt: _export_options(fn) for fmt, fn in _EXPORT_HANDLERS.items()}
+    allowed = options[kind]
+    passed = {name: val for name, val in given.items() if val is not None}
+    if bad := sorted(passed.keys() - allowed):
+        accepted = "; ".join(
+            f"{name}: {', '.join(fmt for fmt, names in options.items() if name in names)}" for name in bad
+        )
+        if "path" in bad:
+            target_out = "each XML document in the returned dict" if kind == "mtlx" else "the returned bytes"
+            hint = f" Only USD exports write to path; write {target_out} directly."
+        else:
+            hint = ""
+        message = (
+            f"option(s) {', '.join(bad)} are not supported for {format_name!r} export "
+            f"(accepted by: {accepted}; {kind} supports: {', '.join(sorted(allowed))}).{hint}"
+        )
+        raise ValueError(message)
+    result: tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]] = _EXPORT_HANDLERS[kind](
+        _values(target), origin=_origin(target), **extra, **passed
+    )
+    return result
+
+
 @overload
 def export(
     target: Character | Mapping[str, Value],
@@ -1408,9 +1459,6 @@ def export(
     mapping: Data | Mapping[str, Any] | None = None,
     drivers: Data | Mapping[str, Any] | None = None,
     spring_bones: Data | Mapping[str, Any] | None = None,
-    meta: Mapping[str, Any] | None = None,
-    image_files: Mapping[str, str] | None = None,
-    path: str | Path | None = None,
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
 ) -> tuple[bytes, dict[str, Any]]: ...
 
@@ -1424,8 +1472,6 @@ def export(
     drivers: Data | Mapping[str, Any] | None = None,
     spring_bones: Data | Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
-    image_files: Mapping[str, str] | None = None,
-    path: str | Path | None = None,
     normals: Literal["transform", "recompute"] = "transform",
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
     look_at: Literal["auto", "expression", "bone"] = "auto",
@@ -1440,12 +1486,7 @@ def export(
     target: Character | Mapping[str, Value],
     format: Literal["mtlx"],
     *,
-    mapping: Data | Mapping[str, Any] | None = None,
-    drivers: Data | Mapping[str, Any] | None = None,
-    spring_bones: Data | Mapping[str, Any] | None = None,
-    meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
-    path: str | Path | None = None,
 ) -> tuple[dict[str, str], dict[str, Any]]: ...
 
 
@@ -1457,7 +1498,6 @@ def export(
     mapping: Data | Mapping[str, Any] | None = None,
     drivers: Data | Mapping[str, Any] | None = None,
     spring_bones: Data | Mapping[str, Any] | None = None,
-    meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
     include_non_deliver: bool = False,
@@ -1474,64 +1514,44 @@ def export(  # noqa: PLR0913
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
-    normals: Literal["transform", "recompute"] = "transform",
-    shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
-    look_at: Literal["auto", "expression", "bone"] = "auto",
+    normals: Literal["transform", "recompute"] | None = None,
+    shading_normals: Literal["bake_to_normal", "keep"] | None = None,
+    look_at: Literal["auto", "expression", "bone"] | None = None,
     look_at_output_scale: float | None = None,
     look_at_ranges: float | Mapping[str, float] | None = None,
     first_person: Mapping[str, io_export.FirstPersonType] | None = None,
-    include_non_deliver: bool = False,
+    include_non_deliver: bool | None = None,
 ) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
     """Export a character to a file for a game engine, Blender or a VRM app: glTF, VRM, USD or MaterialX.
 
-    Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD.
+    Dispatches to `export_glb` (`'gltf'`), `export_vrm` (`'vrm1'` or a VRM profile JSON `Path`), `export_mtlx`
+    (`'mtlx'`), or `export_usd` (`'usd'`, `'usda'`, `'usdc'`, `'usdz'`). Only options accepted by the chosen format
+    may be passed (`None` leaves that format's own default). Only USD formats write to `path`; glTF/VRM return bytes
+    and MaterialX returns `{name: xml}`.
     """
-    values, origin = _values(target), _origin(target)
+    given = {
+        "mapping": mapping,
+        "drivers": drivers,
+        "spring_bones": spring_bones,
+        "meta": meta,
+        "image_files": image_files,
+        "path": path,
+        "normals": normals,
+        "shading_normals": shading_normals,
+        "look_at": look_at,
+        "look_at_output_scale": look_at_output_scale,
+        "look_at_ranges": look_at_ranges,
+        "first_person": first_person,
+        "include_non_deliver": include_non_deliver,
+    }
     if format == "vrm1" or isinstance(format, Path):
-        return io_export.export_vrm(
-            values,
-            origin=origin,
-            meta=meta or {},
-            mapping=mapping,
-            drivers=drivers,
-            spring_bones=spring_bones,
-            profile=format,
-            normals=normals,
-            shading_normals=shading_normals,
-            look_at=look_at,
-            look_at_output_scale=look_at_output_scale,
-            look_at_ranges=look_at_ranges,
-            first_person=first_person,
-        )
-    if look_at_ranges is not None:
-        message = "look_at_ranges requires a VRM export"
-        raise ValueError(message)
-    if first_person is not None:
-        message = "first_person requires a VRM export"
-        raise ValueError(message)
+        return _export_dispatch(target, format, "vrm1", given | {"meta": meta or {}}, profile=format)
     if format == "gltf":
-        return io_export.export_glb(
-            values,
-            origin=origin,
-            mapping=mapping,
-            drivers=drivers,
-            spring_bones=spring_bones,
-            shading_normals=shading_normals,
-        )
+        return _export_dispatch(target, format, "gltf", given)
     if format == "mtlx":
-        return io_export.export_mtlx(values, origin=origin, image_files=image_files)
+        return _export_dispatch(target, format, "mtlx", given)
     if format in ("usd", "usda", "usdc", "usdz"):
-        return io_export.export_usd(
-            values,
-            origin=origin,
-            path=path,
-            format=format,
-            image_files=image_files,
-            mapping=mapping,
-            drivers=drivers,
-            spring_bones=spring_bones,
-            include_non_deliver=include_non_deliver,
-        )
+        return _export_dispatch(target, format, "usd", given, format=format)
     message = (
         f"unknown export format {format!r}; "
         "expected 'gltf', 'vrm1', 'mtlx', 'usd', 'usda', 'usdc', 'usdz', or a profile Path"

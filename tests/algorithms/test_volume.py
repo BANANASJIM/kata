@@ -408,7 +408,7 @@ def test_full_character_recipe_tet_mesh_deform_update_soft_solve_cage_deform(tmp
                     "at": {"point": [0.05, 0.05, 0.05]},
                     "extent": 1.0,
                     "falloff": [0.5, 1.0],
-                    "scale": [0.1, 0.0, 0.0],
+                    "scale": [1.1, 1.0, 1.0],
                 }
             ],
         )
