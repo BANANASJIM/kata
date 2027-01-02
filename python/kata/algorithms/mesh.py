@@ -200,7 +200,7 @@ def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
 def vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
     """Get one smooth normal per vertex as an array, the same on both sides of a seam.
 
-    Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams.
+    Angle-weighted polygon smooth unit vertex normals, averaged across equal-position seams.
 
     See also: `shading.recompute_normals`, `shading.transfer_proxy_normals`, `shading.outline_normals`.
     """
@@ -208,7 +208,9 @@ def vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
 
 
 def _vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
-    return native.vertex_normals(geometry.point["position"], packing.triangles(geometry))
+    return mesh_seam_topology.smooth_vertex_normals(
+        geometry.point["position"], geometry.corner["point"], geometry.face["size"]
+    )
 
 
 @query(id="boundary_loops")

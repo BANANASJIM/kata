@@ -29,6 +29,7 @@ from kata.kernels import symmetry as symmetry_kernel
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import patch_stitch as mesh_patch_stitch
 from kata.kernels.mesh import queries as mesh_queries
+from kata.kernels.mesh import seam_topology as mesh_seam_topology
 from kata.kernels.mesh.patch_stitch_tables import PatchStitchOptions
 from kata.kernels.native import topology as native_topology
 from kata.kernels.topology import bridge as topo_bridge
@@ -529,7 +530,9 @@ def quad_patch(sides: Sequence[ArrayLike], *, region: str | None = None) -> tupl
         selection.check_name(region, "region")
     mesh, report = native.quad_patch(sides)
     patch = packing.to_geometry(mesh)
-    normals = native.vertex_normals(patch.point["position"], packing.triangles(patch))[patch.corner["point"]]
+    normals = mesh_seam_topology.smooth_vertex_normals(
+        patch.point["position"], patch.corner["point"], patch.face["size"]
+    )[patch.corner["point"]]
     named = {} if region is None else {f"{selection.REGION_PREFIX}{region}": np.ones(len(patch.face["id"]), dtype=bool)}
     return patch.replace(corner={"normal": normals}, face=named), report
 

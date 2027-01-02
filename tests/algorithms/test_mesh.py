@@ -3965,3 +3965,42 @@ def test_uv_seamed_stitch_and_combine() -> None:
     assert w_rep["seams"][0]["issues"] == []
     assert w_rep["unmatched_boundary"] == {"a": 4, "b": 4}
     assert len(mesh.boundary_loops(welded)) == 2
+
+
+def test_vertex_normals_quad_cube_symmetric_and_matches_recompute_normals() -> None:
+    pts = np.array(
+        [
+            [-1, -1, -1],
+            [1, -1, -1],
+            [1, 1, -1],
+            [-1, 1, -1],
+            [-1, -1, 1],
+            [1, -1, 1],
+            [1, 1, 1],
+            [-1, 1, 1],
+        ],
+        dtype=np.float32,
+    )
+    quads = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [2, 3, 7, 6],
+        [1, 2, 6, 5],
+        [3, 0, 4, 7],
+    ]
+    cube = kata.Geometry.polygons(pts, quads, 4)
+    vn = mesh.vertex_normals(cube)
+    expected = pts / np.linalg.norm(pts, axis=1, keepdims=True)
+    np.testing.assert_allclose(vn, expected, atol=1e-6)
+
+    recomp = shading.recompute_normals(cube, weld=True)
+    np.testing.assert_allclose(recomp.corner["normal"], vn[cube.corner["point"]], atol=1e-6)
+
+    # Duplicate-vertex seam copy and unreferenced vertex both behave cleanly.
+    pts_extra = np.vstack([pts, pts[0], [5.0, 5.0, 5.0]]).astype(np.float32)
+    quads_seam = [quads[0], *[[8 if v == 0 else v for v in q] for q in quads[1:]]]
+    vn_extra = mesh.vertex_normals(kata.Geometry.polygons(pts_extra, quads_seam, 4))
+    np.testing.assert_allclose(vn_extra[0], vn_extra[8], atol=1e-6)
+    np.testing.assert_allclose(vn_extra[0], expected[0], atol=1e-6)
+    np.testing.assert_array_equal(vn_extra[9], [0.0, 0.0, 0.0])
