@@ -92,3 +92,19 @@ def test_fan_from_one_point_and_detached_ends() -> None:
     assert line[-2, 2] > line[-3, 2] > 0
     _, info = hair.hair_sheet(rails, pairs="named")
     assert info["pairs"] == 5
+
+
+def test_staggered_hem_keeps_the_free_section_when_count_changes() -> None:
+    row = {
+        "start": [[0, 0, 0.02], [0.3, 0, 0.02]],
+        "through": [[[0, 0.1, 0.03], [0.35, 0.1, 0.03]], [[0, 0.2, 0.05], [0.4, 0.2, 0.05]]],
+        "end": [[0, 0.35, 0.01], [0.16, 0.295, 0.01], [0.2, 0.4, 0.01], [0.32, 0.3, 0.01]],
+        "over": "previous",
+        "width_overlap": 1.25,
+    }
+    for n in (4, 5, 6):
+        g, _ = surface.surface_trace_guides(_base(), rows={"fan": dict(row, count=n)})
+        _, r = hair.hair_sheet(g, pairs="named")
+        assert r["pairs"] == n
+        left, right = (_path(g, f"fan/1/{side}") for side in "AB")
+        assert (np.diff(np.linalg.norm(left - right, axis=1)[-5:]) < 0).all()

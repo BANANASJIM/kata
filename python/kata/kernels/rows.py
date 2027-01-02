@@ -12,7 +12,7 @@ from kata.kernels import native, strands
 from kata.kernels.mesh.mirror import swap_side_name
 from kata.kernels.mesh.topology import derive_part_ids
 from kata.kernels.normals import smoothstep
-from kata.kernels.stroke.line import knots, profile, read_at, spline, unit
+from kata.kernels.stroke.line import knots, profile, read_at, spline, turned, unit
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -199,12 +199,26 @@ def layout(
     return tree.finish()
 
 
-def _facing(left: Array, right: Array, guide: Array) -> Array:
-    middle = (left + right) / 2
+def _tangents(middle: Array) -> Array:
     segment = unit(np.diff(middle, axis=0))
-    tangent = np.vstack([segment[0], segment[:-1] + segment[1:], segment[-1]])
-    normal = unit(np.cross(tangent, right - left))
+    return unit(np.vstack([segment[0], segment[:-1] + segment[1:], segment[-1]]))
+
+
+def _facing(left: Array, right: Array, guide: Array) -> Array:
+    normal = unit(np.cross(_tangents((left + right) / 2), right - left))
     return -normal if np.sum(normal * guide) < 0 else normal
+
+
+def _tip(left: Array, right: Array, mid: Array, u: Array, begin: float) -> Array:
+    """A cut line can run along the strand at a staggered tip. Carry the last full section around the bend."""
+    at = max(0, int(np.searchsorted(u, begin, side="right")) - 1)
+    scale = 1 - smoothstep(u[at], 1, u)
+    tangent = _tangents(mid)
+    chord = (right[at] - left[at]) / 2
+    for k in range(at + 1, len(mid)):
+        chord = turned(chord, tangent[k - 1], tangent[k])
+        left[k], right[k] = mid[k] - scale[k] * chord, mid[k] + scale[k] * chord
+    return scale
 
 
 def _row(  # noqa: PLR0913
@@ -250,8 +264,11 @@ def _row(  # noqa: PLR0913
             path[:] += (centreline - path + tip - centreline[-1]) * f
             path[-1] = tip
         mid = (a + b) / 2
-        width = np.linalg.norm(b - a, axis=1)
+        begin = max(taper, *split[i : i + 2])
         h = span[i] * nominal[i] if "crest_m" not in row else profile(np.atleast_1d(row["crest_m"]), u)
+        if begin < 1 and np.all(split[i : i + 2] == 0):
+            h *= _tip(a, b, mid, u, begin)
+        width = np.linalg.norm(b - a, axis=1)
         t = mid + _facing(a, b, direction) * np.minimum(h, _MAX_SLOPE * width)[:, None]
         for side, j, path in (("A", i, a), ("B", i + 1, b)):
             count = int(np.searchsorted(u, split[j], side="right")) if 0 < j < n else 0
