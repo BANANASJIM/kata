@@ -210,8 +210,8 @@ Change `count` to redistribute a row. Keep a copy of the unedited drawing.
 
 ## Close a long gap
 
-1. In a side view, pick **just outside** the gap on each side, halfway down. Read `board.pick(x, y)["regions"]`
-   on the finished loft. Picking inside the opening can give a lock on the far side of the head.
+1. Make a side view of the finished loft with `board = kata.sheet({"hair": demo["locks"]}, {"side": (90, 10)})`.
+   Pick **just outside** the gap on each side, halfway down. Read `board.pick(x, y)["regions"]`. Picking inside the opening can give a lock on the far side of the head.
    Check again higher up. Two consecutive numbers need not be neighbours in this view.
 2. Inspect the two strips' A and B lines from the same camera. Find the two rims facing the gap.
    If they are already one shared edge, moving it shifts the join on both strips. For two separate rims,

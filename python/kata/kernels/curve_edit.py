@@ -6,7 +6,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from kata.kernels.normals import smoothstep
-from kata.kernels.stroke.line import Array, dot, profile, share_along, spline, turned
+from kata.kernels.stroke.line import SMOOTH, Array, dot, profile, share_along, spline, turned
 
 
 def motion(marks: Array, u: Array, *, fork: bool) -> Array:
@@ -20,9 +20,13 @@ def motion(marks: Array, u: Array, *, fork: bool) -> Array:
     return spline(marks[:, 1:], marks[:, 0], u)
 
 
-def release(u: Array, count: int) -> Array:
-    """Weight of the free part, from zero at the last common point to one at the tip."""
-    return smoothstep(u[count - 1], 1, u) if count else np.ones_like(u)
+def release(u: Array, count: int, length: float, radius: float, distance: float) -> Array:
+    """Bring a local edit up to full strength a short distance past the fork."""
+    start = u[count - 1]
+    # A smoothstep of span L and rise d has peak second derivative 6d/L².
+    # Leave at least the half-width as turning radius so the inside rim does not fold back.
+    span = max(SMOOTH, np.sqrt(6 * radius * distance) / length)
+    return smoothstep(start, min(1.0, start + span), u)
 
 
 def _section(points: Array, shifts: Array, edit: tuple[Array, Array, Array] | None) -> Array:
@@ -65,7 +69,8 @@ def reshape(
     for rim, delta, common in zip(points[:2], shifts[:2], shared[:2], strict=True):
         count = int(common.sum())
         if count and count < len(rim) and delta[count - 1].any():
-            weight = release(share_along(rim), count)
+            u = share_along(rim)
+            weight = smoothstep(u[count - 1], 1, u)
             delta[count:] += (1 - weight[count:, None]) * delta[count - 1]
     result = _section(points, shifts, edit)
     if uncut is None:
@@ -73,9 +78,9 @@ def reshape(
     return result, _section(points + uncut, shifts, edit) - result
 
 
-def scale(key: str, values: float | Sequence[float], u: Array, weight: Array) -> Array:
-    factors = np.atleast_1d(values)
+def scale(key: str, values: float | Sequence[float], u: Array) -> Array:
+    factors = np.atleast_1d(np.asarray(values, dtype=float))
     if not len(factors):
         message = f"give one {key} factor or a nonempty list from root to tip"
         raise ValueError(message)
-    return np.asarray((profile(factors, u) - 1) * weight)
+    return np.asarray(profile(factors, u) - 1)

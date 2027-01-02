@@ -128,13 +128,12 @@ def _line_rows(curves: Geometry, name: str) -> NDArray[Any]:
     return np.asarray(rows[::-1] if rows[0] in edges[:, 1] else rows)
 
 
-def _moves(name: str, edit: CurveEdit, line: Array, warnings: list[str]) -> Array:
+def _moves(name: str, edit: CurveEdit, length: float, warnings: list[str]) -> Array:
     moves = np.asarray(edit.get("move_m", [[0, 0, 0, 0]]), dtype=float)
     if not len(moves) or moves[0, 0] < 0 or moves[-1, 0] > 1 or np.any(np.diff(moves[:, 0]) <= 0):
         message = f"{name!r}: give move_m rows [fraction, dx, dy, dz] in increasing order from 0 to 1"
         raise ValueError(message)
     distance = np.linalg.norm(moves[:, 1:], axis=1).max()
-    length = np.linalg.norm(np.diff(line, axis=0), axis=1).sum()
     if distance > length:
         warnings.append(
             f"{name}: move_m is in metres. A {distance:g} m shift exceeds the {length:.4g} m line. Check units"
@@ -158,6 +157,7 @@ class _Drawing:
         self.profiles: dict[str, tuple[Array, Array, Array]] = {}
         self.columns: dict[str, NDArray[Any]] = {}
         self.shared: dict[str, int] = {}
+        self.transition: dict[str, list[dict[str, Any]]] = {}
         self.warnings: list[str] = []
         self.lines: dict[str, NDArray[Any]] = {}
 
@@ -172,7 +172,12 @@ class _Drawing:
             count = int(self.common[rows].sum()) if name in self.rails else 0
             self.lines[name] = rows
         u = share_along(line)
-        marks = _moves(name, edit, line, self.warnings)
+        length = float(np.linalg.norm(np.diff(line, axis=0), axis=1).sum())
+        marks = _moves(name, edit, length, self.warnings)
+        fork = name in self.lines and name not in self.rails and self.common[rows].any()
+        shift = bend.motion(marks, u, fork=fork)
+        width = bend.scale("width_scale", edit.get("width_scale", 1), u)
+        height = bend.scale("height_scale", edit.get("height_scale", 1), u)
         if count:
             self.shared[name] = count
             if count == len(u):
@@ -180,30 +185,35 @@ class _Drawing:
                     f"{name} shares every section and stayed put. Name a shared edge to move both neighbours"
                 )
                 return
-        weight = bend.release(u, count)
-        fork = name in self.lines and name not in self.rails and self.common[rows].any()
-        shift = bend.motion(marks, u, fork=fork) * weight[:, None]
+            radius = 0.0
+            if name in self.strips:
+                a, b = self.points[rows[:2, count - 1]]
+                radius = float(np.linalg.norm(b - a) / 2)
+            distance = max(np.linalg.norm(shift[count - 1]), radius * abs(width[count - 1]))
+            weight = bend.release(u, count, length, radius, distance)
+            shift, width, height = shift * weight[:, None], width * weight, height * weight
+            self.transition[name] = [
+                {
+                    "u": float(u[i]),
+                    "move_m": shift[i].tolist(),
+                    "width_scale": float(1 + width[i]),
+                    "height_scale": float(1 + height[i]),
+                }
+                for i in np.flatnonzero((weight > 0) & (weight < 1))
+            ]
         if name in self.strips:
-            w = bend.scale("width_scale", edit.get("width_scale", 1), u, weight)
-            h = bend.scale("height_scale", edit.get("height_scale", 1), u, weight)
-            self.profiles[name] = shift, w[:, None], h[:, None]
-        else:
-            self.shifts[rows] += shift
-            self._scale_line(name, edit, u, rows)
-
-    def _scale_line(self, name: str, edit: CurveEdit, u: Array, rows: NDArray[Any]) -> None:
-        for key, column, factor in (
-            ("width_scale", "curve_width", edit.get("width_scale")),
-            ("height_scale", "curve_thickness", edit.get("height_scale")),
-        ):
-            if factor is None:
+            self.profiles[name] = shift, width[:, None], height[:, None]
+            return
+        self.shifts[rows] += shift
+        for key, column, factor in (("width_scale", "curve_width", width), ("height_scale", "curve_thickness", height)):
+            if key not in edit:
                 continue
             if column not in self.curves.point or name in self.rails or self.common[rows].any():
                 message = f"{name!r} has no independent {column}. Scale the whole strip or use move_m"
                 raise ValueError(message)
             if column not in self.columns:
                 self.columns[column] = self.curves.point[column].copy()
-            self.columns[column][rows] *= 1 + bend.scale(key, factor, u, np.ones_like(u))
+            self.columns[column][rows] *= 1 + factor
 
     def finish(self) -> tuple[Geometry, dict[str, Any]]:
         offsets = self.curves.point.get("curve_uncut_offset")
@@ -233,6 +243,7 @@ class _Drawing:
             "changed": [name for name, rows in self.strips.items() if changed[rows].any()],
             "changed_lines": sorted(name for name, rows in (self.lines | self.rails).items() if changed[rows].any()),
             "shared": self.shared,
+            "transition": self.transition,
             "warnings": self.warnings,
         }
 
@@ -247,11 +258,14 @@ def curve_edit(curves: Geometry, *, edits: Mapping[str, CurveEdit]) -> tuple[Geo
     the width. Name `back/3/T` to move just the crest. A single open line takes its name
     from `edge["region/<name>"]`.
 
-    For a strip or rim, shared sections stay fixed. The change grows smoothly from zero
-    at the fork to full strength at the tip. Name the shared edge (`back/edge/3`) to move
-    both neighbours. The shift fades along both free rims. The report lists the affected
-    strips in `changed`, individual lines in `changed_lines`, and the count of fixed
-    sections per edit in `shared`.
+    For a strip or rim, shared sections stay fixed. Just past the fork the edit eases in,
+    usually over 15% of the length, longer for a large move on a wide strip. Beyond that
+    it applies in full. Name a shared edge (`back/edge/3`) to move both neighbours. Its
+    shift fades along both free rims all the way to their tips.
+
+    The report lists affected strips in `changed`, lines in `changed_lines` and fixed
+    section counts in `shared`. For each edit, `transition` gives the fraction `u`, actual
+    `move_m` (XYZ) and scale factors at each sample receiving a partial change.
 
     Each `move_m` row is [fraction of length, dx, dy, dz] in world axes, in metres. Fractions
     increase from root (0) to tip (1). Shifts interpolate smoothly and hold beyond the first

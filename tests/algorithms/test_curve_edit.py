@@ -170,3 +170,26 @@ def test_warn_about_metres_and_name_the_bad_key() -> None:
     assert "metres" in report["warnings"][0]
     with pytest.raises(ValueError, match=r"width.*width_scale"):
         curve.curve_edit(g, edits={"bow": {"width": 0.02}})
+
+
+def test_a_short_shared_root_only_softens_the_start_of_the_edit(tmp_path: Path) -> None:
+    g = _lines(_row(tmp_path, split_u=0.1))
+    name = "hem/1"
+    edit = {"move_m": [[0.25, 0, 0, 0.004], [0.65, 0, 0, 0.004]], "width_scale": [1, 0.6, 0.6]}
+    moved, report = curve.curve_edit(g, edits={name: edit})
+    a, b = (_path(g, f"{name}/{side}") for side in "AB")
+    left, right = (_path(moved, f"{name}/{side}") for side in "AB")
+    shift = (left + right - a - b) / 2
+    widths = np.linalg.norm(left - right, axis=1)
+    original = np.linalg.norm(a - b, axis=1)
+    np.testing.assert_allclose(shift[len(a) // 4 :, 2], 0.004, atol=1e-7)
+    i = len(a) // 2
+    assert widths[i] / original[i] == pytest.approx(0.6)
+    start = report["shared"][name]
+    ramp = report["transition"][name]
+    assert 0 < shift[start, 2] < 0.004
+    for j, sample in enumerate(ramp, start):
+        np.testing.assert_allclose(sample["move_m"], shift[j], atol=1e-7)
+        assert sample["width_scale"] == pytest.approx(widths[j] / original[j])
+    assert ramp
+    assert ramp[-1]["u"] < 0.25
