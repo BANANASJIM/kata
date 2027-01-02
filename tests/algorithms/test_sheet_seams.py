@@ -15,7 +15,8 @@ def _fork(x: float = 0) -> Geometry:
     guides["fan/edge/1"] = {"points": [[0, 1, 0], [x, 0.75, 0], [0, 0.5, 0]]}
     for side, tip in [("0/B", -0.01), ("1/A", 0.01)]:
         guides["fan/" + side] = {"parent": "fan/edge/1", "points": [[tip / 4, 0.2, 0], [tip, 0, 0]]}
-    return hair.hair_guides(guides=guides)
+    rails: Geometry = hair.hair_guides(guides=guides)
+    return rails
 
 
 def test_named_rims_and_normals_share_just_the_run_to_the_fork() -> None:
@@ -26,7 +27,7 @@ def test_named_rims_and_normals_share_just_the_run_to_the_fork() -> None:
     corners = mesh.corner["point"]
     outer = np.repeat(mesh.face["region/outer"], mesh.face["size"])
     for xyz in [[0, 1, 0], [0.002, 0.75, -0.001], [0, 0.5, 0]]:
-        selected = outer & np.isclose(p[corners], xyz).all(axis=1)
+        selected = outer & np.isclose(p[corners], np.array(xyz)).all(axis=1)
         assert set(np.repeat(mesh.face["curve_index"], mesh.face["size"])[selected]) == {0, 1}
         assert len(np.unique(mesh.corner["normal"][selected], axis=0)) == 1
     assert np.isclose(p, [-0.0025, 0.2, 0]).all(axis=1).any()
