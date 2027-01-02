@@ -20,16 +20,25 @@ type Mesh = tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]
 
 
 def _layers(
-    mesh: Mesh, origins: NDArray[Any], directions: NDArray[Any], owners: NDArray[Any], limit: float
+    mesh: Mesh, origins: NDArray[Any], directions: NDArray[Any], owners: NDArray[Any], limit: float | NDArray[Any]
 ) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any]]:
     hits = native.ray_hits(*mesh, origins, directions, all_hits=True)
-    keep = hits["distance"] <= limit
+    maximum = limit[hits["ray"]] if isinstance(limit, np.ndarray) else limit
+    keep = hits["distance"] <= maximum
     rays = hits["ray"][keep]
     pieces = owners[hits["triangle_row"][keep]]
     outer = np.full(len(origins), -1)
     last = np.r_[rays[:-1] != rays[1:], True][: len(rays)]
     outer[rays[last]] = pieces[last]
     return outer, rays, pieces
+
+
+def source_ids(mesh: Mesh, paired: Mapping[str, int]) -> NDArray[Any]:
+    points, tri = mesh
+    source = np.empty(len(tri), dtype=np.intp)
+    for i, indices in enumerate(connected_rows(len(points), tri.tolist()).values()):
+        source[indices] = paired.get(str(i), i)
+    return source
 
 
 def compare(  # noqa: PLR0913
@@ -43,11 +52,7 @@ def compare(  # noqa: PLR0913
     limit: float,
 ) -> dict[str, Any]:
     vertices, faces = base
-    originals, tri = reference
-    paired = read["inner_to_outer"]
-    source = np.empty(len(tri), dtype=np.intp)
-    for i, indices in enumerate(connected_rows(len(originals), tri.tolist()).values()):
-        source[indices] = paired.get(str(i), i)
+    source = source_ids(reference, read["inner_to_outer"])
     names = loft["names"]
     labels = [(key.rsplit("/", 1)) for key in names]
     mapped = np.array([read["sources"][name][int(i)] for name, i in labels])
@@ -111,3 +116,113 @@ def deviations(
         if ratio > read["max_deviation"]:
             unknown[key] = f"Maximum deviation {error * 1000:.2f} mm ({ratio:.1%} of width), inspect piece {key}"
     return {"deviation": records, "unresolved": unknown}
+
+
+# Probe from inside the rim up to a neighbouring strip one eighth of a width away.
+_OFFSETS = np.linspace(0.5, 0.625, 11)
+_OFFSETS[0] = 0.45
+
+
+def _ribbons(centres: NDArray[Any], half: NDArray[Any], segments: NDArray[Any]) -> Mesh:
+    points = np.stack([centres - half, centres + half], axis=1)
+    faces = 2 * segments[:, None, None] + np.array([[0, 1, 2], [2, 1, 3]])
+    return points.reshape(-1, 3).astype(np.float32), faces.reshape(-1, 3).astype(np.uint32)
+
+
+def _rim_rays(
+    mid: NDArray[Any], half: NDArray[Any], segments: NDArray[Any], origin: NDArray[Any]
+) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any]]:
+    along = mid[segments + 1] - mid[segments]
+    across = half[segments] + half[segments + 1]
+    centre = (mid[segments] + mid[segments + 1]) / 2
+    normal = unit(np.cross(along, across))
+    normal[(normal * (centre - origin)).sum(1) < 0] *= -1
+    # Cast through the entire local layer stack. The first and last samples must
+    # land on different, correctly ordered strips. An intentional opening stays open.
+    reach = np.linalg.norm(across, axis=1)
+    sign = np.array([-1, 1])[:, None]
+    samples = centre[:, None, None, :] + (sign * _OFFSETS)[None, :, :, None] * across[:, None, None, :]
+    start = (samples - (normal * reach[:, None])[:, None, None, :]).reshape(-1, 3)
+    step = np.repeat(normal, sign.size * len(_OFFSETS), axis=0)
+    limit = np.repeat(2 * reach, sign.size * len(_OFFSETS))
+    return start, step, limit
+
+
+def close_gaps(  # noqa: PLR0913
+    reference: Mesh,
+    source: NDArray[Any],
+    rows: Mapping[str, Any],
+    pieces: Mapping[str, list[int]],
+    *,
+    origin: NDArray[Any],
+    overlap: float,
+) -> dict[str, Any]:
+    """Test each free rim against the original layer order before widening its section."""
+    result: dict[str, Any] = {"widened": {}, "open_gaps": {}}
+    if not rows:
+        return result
+    paths = []
+    profiles = {}
+    owners = []
+    free = []
+    for name, row in rows.items():
+        lines = np.asarray([row["start"], *row["through"], row["end"]])
+        u = np.linspace(0, 1, len(lines))[:-1]
+        split = np.r_[0, row["split_u"], 0]
+        for i, p in enumerate(row["profiles"]):
+            profiles[f"{name}/{i}"] = p
+            paths.append(lines[:, i])
+            owners.append(pieces[name][i])
+            free.append(u >= max(split[i : i + 2]))
+    lengths = np.array(list(map(len, paths)))
+    ids = np.repeat(np.arange(len(paths)), lengths)
+    segments = np.flatnonzero(ids[1:] == ids[:-1])
+    owner = np.asarray(owners)[ids[segments]]
+    mid = np.vstack(paths)
+    width = np.concatenate([p["width_m"] for p in profiles.values()])
+    half = np.vstack([p["across"] for p in profiles.values()]) * width[:, None] / 2
+    start, step, limit = _rim_rays(mid, half, segments, origin)
+    expected, rays, layers = _layers(reference, start, step, source, limit)
+
+    def outside(scale: NDArray[Any]) -> NDArray[Any]:
+        mesh = _ribbons(mid, half * scale[:, None], segments)
+        return _layers(mesh, start, step, np.repeat(owner, 2), limit)[0]
+
+    scale = np.ones(len(mid))
+    found = outside(scale)
+    lower = np.zeros(len(found), bool)
+    lower[rays[(layers != expected[rays]) & (layers == found[rays])]] = True
+    seen = found.reshape(len(segments), 2, len(_OFFSETS))
+    target = expected.reshape(seen.shape)
+    bracket = (seen[:, :, 0] == owner[:, None]) & (seen[:, :, -1] >= 0) & (seen[:, :, -1] != owner[:, None])
+    bracket &= (seen[:, :, -1] == target[:, :, -1]) & np.concatenate(free)[:, None]
+    gap = bracket[:, :, None] & (target == owner[:, None, None]) & ((seen < 0) | lower.reshape(seen.shape))
+    if not gap.any():
+        return result
+    # Cover the far side of the sampled interval, including the space between probes.
+    span = np.where(gap, 2 * np.r_[_OFFSETS[1:], _OFFSETS[-1]], 1).max(axis=(1, 2))
+    factor = np.minimum(overlap, span)
+    for end in (segments, segments + 1):
+        np.maximum.at(scale, end, factor)
+    after = outside(scale).reshape(seen.shape)
+    missed = gap & (after != target) & (after != seen[:, :, -1:])
+    return _record_changes(profiles, lengths, width, scale, missed)
+
+
+def _record_changes(
+    profiles: dict[str, Any], lengths: NDArray[Any], width: NDArray[Any], scale: NDArray[Any], missed: NDArray[Any]
+) -> dict[str, Any]:
+    changes: dict[str, Any] = {}
+    remaining: dict[str, list[int]] = {}
+    delta = (scale - 1) * width
+    start_at = 0
+    for i, (key, p) in enumerate(profiles.items()):
+        sl = slice(start_at, start_at + lengths[i])
+        if delta[sl].any():
+            p["width_m"] = (width[sl] + delta[sl]).tolist()
+            changes[key] = {"added_m": delta[sl].tolist(), "width_overlap": float(scale[sl].max())}
+        opened = np.flatnonzero(missed[start_at - i : start_at - i + lengths[i] - 1].any(axis=(1, 2)))
+        if len(opened):
+            remaining[key] = opened.tolist()
+        start_at += lengths[i]
+    return {"widened": changes, "open_gaps": remaining}

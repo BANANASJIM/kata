@@ -3600,6 +3600,7 @@ def extract_strands(  # noqa: PLR0913
     rows: bool = False,
     row_spacing_m: Positive | None = None,
     max_deviation: Positive = 0.25,
+    width_overlap: Annotated[float, Range(ge=1)] = 1.12,
     root_direction: Vec3 | None = None,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """Get hair curves from an existing hair mesh: the center line of each strand, to rebuild or restyle it.
@@ -3609,6 +3610,10 @@ def extract_strands(  # noqa: PLR0913
     The optional aligned `surface` orients the strips. `root_direction` points toward the start, e.g. (0,1,0)
     when the strips hang down. Where both ends of a field lie well below the top, trace from the top instead.
     `samples` sets the number of fitted stations. `row_spacing_m` adds stations to long rows according to span.
+    Where two fitted rims leave a gap over a lower layer or bare support, widen the affected sections
+    up to `width_overlap` times their measured width. Use 1 to measure only. `widened` gives added metres
+    per station for each changed strip. `open_gaps` names strips and zero-based intervals still exposed
+    in the rim test. Check the finished loft separately, particularly at silhouettes and folded sections.
     The only geometry output in this mode is a drawing of the fitted centre lines under `curves`.
     Review `unresolved` for skipped pieces and `inferred` for ambiguous cuts. `topology` gives the triangle
     pairing rate, paths traced from each tip and which pieces needed geometric sections. Verify the loft with
@@ -3647,6 +3652,7 @@ def extract_strands(  # noqa: PLR0913
             direction=np.array(root_direction) if root_direction is not None else None,
             persistence=persistence_ratio,
             spacing=row_spacing_m,
+            overlap=width_overlap,
         )
         report["max_deviation"] = max_deviation
         if not report["rows"]:

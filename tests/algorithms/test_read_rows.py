@@ -1,12 +1,14 @@
 """The measured drawing must be reusable without a reference."""
 
 import json
+from typing import Any
 
 import numpy as np
 import pytest
 
 from kata import Geometry
 from kata.algorithms import hair, surface
+from kata.kernels import row_coverage
 
 
 def _pleats() -> Geometry:
@@ -120,3 +122,46 @@ def test_quad_lanes_traced_from_a_triangle_fan_reach_the_open_root(*, split_tip:
     assert row["end"][0][1] < 0.01
     assert row["profiles"][0]["width_m"][-1] == 0
     assert not np.array_equal(row["end"][0], [0, 0, 0])
+
+
+@pytest.mark.parametrize("underlay", [False, True])
+def test_widen_only_an_interior_gap_covered_in_the_original(*, underlay: bool) -> None:
+    def sheet(x: float, width: float, z: float) -> list[list[float]]:
+        return [[x + dx * width, y, z] for y in (0, 1) for dx in (-0.5, 0.5)]
+
+    centers = [-0.52, 0.52, 2.0]
+    if underlay:
+        centers.append(0)
+    z = [0.0] * 3 + ([-0.3] if underlay else [])
+    faces = np.vstack([4 * i + np.array([[0, 1, 2], [2, 1, 3]]) for i in range(len(centers))])
+    points = np.vstack([sheet(x, 1.04 if i < 2 else 1.0, z[i]) for i, x in enumerate(centers)])
+    owner = np.repeat(np.arange(len(centers)), 2)
+    row: dict[str, Any] = {
+        "start": [[x, 0, z[i]] for i, x in enumerate(centers)],
+        "through": [],
+        "end": [[x, 1, z[i]] for i, x in enumerate(centers)],
+        "profiles": [{"across": [[1, 0, 0]] * 2, "width_m": [1.0, 1.0]} for _ in centers],
+        "split_u": [0.0] * (len(centers) - 1),
+    }
+
+    def patch(limit: float) -> dict[str, Any]:
+        return row_coverage.close_gaps(
+            (points, faces),
+            owner,
+            {"r": row},
+            {"r": list(range(len(centers)))},
+            origin=np.array([0, 0, -1]),
+            overlap=limit,
+        )
+
+    dry = patch(1.0)
+    assert dry["open_gaps"] == {"r/0": [0], "r/1": [0]}
+    assert dry["widened"] == {}
+    repaired = patch(1.1)
+    assert set(repaired["widened"]) == {"r/0", "r/1"}
+    assert repaired["open_gaps"] == {}
+    for i in (0, 1):
+        change = repaired["widened"][f"r/{i}"]
+        assert 1 < change["width_overlap"] <= 1.1
+        assert row["profiles"][i]["width_m"] == pytest.approx(np.asarray(change["added_m"]) + 1)
+    assert row["profiles"][2]["width_m"] == [1.0, 1.0]

@@ -173,16 +173,28 @@ c = c.revise("trace", rows={"back.L": dict(rows["back.L"], count=9)})
 
 ## Read a drawing from finished strips
 
-Work on the selected, aligned material in its original seams. Only at authoring time, call
-`_, report = surface.extract_strands(reference, surface=skin, rows=True, root_direction=(0, 1, 0))`
-for a style that hangs down. Inspect the fitted paths, the missed pieces under `unresolved` and
-the ambiguous paths under `inferred`. A double wall can be counted twice if the two sides do not
-share enough border. A fork can be read as several runs. Look at the ends from behind and below.
+Select the finished hair, aligned to the support, keeping its original seams. Here the input is the
+previous example's mesh. Substitute your own geometry. For an upright style put the start towards +Y.
+This moves the first tip of `row0` by 8 mm and keeps the root fixed.
 
-Pass `rows=report["rows"]` to the trace step above without mirroring a second time. Each crosswise line
-now holds the centres of the strips in order. The last one gives each strip its own tip. Each
-`profiles` entry gives the width, crest rise, direction across and offset of the crest along one strip.
-Only these fitted parameters belong in the recipe. Check by reopening it without the reference.
+```python
+_, read = surface.extract_strands(c["hair/rows"], surface=c["head/skin"], rows=True, root_direction=(0, 1, 0), samples=20, row_spacing_m=.04)
+rows = read["rows"]
+rows["row0"]["end"][0][0] += .008
+edited = c.apply(surface.surface_trace_guides, "fitted", id="fit", surface=kata.Live("head/skin"), rows=rows, step_m=.007)
+edited = edited.apply(hair.hair_sheet, "locks", id="locks", rails=kata.Live("fitted"), pairs="named")
+```
+
+Only the fitted rows go into the new steps. For a separate character, use its aligned skin and omit the
+source steps. Inspect `read["unresolved"]` before choosing a strip. A welded mass or a braid may have no
+usable rows. `topology` identifies pieces read by tracing paired triangles and those needing geometric
+sections. `widened` records added width per station. Set `width_overlap=1` to leave widths alone.
+`open_gaps` lists intervals still exposed between the fitted rims.
+
+Before editing, compare the original and the finished surface with
+`surface.coverage_raycast(skin, locks, reference=reference, read=read, loft=loft_report)["fit"]`.
+Inspect `unresolved` for large errors in either direction, then check the exposed roots, skin and
+layer changes in matching views. A fork can yield multiple strips.
 
 Change `count` to redistribute a row. To sweep one loose strip aside, move the same column in
 `through` and `end` and leave `start` in place. Keep the width and height profiles unless the

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.kernels import native, strands, strip_topology
+from kata.kernels import native, row_coverage, strands, strip_topology
 from kata.kernels.mesh.topology import connected_rows
 from kata.kernels.stroke.line import read_at, share_along, unit
 
@@ -203,15 +203,14 @@ def measure(  # noqa: PLR0913
             else:
                 strip.child = j > 0 and not wired
                 strips.append(strip)
-    owner = np.empty(len(tri), dtype=int)
-    for piece, face_rows in enumerate(connected_rows(len(xyz), tri.tolist()).values()):
-        owner[face_rows] = paired.get(piece, piece)
+    pairs = {str(key): value for key, value in paired.items()}
+    owner = row_coverage.source_ids((xyz, tri), pairs)
     _seat(strips, xyz, tri, origin, owner)
     _roots(strips, (xyz, tri, owner), origin, direction, unknown)
     return strips, {
         "pieces": len(parts) + len(paired),
         "paired": len(paired),
-        "inner_to_outer": {str(key): value for key, value in paired.items()},
+        "inner_to_outer": pairs,
         "unresolved": unknown,
         "topology": topology,
     }
@@ -485,6 +484,7 @@ def read(  # noqa: PLR0913
     direction: Array | None = None,
     persistence: float = 0.15,
     spacing: float | None = None,
+    overlap: float,
 ) -> dict[str, Any]:
     parts, report = measure(
         xyz,
@@ -514,7 +514,10 @@ def read(  # noqa: PLR0913
         if len(group) == 1:
             prominent.append(name)
         inferred.extend(f"{name}/{i}" for i, p in enumerate(group) if p.branches)
+    owner = row_coverage.source_ids((xyz, tri), report["inner_to_outer"])
+    gaps = row_coverage.close_gaps((xyz, tri), owner, rows, pieces, origin=origin, overlap=overlap)
     return {
+        **gaps,
         **report,
         "peak_width_m": widths,
         "rows": rows,
