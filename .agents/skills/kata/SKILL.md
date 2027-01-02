@@ -331,7 +331,7 @@ Combine, cut, mirror, weld, name and check meshes; find crossings, holes and loo
 | `cap_holes` | step | Fill the holes of a mesh: close every open boundary loop with triangles. | — |
 | `combine` | step | Join meshes into one: attach a head, hands or other parts to a body and weld their open rims. | `weld_tolerance_m: float >= 0 \| None` |
 | `cull_faces` | step | Delete the faces that nobody sees, such as skin hidden under clothes. | `mode: Literal['visibility', 'rays', 'inside']`, `clearance_m: float finite`, `max_distance_m: float >= 0 \| None`, `cone_deg: float [0, 90) \| None`, `coverage: float (0, 1]`, `margin_rings: int >= 0` |
-| `extract_faces` | step | Take a part off or out of a mesh: chosen faces, loose pieces, one side of a seam, or a part welded on before. | `pieces: (int \| Sequence[int]) >= 0 \| None` |
+| `extract_faces` | step | Take a part off or cut a mesh in two with a plane: chosen faces, loose pieces, a seam side, or a welded part. | `pieces: (int \| Sequence[int]) >= 0 \| None`, `CutPlane.origin: tuple[float, float, float] finite`, `CutPlane.normal: tuple[float, float, float] finite` |
 | `find_lines` | query | List the named lines of a mesh, such as those at an elbow: where each is, and whether it goes all the way round. | `limit: int >= 1` |
 | `flip_caps` | step | Fix bad thin triangles: flip the edges of slivers (caps). The report names those that it has to leave. | — |
 | `flip_faces` | step | Turn inside-out faces the right way round: reverse their winding and flip their normals. | — |

@@ -4,7 +4,7 @@ import fnmatch
 import functools
 import itertools
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, TypedDict, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -19,6 +19,7 @@ from kata.core.arguments import (
     PositiveInt,
     Range,
     UnitInterval,
+    Vec3,
 )
 from kata.core.value import Data, Geometry, Skeleton, require_geometry
 from kata.geometry import inspection, transfer
@@ -26,6 +27,7 @@ from kata.kernels import native
 from kata.kernels import symmetry as symmetry_kernel
 from kata.kernels.mesh import assemble as mesh_assemble
 from kata.kernels.mesh import cap as mesh_cap
+from kata.kernels.mesh import clip as mesh_clip
 from kata.kernels.mesh import combine as mesh_combine
 from kata.kernels.mesh import cull as mesh_cull
 from kata.kernels.mesh import extract as mesh_extract
@@ -1154,10 +1156,71 @@ def _piece_mask(geometry: Geometry, wanted: int | Sequence[int], *, split_seams:
     return kept
 
 
+class CutPlane(TypedDict):
+    origin: Vec3
+    normal: Vec3
+
+
 def _extract_sources(_arguments: Mapping[str, Any], report: Mapping[str, Any], rows: PointRows) -> dict[str, set[int]]:
     if "source_point_ids" in report:
         return {"geometry": {report["source_point_ids"][i] for i in rows}}
+    if origins := report.get("point_origins"):
+        found: set[int] = set()
+        for pid in rows.values():
+            if parents := origins.get(str(pid)):
+                found.update(parents)
+            else:
+                found.add(pid)
+        return {"geometry": found}
     return {"geometry": set(rows.values())}
+
+
+def _filter_plane_landmarks(
+    geometry: Geometry,
+    origin: NDArray[np.float64],
+    normal: NDArray[np.float64],
+) -> tuple[Geometry, bool]:
+    marks = geometry.whole.get("landmarks")
+    if not marks or not isinstance(marks, Mapping):
+        return geometry, False
+    names = list(marks)
+    anchors = packing.anchor_rows(geometry, [marks[name] for name in names])
+    tris = packing.triangles(geometry)
+    positions = np.asarray(geometry.point["position"], dtype=np.float64)
+    mesh_scale = max(float(np.linalg.norm(np.ptp(positions, axis=0))), 1e-12) if len(positions) else 1e-12
+    kept: dict[str, Any] = {}
+    for name, anchor in zip(names, anchors, strict=True):
+        pt = np.asarray(anchor["barycentric"], dtype=np.float64) @ positions[tris[anchor["face"]]]
+        dist = float((pt - origin) @ normal)
+        tol = 1e-6 * max(float(np.abs(pt) @ np.abs(normal)) + abs(float(origin @ normal)), mesh_scale)
+        if dist >= -tol:
+            kept[name] = marks[name]
+    if len(kept) == len(marks):
+        return geometry, False
+    return geometry.replace(whole={"landmarks": kept}), not kept
+
+
+def _extract_by_plane(
+    geometry: Geometry,
+    plane: Mapping[str, Any],
+    cut_line: str | None,
+) -> tuple[Geometry, dict[str, Any]]:
+    line_name = None if cut_line is None else selection.check_name(cut_line, "region")
+    origin, normal = mesh_clip.parse_cut_plane(plane)
+    clipped = mesh_clip.clip_mesh_by_plane(transfer.tables(geometry), plane)
+    source_geom, drop_empty_marks = _filter_plane_landmarks(geometry, origin, normal)
+    result, dropped = transfer.apply(source_geom, clipped.stencil)
+    if drop_empty_marks and "landmarks" in result.whole and not result.whole["landmarks"]:
+        result = result.replace(whole={"landmarks": None})
+    if line_name is not None:
+        result = transfer.name_line(result, line_name, clipped.cut_edges)
+    report = dict(clipped.report)
+    if clipped.point_origins:
+        report["point_origins"] = clipped.point_origins
+    if dropped:
+        report["dropped_attributes"] = dropped
+        report["warnings"] = [*report["warnings"], f"dropped attributes: {', '.join(dropped)}"]
+    return result, report
 
 
 def _part_numbering(tables: dict[str, Any], part: str) -> Mapping[str, Any]:
@@ -1186,6 +1249,32 @@ def _part_numbering(tables: dict[str, Any], part: str) -> Mapping[str, Any]:
     return {**record, **part_ids.numbering(transfer.tables(cage))}
 
 
+def _validate_extract_options(  # noqa: PLR0913
+    *,
+    part: Any,
+    faces: Any,
+    region: Any,
+    seam: Any,
+    keep_point: Any,
+    pieces: Any,
+    split_seams: bool,
+    plane: Any,
+    cut_line: Any,
+) -> None:
+    if (seam is not None) != (keep_point is not None):
+        message = "seam and keep_point must be given together"
+        raise ValueError(message)
+    if split_seams and pieces is None:
+        message = "split_seams applies only to pieces"
+        raise ValueError(message)
+    if cut_line is not None and plane is None:
+        message = "cut_line applies only to plane"
+        raise ValueError(message)
+    if sum(item is not None for item in (faces, region, seam, pieces, part, plane)) != 1:
+        message = "give exactly one of faces, region, pieces, part, seam+keep_point, or plane"
+        raise ValueError(message)
+
+
 @register(id="extract_faces", point_sources=_extract_sources)
 def extract_faces(  # noqa: PLR0913
     geometry: Geometry,
@@ -1197,8 +1286,16 @@ def extract_faces(  # noqa: PLR0913
     keep_point: int | str | selection.Selector | None = None,
     pieces: NonNegativeInt | Sequence[int] | None = None,
     split_seams: bool = False,
+    plane: CutPlane | None = None,
+    cut_line: str | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Take a part off or out of a mesh: chosen faces, loose pieces, one side of a seam, or a part welded on before.
+    """Take a part off or cut a mesh in two with a plane: chosen faces, loose pieces, a seam side, or a welded part.
+
+    Give `plane` as `{"origin": [x, y, z], "normal": [nx, ny, nz]}` to slice any polygon mesh (triangles, quads, or
+    convex/concave n-gons) and keep the half-space `(p - origin) · normal >= 0`. Faces crossing the plane are split
+    cleanly without triangulating uncut polygons, and every attribute in the attribute table (UVs, skin weights,
+    morphs, normals, tangents, materials, face regions, creases, named lines, and surviving landmarks) is carried onto
+    the kept half. Give `cut_line` to name the cut rim edges in `edge["region/<cut_line>"]`.
 
     Give `part` the name of an input to a tagged weld by `combine` to get its original point order and
     point and face IDs at the current positions, including the welded ring. Keep the face order and connectivity
@@ -1230,17 +1327,24 @@ def extract_faces(  # noqa: PLR0913
     >>> sub, report = extract_faces(g, faces=[10])
     >>> report["points"], report["faces"], report["removed_faces"], report["boundary_edges"]
     ([6, 4], [2, 1], 1, 4)
+    >>> half, cut_report = extract_faces(g, plane={"origin": [0.5, 0, 0], "normal": [1, 0, 0]}, cut_line="slice")
+    >>> cut_report["split_faces"], cut_report["cut_edges"], int(half.edge["region/slice"].sum())
+    (1, 1, 1)
     """
     _require_face_mesh(geometry, "extract_faces", allow_empty=False)
-    if (seam is not None) != (keep_point is not None):
-        message = "seam and keep_point must be given together"
-        raise ValueError(message)
-    if split_seams and pieces is None:
-        message = "split_seams applies only to pieces"
-        raise ValueError(message)
-    choice = "give exactly one of faces, region, pieces, part, or seam+keep_point"
-    if sum(item is not None for item in (faces, region, seam, pieces, part)) > 1:
-        raise ValueError(choice)
+    _validate_extract_options(
+        part=part,
+        faces=faces,
+        region=region,
+        seam=seam,
+        keep_point=keep_point,
+        pieces=pieces,
+        split_seams=split_seams,
+        plane=plane,
+        cut_line=cut_line,
+    )
+    if plane is not None:
+        return _extract_by_plane(geometry, plane, cut_line)
     if faces is not None:
         wanted = packing.parse_uint64_ids(selection.face_ids(geometry, faces), name="faces", allow_empty=False)
         keep_face = mesh_extract.extract_mask_by_faces(np.asarray(geometry.face["id"], dtype=np.uint64), wanted)
@@ -1254,7 +1358,8 @@ def extract_faces(  # noqa: PLR0913
     elif seam is not None and keep_point is not None:
         keep_face = _parse_seam_mask(geometry, seam, keep_point)
     else:
-        raise ValueError(choice)
+        message = "give exactly one of faces, region, pieces, part, seam+keep_point, or plane"
+        raise ValueError(message)
     out_tables, report = mesh_extract.compact_extracted(transfer.tables(geometry), keep_face)
     if part is not None:
         part_ids.restore(out_tables, _part_numbering(out_tables, part), report)

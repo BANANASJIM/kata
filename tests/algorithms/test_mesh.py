@@ -11,7 +11,7 @@ import pytest
 from numpy.typing import ArrayLike, NDArray
 
 import kata
-from kata.algorithms import mesh, rig, shading, shape, skin, surface, topology
+from kata.algorithms import mesh, rig, shading, shape, skin, source, surface, topology
 from kata.core import packing
 from kata.core.algorithm import QUERIES, TABLE, registered
 from kata.core.value import digest as value_digest
@@ -4047,3 +4047,120 @@ def test_faceless_curve_weld_tag_region_and_face_only_errors() -> None:
     ):
         with pytest.raises(ValueError, match="faces"):
             call()
+
+
+def test_extract_faces_plane_splits_polygons_attributes_and_landmarks() -> None:
+    # 2x2 quad grid on [0, 2] x [0, 2] with UVs, skin weights, morph, crease, named line, and 4 landmarks.
+    pts = [[x, y, 0.0] for y in range(3) for x in range(3)]
+    quads = [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]]
+    uv = [[pts[p][0] / 2.0, pts[p][1] / 2.0] for q in quads for p in q]
+    g = kata.Geometry.polygons(pts, quads, 4, point_ids=range(10, 19), face_ids=[100, 101, 102, 103]).replace(
+        point={
+            "rest": np.asarray(pts, dtype=np.float32) + np.array([0.0, 0.0, 1.0], dtype=np.float32),
+            "morph/lift": np.asarray([[0.0, 0.0, p[0]] for p in pts], dtype=np.float32),
+            "skin_joint": np.tile([0, 1], (9, 1)).astype(np.uint16),
+            "skin_weight": np.asarray([[1.0 - p[0] / 2.0, p[0] / 2.0] for p in pts], dtype=np.float32),
+        },
+        corner={"uv": np.asarray(uv, dtype=np.float32)},
+        whole={"joints": ("left", "right")},
+    )
+    g, _ = mesh.tag_region(g, "horiz", line=[13, 14, 15])
+    g, _ = mesh.set_landmarks(
+        g,
+        points={
+            "kept_uncut": [1.5, 0.5, 0.0],
+            "split_kept": [0.8, 0.5, 0.0],
+            "split_discarded": [0.2, 0.5, 0.0],
+            "discarded_face": [0.1, 1.5, 0.0],
+        },
+    )
+
+    half, rep = mesh.extract_faces(g, plane={"origin": [0.5, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}, cut_line="rim")
+    assert rep["split_faces"] == 2
+    assert rep["removed_faces"] == 0
+    assert rep["cut_edges"] == 2
+    assert rep["warnings"] == []
+    assert half.face["size"].tolist() == [4, 4, 4, 4]
+    assert {101, 103} <= set(half.face["id"].tolist())
+    assert int(half.edge["region/rim"].sum()) == 2
+    assert int(half.edge["region/horiz"].sum()) == 2
+    # Newly created cut points lie on x = 0.5 with exact linearly interpolated UV, morph, rest, and skin weights.
+    new_mask = np.isin(half.point["id"], rep["new_vertices"])
+    assert int(new_mask.sum()) == 3
+    np.testing.assert_allclose(half.point["position"][new_mask, 0], 0.5, atol=1e-6)
+    np.testing.assert_allclose(half.point["rest"][new_mask, 0], 0.5, atol=1e-6)
+    np.testing.assert_allclose(half.point["morph/lift"][new_mask, 2], 0.5, atol=1e-6)
+    np.testing.assert_allclose(half.point["skin_weight"][new_mask], [[0.75, 0.25]] * 3, atol=1e-6)
+    cut_corners = new_mask[half.corner["point"]]
+    np.testing.assert_allclose(half.corner["uv"][cut_corners, 0], 0.25, atol=1e-6)
+    # Landmarks strictly on the discarded side (including on split faces) are dropped, never clamped to the rim.
+    assert set(half.whole["landmarks"]) == {"kept_uncut", "split_kept"}
+
+    # Cutting right along an existing grid line x = 1.0 needs zero splits and still tags cut_line.
+    on_edge, edge_rep = mesh.extract_faces(
+        g, plane={"origin": [1.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}, cut_line="c"
+    )
+    assert edge_rep["split_faces"] == 0
+    assert edge_rep["removed_faces"] == 2
+    assert edge_rep["cut_edges"] == 2
+    assert int(on_edge.edge["region/c"].sum()) == 2
+    assert on_edge.face["id"].tolist() == [101, 103]
+
+
+def test_extract_faces_plane_concave_ngons_uv_seams_trace_and_errors(tmp_path: Path) -> None:
+    # 1. Concave U-shape polygon splits cleanly into 2 separate quads (no bridge across the empty gap).
+    u_pts = [[-3, -2, 0], [3, -2, 0], [3, 2, 0], [1, 2, 0], [1, -1, 0], [-1, -1, 0], [-1, 2, 0], [-3, 2, 0]]
+    u_poly = kata.Geometry.polygons(u_pts, [list(range(8))], [8])
+    u_top, u_rep = mesh.extract_faces(u_poly, plane={"origin": [0, 0, 0], "normal": [0, 1, 0]}, cut_line="cut")
+    assert u_rep["faces"] == [1, 2]
+    assert u_top.face["size"].tolist() == [4, 4]
+    assert u_rep["cut_edges"] == 2
+    assert len(mesh.pieces(u_top)) == 2
+
+    # 2. Inverted-U arch splits cleanly into 1 non-self-intersecting 8-gon above y = 0.
+    arch_pts = [[-3, -2, 0], [-1, -2, 0], [-1, 1, 0], [1, 1, 0], [1, -2, 0], [3, -2, 0], [3, 2, 0], [-3, 2, 0]]
+    arch = kata.Geometry.polygons(arch_pts, [list(range(8))], [8])
+    arch_top, a_rep = mesh.extract_faces(arch, plane={"origin": [0, 0, 0], "normal": [0, 1, 0]}, cut_line="cut")
+    assert a_rep["faces"] == [1, 1]
+    assert arch_top.face["size"].tolist() == [8]
+    assert a_rep["cut_edges"] == 2
+
+    # 3. Degenerate slot whose bottom edge runs on the cut plane splits into 2 clean quads.
+    slot_pts = [[-5, -5, 0], [5, -5, 0], [5, 2, 0], [1, 2, 0], [1, 0, 0], [-1, 0, 0], [-1, 2, 0], [-5, 2, 0]]
+    slot = kata.Geometry.polygons(slot_pts, [list(range(8))], [8])
+    slot_top, sl_rep = mesh.extract_faces(slot, plane={"origin": [0, 0, 0], "normal": [0, 1, 0]})
+    assert sl_rep["faces"] == [1, 2]
+    assert slot_top.face["size"].tolist() == [4, 4]
+    assert len(mesh.pieces(slot_top)) == 2
+
+    # 4. UV-seamed tube keeps separate UV copies with bit-identical 3D cut positions.
+    tube = _uv_seamed_tube(0.0, 1.0)
+    upper, t_rep = mesh.extract_faces(tube, plane={"origin": [0, 0.5, 0], "normal": [0, 1, 0]}, cut_line="waist")
+    assert t_rep["split_faces"] == 4
+    assert len(mesh.boundary_loops(upper)) == 2
+    new_pos = upper.point["position"][np.isin(upper.point["id"], t_rep["new_vertices"])]
+    assert len(new_pos) == 5
+    np.testing.assert_array_equal(new_pos[0], new_pos[-1])
+
+    # 5. Character.trace resolves new cut points back to their source edge endpoints.
+    lib = kata.Library(tmp_path)
+    lib.add("src", arch, kind="geometry", source="test", author="test", license="MIT")
+    char = (
+        kata.Character(lib)
+        .apply(source.load, "src", id="src", value=lib.get("src"))
+        .apply(mesh.extract_faces, "top", id="cut", geometry="src", plane={"origin": [0, 0, 0], "normal": [0, 1, 0]})
+    )
+    new_id = int(char.report("cut")["new_vertices"][0])
+    assert char.trace("top", [new_id]) == ["src", "cut"]
+
+    # 6. All-kept warns, all-discarded raises, invalid plane/options raise.
+    _, all_kept_rep = mesh.extract_faces(arch, plane={"origin": [0, -10, 0], "normal": [0, 1, 0]})
+    assert any("did not cut" in w for w in all_kept_rep["warnings"])
+    with pytest.raises(ValueError, match="no faces on the kept side"):
+        mesh.extract_faces(arch, plane={"origin": [0, 10, 0], "normal": [0, 1, 0]})
+    with pytest.raises(ValueError, match="cut_line applies only to plane"):
+        mesh.extract_faces(arch, faces=[0], cut_line="x")
+    with pytest.raises(ValueError, match="non-zero"):
+        mesh.extract_faces(arch, plane={"origin": [0, 0, 0], "normal": [0, 0, 0]})
+    with pytest.raises(ValueError, match="unexpected key"):
+        mesh.extract_faces(arch, plane={"origin": [0, 0, 0], "normal": [0, 1, 0], "point": [0, 0, 0]})  # type: ignore[typeddict-unknown-key]

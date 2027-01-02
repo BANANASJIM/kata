@@ -279,6 +279,7 @@
   "hidden skin under clothes": ["mesh.cull_faces"],
   "separate out just these faces": ["mesh.extract_faces"],
   "take just the glove off the joined model": ["mesh.extract_faces"],
+  "cut a mesh in two with a plane": ["mesh.extract_faces"],
   "fix bad thin triangles on the cap": ["mesh.flip_caps"],
   "flip faces": ["mesh.flip_faces"],
   "flip normals": ["mesh.flip_faces"],
