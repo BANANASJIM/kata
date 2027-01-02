@@ -244,3 +244,61 @@ def test_a_misspelled_name_is_refused_with_the_right_one(typo: str, name: str) -
     with pytest.raises(kata.Refused, match=r"kata\.spec\(search=") as error:
         kata.spec(typo)
     assert repr(name) in str(error.value)
+
+
+def test_one_unknown_word_does_not_empty_a_strong_search_match() -> None:
+    for question, expected in (
+        ("configure cel shader color and ink line", "shading.material_set"),
+        ("calculate vertex normals with crease angle", "shading.recompute_normals"),
+        ("search and read documentation for kata tools", "kata.spec"),
+        ("garbage collect unused cached files in store", "kata.gc"),
+    ):
+        result = kata.spec(search=question)
+        assert result["found"], (question, result)
+        assert result["found"][0]["name"] == expected
+        assert result["unknown"]
+
+    for out_of_scope in (
+        "frobnicate quantum flux",
+        "mp4 video of the turntable",
+        "retopologize a sculpt automatically",
+        "push the project to github",
+        "unfold mesh for papercraft",
+    ):
+        result = kata.spec(search=out_of_scope)
+        assert result["found"] == [], (out_of_scope, result)
+
+
+def test_camel_case_and_stemmer_preserve_joined_and_plural_forms() -> None:
+    assert {"materialx", "material"} <= set(search.words("MaterialX"))
+    assert {"github", "git", "hub"} <= set(search.words("GitHub"))
+    assert search.stem("iris") == search.stem("irises")
+    assert search.stem("eyeball") == search.stem("eyeballs")
+    assert search.stem("body") == search.stem("bodies")
+    assert search.stem("cell") == search.stem("cells")
+    assert search.stem("cell") != search.stem("cel")
+    assert "shading.material_from_mtlx" in [
+        entry["name"] for entry in kata.spec(search="import materialx shader file")["found"][:3]
+    ]
+    assert "unknown" not in kata.spec(search="camera to view FaceIDs")
+    assert "unknown" not in kata.spec(search="insert EdgeLoop on mesh")
+
+
+def test_real_review_queries_find_the_right_tool_first() -> None:
+    for question, expected in (
+        ("mirror a mesh across X", "mesh.mirror"),
+        ("reflect a mesh across a symmetry plane", "mesh.mirror"),
+        ("camera to view face IDs", "mesh.locate"),
+        ("align boundary vertices between two meshes", "mesh.seam_sync"),
+        ("synchronize boundary normals and skin weights", "mesh.seam_sync"),
+        ("distance between two meshes", "skin.closest_points"),
+        ("measure the gap between a hat and a head", "skin.closest_points"),
+        ("check whether a posed body cuts into itself", "skin.limb_crossings"),
+        ("give a mesh weights by distance to its bones", "skin.bind_chains"),
+        ("keep cloth out of the body", "deform.resolve_clearance"),
+        ("reshape a face by moving curves", "surface.subd_fit"),
+        ("narrow the chin", "surface.subd_fit"),
+    ):
+        result = kata.spec(search=question)
+        assert result["found"], (question, result)
+        assert result["found"][0]["name"] == expected, (question, result["found"][:3])

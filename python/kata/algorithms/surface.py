@@ -1573,7 +1573,7 @@ def subd_fit(  # noqa: PLR0913
     boundary_locks: Mapping[str, Literal["planar", "rigid", "fixed"]] | None = None,
     respect_stiffness: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Fit or wrap a clean quad mesh onto a scan or reference model, or pull it to lines that you draw.
+    """Reshape a head, face or chin with curves, or fit/wrap a subd quad cage onto a scan or lines.
 
     Start from a cage that already looks right: the result keeps its shape between the curves, wrinkles included.
 
