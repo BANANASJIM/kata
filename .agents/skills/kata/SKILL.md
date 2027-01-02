@@ -356,7 +356,7 @@ Combine, cut, mirror, weld, name and check meshes; find crossings, holes and loo
 | `intersecting_pairs` | query | Find which parts intersect each other and where panels cross, in one call. | `touch: float >= 0 \| None`, `max_pairs: int >= 0` |
 | `locate` | query | Find where report face IDs lie on a mesh and return a camera to view or look at that place on the model. | — |
 | `mirror` | step | Mirror or reflect a mesh or skeleton across an axis plane: make the other side (right hand, foot, eye from left). | `axis: Literal['x', 'y', 'z']`, `uv_mode: Literal['flip', 'offset_u', 'keep']` |
-| `pieces` | query | List the loose pieces of a mesh (connected components), the largest first. | — |
+| `pieces` | query | List loose mesh pieces (connected components) and compare projected areas on a double wall. | `toward: tuple[float, float, float] finite \| None` |
 | `ray_hits` | query | Shoot rays at a mesh (raycast) and get where they hit, as to find the surface in front of a point. | — |
 | `repetition_report` | query | Measure whether repeated parts, such as pleats, locks or teeth, are even: spacing, width and turn of each. | `flat_eps: float >= 0`, `samples: int >= 2` |
 | `seam_check` | query | Check whether two open borders will weld cleanly: gaps, normals, UVs, weights. | `tolerance_m: float finite`, `expected_open_loops: int >= 0 \| None` |

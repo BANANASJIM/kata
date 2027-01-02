@@ -1208,13 +1208,18 @@ def _piece_rows(geometry: Geometry, *, split_seams: bool) -> tuple[list[list[int
 
 
 @query(id="pieces")
-def pieces(geometry: Geometry, *, split_seams: bool = False) -> list[dict[str, Any]]:
-    """List the loose pieces of a mesh (connected components), the largest first.
+def pieces(geometry: Geometry, *, split_seams: bool = False, toward: Vec3 | None = None) -> list[dict[str, Any]]:
+    """List loose mesh pieces (connected components) and compare projected areas on a double wall.
 
     Each entry gives its zero-based `piece` number, counts of `faces` and point rows (`points`), and the
-    bounding box `min_m` and `max_m` in metres. Equal counts are ordered by first point row. Faces meet at
+    bounding box `min_m` and `max_m` in metres. Order is by descending face count, then first point row. Faces meet at
     a shared point or equal position. Use `split_seams=True` to count only shared point rows, keeping splits
     such as those at UV seams. A seam flag alone does not cut a mesh. Loose points and edges are ignored.
+
+    Give `toward` as the direction from the mesh to the viewer to compare sheets by size and winding.
+    This adds `area_m2` (surface area) and `front_m2` and `back_m2` (orthographic projected area facing
+    toward and away from the viewer). Each fan triangle counts separately, including hidden surfaces.
+    Stored shading normals have no effect. Open wraps and closed shells can have equal front and back areas.
 
     Pass the numbers to `mesh.extract_faces(pieces=...)` on the same mesh with the same `split_seams` setting.
     They can change when the mesh changes.
@@ -1225,6 +1230,15 @@ def pieces(geometry: Geometry, *, split_seams: bool = False) -> list[dict[str, A
     [(0, [0.0, 0.0, 0.0]), (1, [2.0, 0.0, 0.0])]
     """
     faces, groups = _piece_rows(geometry, split_seams=split_seams)
+    if toward is not None:
+        axis = _unit_direction(toward, "toward")
+        if not groups:
+            return []
+        a, b, c = geometry.point["position"][packing.triangles(geometry)].astype(np.float64).transpose(1, 0, 2)
+        area = np.cross(b - a, c - a) * 0.5
+        projection = area @ axis
+        measures = np.column_stack([np.linalg.norm(area, axis=1), projection.clip(min=0), (-projection).clip(min=0)])
+        by_face = np.add.reduceat(measures, packing.triangle_starts(geometry), axis=0)
     result = []
     for index, rows in enumerate(groups):
         points = np.unique([point for row in rows for point in faces[row]])
@@ -1238,6 +1252,9 @@ def pieces(geometry: Geometry, *, split_seams: bool = False) -> list[dict[str, A
                 "max_m": positions.max(axis=0).tolist(),
             }
         )
+        if toward is not None:
+            total, front, back = by_face[rows].sum(axis=0).tolist()
+            result[-1].update(area_m2=total, front_m2=front, back_m2=back)
     return result
 
 
