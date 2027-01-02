@@ -228,7 +228,7 @@ def test_detached_drawn_row_keeps_a_long_taper_and_turns_only_on_request() -> No
     assert not np.array_equal(paths(tip_turn_deg=30)[0], a)
 
 
-@pytest.mark.parametrize(("count", "overlap"), [(8, False), (9, True)])
+@pytest.mark.parametrize(("count", "overlap"), [(8, False), (9, True), (11, False)])
 def test_read_both_sides_of_a_parting(count: int, *, overlap: bool) -> None:
     head = _ball().replace(
         point={"position": (_ball().point["position"] * [0.75, 0.95, 0.95] + [0, 0.115, -0.03]).astype(np.float32)}

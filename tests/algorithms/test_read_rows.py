@@ -8,7 +8,7 @@ import pytest
 
 from kata import Geometry
 from kata.algorithms import hair, surface
-from kata.kernels import measure_rows
+from kata.kernels import measure_rows, strip_contacts
 
 
 def _pleats() -> Geometry:
@@ -239,3 +239,41 @@ def test_a_fold_is_reported_even_when_closest_points_are_near() -> None:
     strip = measure_rows.Strip(0, path, across, np.full(3, 0.04), np.zeros(3), np.zeros(3), 0.02, 1)
     measure_rows.repair_intervals([strip], np.zeros(8), np.zeros(9), 0.025)
     assert strip.repairs == [{"interval": 0, "maximum_m": 0, "fold": True}]
+
+
+def test_opposing_roots_are_independent_of_the_row_names() -> None:
+    def drawing(groups: dict[str, list[int]]) -> dict[str, np.ndarray[Any, Any]]:
+        def line(x: float) -> list[list[float]]:
+            return [[x if i < 2 else -x, 0.02 * (i % 2), 0] for i in ids]
+
+        rows: dict[str, Any] = {}
+        for name, ids in groups.items():
+            rows[name] = {
+                "start": line(0.0),
+                "through": [line(0.04)],
+                "end": line(0.08),
+                "profiles": [{"width_m": [0.02, 0.02, 0.0], "across": [[0, 1, 0]] * 3} for _ in ids],
+                "count": len(ids),
+                "split_u": [0.0] * (len(ids) - 1),
+                "over": [],
+            }
+        points = np.array([[0.0, -0.01, 0], [0.0, 0.01, 0], [0.0, 0.03, 0]])
+        contacts = strip_contacts.settle(
+            rows,
+            groups,
+            {(0, 2): [(0, 1)], (1, 3): [(1, 2)]},
+            points,
+            np.array([[0, 1, 2]]),
+            np.array([0]),
+            np.array([0, 0, -1]),
+            0.003,
+        )
+        assert len(contacts["crossed"]) == 4
+        return {str(i): np.array(rows[name]["start"][j]) for name, ids in groups.items() for j, i in enumerate(ids)}
+
+    one = drawing({"same": [0, 1, 2, 3]})
+    two = drawing({"right": [0, 1], "left": [2, 3]})
+    for key in one:
+        np.testing.assert_allclose(one[key], two[key])
+    assert one["0"][0] < 0 < one["2"][0]
+    assert one["0"][2] < one["2"][2] or one["1"][2] < one["3"][2]

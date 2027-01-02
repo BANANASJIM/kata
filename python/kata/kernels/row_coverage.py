@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-type Mesh = tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]
+type Mesh = strip_slits.Mesh
 
 
 def _layers(

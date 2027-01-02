@@ -68,6 +68,9 @@ def _sample(values: Any, count: int) -> Array:
     if not data.size:
         message = "Give a value or a nonempty profile"
         raise ValueError(message)
+    # An interpolated zero can be slightly positive and accidentally weld the root.
+    if len(data) == count:
+        return data
     return profile(data, np.linspace(0, 1, count))
 
 
@@ -517,6 +520,10 @@ def _fitted(  # noqa: PLR0913
         joined = np.any(stop[max(0, i - 1) : i + 1])
         length = lengths.max() if joined else lengths[i]
         steps = max(int(np.ceil(length / spec["step_m"])), _MIN_INTERVALS, len(at) - 1)
+        # The last full station may be a tucked root. Keep its knot even when
+        # the longest member of the joined run needs finer sampling.
+        if joined:
+            steps = int(np.ceil(steps / (len(at) - 1))) * (len(at) - 1)
         u = np.linspace(0, 1, steps + 1)
         mid, span, left, right, sign = _rim_paths(line, p, key, at, u, joined=bool(joined))
         low, high = _banks(row, name, i, levels)

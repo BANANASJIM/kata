@@ -16,19 +16,21 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    from kata.kernels.row_coverage import Mesh
     from kata.kernels.stroke.line import Array
 
 _VIEWS = ((0, 0), (90, 0), (-90, 0), (180, 0), (0, 90), (140, 55), (-140, 55), (180, -40), (45, 25), (-45, 25))
 _GAP_DEPTH_M = 0.009
 _MAX_GAP_M = 0.016
 _MIN_SAMPLES = 5
+_MIN_VISIBLE_RUN = 6
+_MAX_SPILL = 3
 _MIN_ALIGNMENT = 0.5
 _MIN_VIEWS = 2
 _MIN_HIDDEN = 0.8
 _MAX_INSETS = 4
 _MIN_STATIONS = 7
 _CHUNK_M = 3 * _MAX_GAP_M
+type Mesh = tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]
 type Pair = tuple[str, str]
 type View = tuple[int, int]
 
@@ -113,7 +115,13 @@ def _count_inner(scan: Scan, hits: ViewHits, counts: NDArray[Any]) -> None:
     useful = covered & (previous > old + _GAP_DEPTH_M)
     unwanted = (~covered) | (hits.depth[visible] < old - _GAP_DEPTH_M)
     visible_before = previous < old + _GAP_DEPTH_M / 3
-    np.add.at(counts, scan.owner[hits.face[visible]], np.column_stack([useful, unwanted, visible_before]))
+    # Score a visible hole on the final loft. A patch far in front of the skin can look
+    # like a separate strand laid across the surface even if its edge never intersects.
+    support = hits.skin[visible]
+    seen_skin = (previous >= support) & (support - hits.depth[visible] < 2 * _MAX_GAP_M)
+    through = np.isinf(previous) & np.isinf(support)
+    hole = covered & (through | seen_skin)
+    np.add.at(counts, scan.owner[hits.face[visible]], np.column_stack([useful, unwanted, visible_before, hole]))
 
 
 def _samples(scan: Scan, angle: View, hits: ViewHits, records: dict[Pair, list[Sample]]) -> None:
@@ -345,21 +353,30 @@ def _clearance(scan: Scan, tuck: float) -> tuple[dict[str, list[float]], list[st
 
 def inspect(scan: Scan, rows: Mapping[str, Any], pitch: float, reach: float, tuck: float) -> dict[str, Any]:
     raw: dict[Pair, list[Sample]] = defaultdict(list)
-    counts = np.zeros((len(scan.names), 3), dtype=int)
+    counts = np.zeros((len(scan.names), 4), dtype=int)
     vote = np.zeros(len(scan.names))
+    peak = np.zeros(len(scan.names))
+    spill = np.zeros(len(scan.names))
     for angle in _VIEWS:
         screen = _screen(scan, angle, pitch, reach)
         if np.any(scan.inserts):
             seen = np.zeros_like(counts)
             _count_inner(scan, screen, seen)
             counts += seen
+            peak = np.maximum(peak, seen[:, 3])
+            spill = np.maximum(spill, seen[:, 2])
             vote += (seen[:, 0] - seen[:, 1] - seen[:, 2]) / np.maximum(seen.sum(1), 1)
         _samples(scan, angle, screen, raw)
     shifts, blocked = _clearance(scan, tuck)
+    # A few rays summed over many views do not make a visible opening in any one view.
     accepted = [
         scan.names[k]
-        for k, (good, bad, other) in enumerate(counts)
-        if good > 1 and good > bad + other and vote[k] > 0 and scan.names[k] not in blocked
+        for k, (good, bad, other) in enumerate(counts[:, :3])
+        if peak[k] >= _MIN_VISIBLE_RUN
+        and good > bad + other
+        and vote[k] > 0
+        and spill[k] < _MAX_SPILL
+        and scan.names[k] not in blocked
     ]
     origin = (scan.base[0].min(0) + scan.base[0].max(0)) / 2
     drawn: dict[str, Any] = {}
@@ -368,9 +385,11 @@ def inspect(scan: Scan, rows: Mapping[str, Any], pitch: float, reach: float, tuc
         for seq in _groups(hits, pitch):
             pos = np.stack([s.position for s in seq])
             visible = Counter(s.view for s in seq)
+            bare = Counter(s.view for s in seq if s.bare)
             info: dict[str, Any] = {
                 "pair": list(pair),
                 "samples": len(seq),
+                "peak_bare": max(bare.values(), default=0),
                 "seen_from": [list(v) for v, _ in visible.most_common()],
                 "point": pos.mean(0).tolist(),
                 "bare": sum(s.bare for s in seq),
@@ -389,7 +408,7 @@ def inspect(scan: Scan, rows: Mapping[str, Any], pitch: float, reach: float, tuc
             info["inner"] = key
     _inset(drawn, scan, origin, tuck)
     return {
-        "openings": sorted(gaps, key=lambda v: -v["samples"]),
+        "openings": sorted(gaps, key=lambda v: (-v["peak_bare"], -v["samples"])),
         "inner_rows": drawn,
         "useful_inner": accepted,
         "inset_m": shifts,

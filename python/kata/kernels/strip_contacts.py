@@ -16,7 +16,6 @@ if TYPE_CHECKING:
 
     from kata.kernels.row_coverage import Mesh
 
-_OPPOSED = -0.25
 _PAIR = 2
 type Borders = dict[tuple[int, ...], list[tuple[int, ...]]]
 _MIN_EDGES = 4
@@ -137,19 +136,21 @@ def _terminal(row: Rows, i: int, centre: Array) -> tuple[int, Array, Array] | No
         return None
     starts = np.stack([row["start"][i], row["end"][i]])
     root = int(np.linalg.norm(starts - centre, axis=1).argmin())
-    offset = min(2, len(row["through"]) - 1)
-    near = np.array(row["through"][-1 - offset if root else offset][i])
-    return root, starts[root], unit(near - starts[root])
+    # The last few sections of a tied strip can run along the parting.
+    # Use the direction into the body to tell which bank the strip belongs to.
+    at = len(row["through"]) // 2 if root else min(2, len(row["through"]) - 1)
+    body = np.array(row["through"][at][i])
+    return root, starts[root], body - centre
 
 
 def _partings(rows: Rows, pieces: Pieces, borders: Borders, xyz: Array) -> list[Meeting]:
-    """A tied strip may be read from the tie toward the part. Look at both ends."""
+    """Find opposed ends at a shared source boundary independently of how strips were grouped."""
     paths: dict[int, list[tuple[str, int]]] = defaultdict(list)
     for name, sources in pieces.items():
         for i, source in enumerate(sources):
             paths[source].append((name, i))
-    pairs = []
-    near = []
+    meetings = []
+    valid = []
     for (a, b), edges in borders.items():
         pts = xyz[np.unique(edges)]
         centre = pts.mean(0)
@@ -162,35 +163,68 @@ def _partings(rows: Rows, pieces: Pieces, borders: Borders, xyz: Array) -> list[
                 continue
             f, m, d = first
             s, n, e = other
-            if f != s or left == right:
-                continue
             width = max(*x["profiles"][i]["width_m"], *y["profiles"][j]["width_m"])
-            if max(np.linalg.norm(m - centre), np.linalg.norm(n - centre)) > max(width, span) or span > width * 2:
+            if max(np.linalg.norm(m - centre), np.linalg.norm(n - centre)) > width + span / 2 or span > width * 2:
+                continue
+            axis = unit(d - e)
+            if d @ e >= 0 or f != s or (f and span > max(np.linalg.norm(d), np.linalg.norm(e))):
                 continue
             members = [(left, i, f), (right, j, s)]
-            if left > right:
+            if axis[np.argmax(abs(axis))] < 0:
+                axis = -axis
                 members.reverse()
-                d, e = e, d
-            near.append((centre, pts, members))
-            axis = unit(d - e)
-            if d @ e <= _OPPOSED and np.ptp(pts @ axis) <= span / 2:
-                pairs.append((centre, axis, members))
-    return _extend_partings(pairs, near)
+            meetings.append((centre, axis, members))
+            valid.append((width, pts, np.ptp(pts @ axis) <= span * _MIN_AGREEMENT))
+    return _extend_partings(meetings, valid)
 
 
-def _extend_partings(pairs: list[Meeting], near: list[Meeting]) -> list[Meeting]:
-    axes = defaultdict(list)
-    for _, axis, labels in pairs:
-        axes[tuple(name for name, _, _ in labels)].append(axis)
+def _extend_partings(meetings: list[Meeting], evidence: list[tuple[float, Array, bool]]) -> list[Meeting]:
+    """Continue the common direction along the seam even if an individual root is skew."""
+    if not meetings:
+        return []
+    centers = np.stack([p[0] for p in meetings])
+    axes = np.stack([p[1] for p in meetings])
+    widths = np.array([e[0] for e in evidence])
+    good = np.array([e[2] for e in evidence])
     result = []
-    for centre, pts, labels in near:
-        directions = axes[tuple(name for name, _, _ in labels)]
-        if len(directions) < _PAIR:
+    for (centre, axis, labels), (width, pts, _) in zip(meetings, evidence, strict=True):
+        close = np.linalg.norm(centers - centre, axis=1) < width + widths
+        agreement = axes @ axis
+        take = good & close & (abs(agreement) > _MIN_AGREEMENT)
+        if np.count_nonzero(take) < _PAIR:
             continue
-        axis = unit(np.mean(directions, axis=0))
-        if np.ptp(pts @ axis) < np.linalg.norm(np.ptp(pts, axis=0)) / 2:
-            result.append((centre, axis, labels))
+        normal = unit((axes[take] * np.sign(agreement[take, None])).sum(0))
+        if np.ptp(pts @ normal) < np.linalg.norm(np.ptp(pts, axis=0)) * _MIN_AGREEMENT:
+            result.append((centre, normal, labels))
     return result
+
+
+def _guard_roots(rows: Rows, before: dict[str, Array], crossed: Rows) -> None:
+    """A moved shared rim must keep both sections facing forward along the next segment."""
+    for name, original in before.items():
+        row = rows[name]
+        centres = np.stack([row["start"], *row["through"], row["end"]])
+        half = np.stack([np.asarray(p["width_m"])[:, None] * p["across"] for p in row["profiles"]], axis=1) / 2
+        at = np.linspace(0, 1, len(centres))
+        while True:
+            moved = False
+            for i in range(row["count"]):
+                if not any(row["split_u"][max(i - 1, 0) : i + 1]):
+                    continue
+                left = centres[:, i] - half[:, i]
+                right = centres[:, i] + half[:, i]
+                if i and row["split_u"][i - 1]:
+                    share = at <= row["split_u"][i - 1]
+                    left[share] = centres[share, i - 1] + half[share, i - 1]
+                if _folded(left, right):
+                    for j in range(max(i - 1, 0), i + 1):
+                        if crossed.pop(f"{name}/{j}", None):
+                            centres[:, j] = original[:, j]
+                            moved = True
+            if not moved:
+                break
+        row["start"] = centres[0].tolist()
+        row["through"] = centres[1:-1].tolist()
 
 
 def _cross(rows: Rows, parts: list[Meeting], origin: Array, tuck: float) -> Rows:
@@ -199,6 +233,11 @@ def _cross(rows: Rows, parts: list[Meeting], origin: Array, tuck: float) -> Rows
     centres = np.stack([p[0] for p in parts])
     order = np.linalg.svd(centres - centres.mean(0), full_matrices=False)[2][0]
     crossed = {}
+    before = {
+        name: np.stack([rows[name]["start"], *rows[name]["through"], rows[name]["end"]])
+        for _, _, labels in parts
+        for name, _, _ in labels
+    }
     for rank, k in enumerate(np.argsort(centres @ order)):
         mid, axis, pair = parts[k]
         normal = unit(mid - origin)
@@ -214,13 +253,20 @@ def _cross(rows: Rows, parts: list[Meeting], origin: Array, tuck: float) -> Rows
             root = np.array(line[i])
             sign = 1 - 2 * side
             advance = tuck + sign * (root - mid) @ along
-            if advance <= 0 or advance > max(
-                4 * tuck, np.linalg.norm(np.array(row["end"][i]) - root) if reverse else 0
-            ):
+            if advance <= 0 or advance > max(4 * tuck, max(row["profiles"][i]["width_m"]) / 2 if reverse else 0):
                 continue
             low = tuck * (1 + (rank + side) % 2) / 2
-            line[i] = (root - sign * advance * along - low * normal).tolist()
+            offset = -sign * advance * along - low * normal
+            line[i] = (root + offset).tolist()
+            if reverse:
+                # Fade the motion along the root so it cannot turn back between samples.
+                for previous in row["through"][:-1][::-1]:
+                    distance = np.linalg.norm(previous[i] - root)
+                    if distance >= 2 * advance:
+                        break
+                    previous[i] = (previous[i] + offset * (1 - distance / (2 * advance)) ** 2).tolist()
             crossed[key] = {"under": f"{face}/{index}", "across_m": tuck, "depth_m": low, "reverse": bool(reverse)}
+    _guard_roots(rows, before, crossed)
     return crossed
 
 

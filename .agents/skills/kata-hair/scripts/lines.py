@@ -162,6 +162,14 @@ def shift(lock: Lock, moves: Places, weights: tuple[float, float, float] = (1, 1
     return a + weights[0] * delta, b + weights[1] * delta, t + weights[2] * delta
 
 
+def _lower(rows: dict[str, Any], shifts: dict[str, Any]) -> None:
+    for key, offset in shifts.items():
+        group, index = key.rsplit("/", 1)
+        row = rows[group]
+        for line in [row["start"], *row["through"], row["end"]]:
+            line[int(index)] = (np.asarray(line[int(index)]) + offset).tolist()
+
+
 def close_slits(  # noqa: PLR0913
     reference: kata.Geometry,
     skin: kata.Geometry,
@@ -182,32 +190,32 @@ def close_slits(  # noqa: PLR0913
         )["fit"]
         return draft, fit
 
-    def lower(rows: dict[str, Any], shifts: dict[str, Any]) -> None:
-        for key, offset in shifts.items():
-            group, index = key.rsplit("/", 1)
-            row = rows[group]
-            for line in [row["start"], *row["through"], row["end"]]:
-                line[int(index)] = (np.asarray(line[int(index)]) + offset).tolist()
-
     draft, fit = inspect({})
     lowered = fit["lower_hidden"]
     if lowered:
         read = {**read, "rows": deepcopy(read["rows"])}
-        lower(read["rows"], lowered)
+        _lower(read["rows"], lowered)
         draft, fit = inspect({})
     candidates = fit["inner_rows"]
     if candidates:
         _, probe = inspect(candidates)
         if probe["inset_m"]:
-            lower(candidates, probe["inset_m"])
+            _lower(candidates, probe["inset_m"])
             _, probe = inspect(candidates)
         kept = {
             key: candidates[key]
             for name in probe["useful_inner"]
             if name not in probe["inset_m"] and (key := name.rsplit("/", 1)[0]) in candidates
         }
-        if kept:
+        # Removing one candidate can uncover another root.
+        while kept:
             draft, fit = inspect(kept)
+            exposed = {name.rsplit("/", 1)[0] for name in fit["exposed_roots"]}
+            if not exposed.intersection(kept):
+                break
+            kept = {key: row for key, row in kept.items() if key not in exposed}
+        if draft["inner"] and not kept:
+            draft, fit = inspect({})
     return {
         **draft,
         "lowered": lowered,
