@@ -79,17 +79,6 @@ else:
 _Tangents = Annotated[_Points, Length(2)]
 
 
-class CurveFit(TypedDict, total=False):
-    """A line as `curve_fit` and `curve_trace` return it, with the places `t` of the points it was fitted to."""
-
-    curve: Required[curve_schema.CurveSpec]
-    t: Sequence[float]
-    rms_m: float
-    max_m: float
-    worst: int
-    warnings: Sequence[str]
-
-
 class CurveChange(TypedDict, total=False):
     """What a line with the name of the other side has different from the mirror image."""
 
@@ -629,7 +618,10 @@ def curve_lift(  # noqa: PLR0913
 
 @query(id="curve_sample")
 def curve_sample(
-    curve: curve_schema.CurveSpec | CurveFit | Mapping[str, curve_schema.CurveSpec | CurveFit] | Mapping[str, Any],
+    curve: curve_schema.CurveSpec
+    | curve_schema.CurveFit
+    | Mapping[str, curve_schema.CurveSpec | curve_schema.CurveFit]
+    | Mapping[str, Any],
     *,
     count: Annotated[int, Range(ge=2, le=np.iinfo(np.uint32).max)] | None = None,
     t: Sequence[UnitInterval] | Mapping[str, Sequence[UnitInterval]] | None = None,

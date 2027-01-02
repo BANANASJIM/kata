@@ -26,6 +26,17 @@ class CurveSpec(TypedDict, total=False):
     linear: bool
 
 
+class CurveFit(TypedDict, total=False):
+    """A line as `curve_fit` and `curve_trace` return it, with the places `t` of the points it was fitted to."""
+
+    curve: Required[CurveSpec]
+    t: Sequence[float]
+    rms_m: float
+    max_m: float
+    worst: int
+    warnings: Sequence[str]
+
+
 class GuidePath(TypedDict, total=False):
     order: Required[Sequence[str]]
     controls: Required[Mapping[str, Sequence[float] | str]]

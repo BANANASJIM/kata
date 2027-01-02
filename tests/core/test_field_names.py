@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from kata import Geometry
-from kata.algorithms import anatomy, connect, expression, face, garment, mesh, rig, shading, simulate, surface
+from kata.algorithms import anatomy, connect, expression, face, garment, rig, shading, simulate, surface
 from kata.core import algorithm
 from kata.core.fields import Record, Shape, find_wrong
 
@@ -219,7 +219,6 @@ NATIVE: dict[tuple[str, str], tuple[Callable[[Any], Any], str]] = {
         lambda x: rig.rig_pose(BONE, couplings={"any": x}, controls={"any": [0, 0]}),
         "shapes",
     ),
-    ("sheets", "grids"): (lambda x: mesh.sheets({"any": x}), "normals"),
     ("soften", "material"): (lambda x: simulate.soften(SHEET, material={"kind": "membrane", **x}), "area_n_m"),
     ("surface_panels", "blend"): (
         lambda x: surface.surface_panels({"front": {"rows": ROWS}}, blend=x, body=SHEET, skeleton=BONE),
