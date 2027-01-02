@@ -14,6 +14,7 @@ from kata.algorithms import connect, curve, hair, rig, shading, shape, skin, sou
 from kata.core import packing
 from kata.core.value import Data, Geometry, Image, Skeleton
 from kata.io.export import export_glb
+from tests.algorithms.hair_fixtures import max_turn_deg
 from tests.core import toy
 
 if TYPE_CHECKING:
@@ -725,7 +726,7 @@ def test_endfield_playbook_chained_curve_bundle_overlap_braid_gather_wrap_cards(
     )
     assert not any(k.startswith("region/bundle_") for k in bundled.edge)
     assert b_rep["parent_paths"] == 6
-    assert curve.curve_curvature(bundled)["worst_kink_deg"] < 30.0
+    assert max_turn_deg(bundled) < 30.0
 
     cleared, c_rep = curve.curve_resolve_overlap(
         bundled,
@@ -741,7 +742,7 @@ def test_endfield_playbook_chained_curve_bundle_overlap_braid_gather_wrap_cards(
     )
     assert c_rep["min_surface_clearance_m"] is not None
     assert c_rep["min_surface_clearance_m"] >= 0.002
-    assert curve.curve_curvature(cleared)["worst_kink_deg"] < 38.0
+    assert max_turn_deg(cleared) < 38.0
 
     # 3. Braid + gather on a side lock with intact curve_group and zero bundle twist.
     braid_spine = hair.hair_guides(

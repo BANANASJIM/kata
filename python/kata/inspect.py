@@ -1,4 +1,4 @@
-"""Visual inspection helpers: orbit cameras, image comparison, and orbit sweeps."""
+"""Visual inspection helpers: cameras and image comparison."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from kata.view import (
     render_text_banner,
     resolve_values,
     solve_perspective_camera,
-    visible_geometry,
 )
 from kata.view import overlay as view_overlay
 from kata.view.colorize import is_faceless_curves
@@ -41,7 +40,6 @@ type ImageCameraMode = Literal["orthographic", "perspective"]
 
 _DEFAULT_DISTANCE_M = 2.5
 _FULL_FRAME_HEIGHT_MM = 24.0
-_FRAME_MARGIN = 0.05
 _DEFAULT_FRAME_FILL = 0.88
 _MIN_FALLBACK_RADIUS = 1e-3
 _DIFF_GAIN = 4.0
@@ -51,7 +49,6 @@ _COMPARE_MODES = _OVERLAY_MODES | {"triptych", "side_by_side"}
 _IMAGE_CAMERA_MODES = frozenset(get_args(ImageCameraMode.__value__))
 _CHANNEL_MODES = {"silhouette", "normal"}
 _MAX_U8 = 255
-_MAX_U8_F = 255.0
 _MAX_FOV_DEG = 180.0
 _HALF_TURN_DEG = 180.0
 _FULL_TURN_DEG = 360.0
@@ -68,8 +65,6 @@ _NDIM_3D = 3
 _DEFAULT_CONTACT_COLS = 4
 _LABEL_BAR_PX = 20
 _TITLE_BAR_PX = 26
-_CONTOUR_CHUNK = 512
-_ORTHO_SCALE_REL_TOL = 1e-4
 
 
 def _plain(value: float) -> float:
@@ -715,165 +710,6 @@ def contact_sheet(  # noqa: PLR0913
     return Image(canvas, "srgb")
 
 
-def _silhouette_contour_coords(mask: NDArray[np.bool_]) -> NDArray[np.float64]:
-    rows, cols = np.nonzero(view_overlay.contour(mask))
-    return np.column_stack((cols.astype(np.float64), rows.astype(np.float64)))
-
-
-def _directed_chamfer(src: NDArray[np.float64], dst: NDArray[np.float64]) -> NDArray[np.float64]:
-    out = np.empty(len(src), dtype=np.float64)
-    dst_norm2 = np.sum(dst * dst, axis=1)
-    for start in range(0, len(src), _CONTOUR_CHUNK):
-        block = src[start : start + _CONTOUR_CHUNK]
-        block_norm2 = np.sum(block * block, axis=1, keepdims=True)
-        d2 = np.maximum(block_norm2 + dst_norm2[None, :] - 2.0 * (block @ dst.T), 0.0)
-        out[start : start + _CONTOUR_CHUNK] = np.sqrt(d2.min(axis=1))
-    return out
-
-
-def _shared_ortho_pixel_mm(a: Picture, b: Picture, size: tuple[int, int]) -> float | None:
-    try:
-        plane_a = camera_plane(a.camera.value, size)
-        plane_b = camera_plane(b.camera.value, size)
-    except (TypeError, ValueError, KeyError):
-        return None
-    if not (plane_a.parallel and plane_b.parallel):
-        return None
-    if not math.isclose(plane_a.pixel_mm, plane_b.pixel_mm, rel_tol=_ORTHO_SCALE_REL_TOL):
-        return None
-    return float(plane_a.pixel_mm)
-
-
-def _contour_metrics(
-    a: Picture, b: Picture, fg_a: NDArray[np.bool_], fg_b: NDArray[np.bool_], size: tuple[int, int]
-) -> dict[str, Any]:
-    pts_a = _silhouette_contour_coords(fg_a)
-    pts_b = _silhouette_contour_coords(fg_b)
-    if len(pts_a) == 0 or len(pts_b) == 0:
-        return {}
-    d_a_to_b = _directed_chamfer(pts_a, pts_b)
-    d_b_to_a = _directed_chamfer(pts_b, pts_a)
-    mean_px = 0.5 * (float(d_a_to_b.mean()) + float(d_b_to_a.mean()))
-    p95_px = float(np.percentile(np.concatenate((d_a_to_b, d_b_to_a)), 95.0))
-    hausdorff_px = float(max(d_a_to_b.max(), d_b_to_a.max()))
-    out: dict[str, Any] = {
-        "contour_chamfer_mean_px": mean_px,
-        "contour_chamfer_p95_px": p95_px,
-        "contour_hausdorff_px": hausdorff_px,
-    }
-    pixel_mm = _shared_ortho_pixel_mm(a, b, size)
-    if pixel_mm is not None:
-        out["contour_chamfer_mean_mm"] = mean_px * pixel_mm
-        out["contour_chamfer_p95_mm"] = p95_px * pixel_mm
-    return out
-
-
-def _normal_metrics(a: Picture, b: Picture, overlap: NDArray[np.bool_]) -> dict[str, Any]:
-    if "normal" not in a.images or "normal" not in b.images or not overlap.any():
-        return {}
-    norm_a = _normals(a, "a", overlap.shape)
-    norm_b = _normals(b, "b", overlap.shape)
-    rows, cols = np.nonzero(overlap)
-    first = norm_a[rows, cols].astype(np.float64)
-    second = norm_b[rows, cols].astype(np.float64)
-    sq_a = np.vecdot(first, first)
-    sq_b = np.vecdot(second, second)
-    valid = np.isfinite(sq_a) & np.isfinite(sq_b) & (sq_a > 0.0) & (sq_b > 0.0)
-    if not valid.any():
-        return {}
-    dot = np.vecdot(first[valid], second[valid]) / np.sqrt(sq_a[valid] * sq_b[valid])
-    angles = np.degrees(np.arccos(np.clip(dot, -1.0, 1.0)))
-    return {
-        "normal_mean_deg": float(angles.mean()),
-        "normal_rmse_deg": float(np.sqrt(np.mean(angles * angles))),
-        "normal_p95_deg": float(np.percentile(angles, 95.0)),
-        "normal_max_deg": float(angles.max()),
-        "normal_valid_px": int(angles.size),
-    }
-
-
-def compare_metrics(a: Image | Picture, b: Image | Picture) -> dict[str, Any]:
-    """Score how much two images differ, in numbers: color error, silhouette overlap.
-
-    Return quantitative comparison metrics between two `Image` or `Picture` values (pure measurements only).
-
-    Computes full-frame `rgb_l1` and `rgb_rmse` (on `[0, 1]` sRGB channels). When foreground masks are available
-    from `Picture` inputs (`id` or `depth`), also computes foreground-union `masked_rgb_l1` and `masked_rgb_rmse`,
-    `silhouette_iou`, `a_only_ratio`, `b_only_ratio`, symmetric bidirectional contour Chamfer mean/p95 and Hausdorff
-    distances in pixels (plus millimetres when both cameras are matching orthographic views), and overlap world-normal
-    angular mean/RMSE/p95/max in degrees whenever both pictures carry `normal` channels.
-    """
-    rgb_a = _to_rgb_u8(a, "a")
-    rgb_b = _to_rgb_u8(b, "b")
-    _require_matching_dimensions(rgb_a, rgb_b)
-    size = (int(rgb_a.shape[1]), int(rgb_a.shape[0]))
-    diff = (rgb_a.astype(np.float64) - rgb_b.astype(np.float64)) / _MAX_U8_F
-
-    metrics: dict[str, Any] = {
-        "size": size,
-        "rgb_l1": float(np.mean(np.abs(diff))),
-        "rgb_rmse": float(np.sqrt(np.mean(diff * diff))),
-        "masked_rgb_l1": None,
-        "masked_rgb_rmse": None,
-        "silhouette_iou": None,
-        "a_only_ratio": None,
-        "b_only_ratio": None,
-        "foreground_a_px": None,
-        "foreground_b_px": None,
-        "overlap_px": None,
-        "union_px": None,
-        "contour_chamfer_mean_px": None,
-        "contour_chamfer_p95_px": None,
-        "contour_hausdorff_px": None,
-        "contour_chamfer_mean_mm": None,
-        "contour_chamfer_p95_mm": None,
-        "normal_mean_deg": None,
-        "normal_rmse_deg": None,
-        "normal_p95_deg": None,
-        "normal_max_deg": None,
-        "normal_valid_px": 0,
-    }
-
-    fg_a = _foreground(a, "a") if isinstance(a, Picture) else None
-    fg_b = _foreground(b, "b") if isinstance(b, Picture) else None
-    if fg_a is None or fg_b is None:
-        mask = fg_a if fg_a is not None else fg_b
-        if mask is not None and mask.any():
-            masked_diff = diff[mask]
-            metrics["masked_rgb_l1"] = float(np.mean(np.abs(masked_diff)))
-            metrics["masked_rgb_rmse"] = float(np.sqrt(np.mean(masked_diff * masked_diff)))
-        return metrics
-
-    _require_matching_dimensions(fg_a, fg_b)
-    overlap = fg_a & fg_b
-    union = fg_a | fg_b
-    overlap_px = int(np.count_nonzero(overlap))
-    union_px = int(np.count_nonzero(union))
-    metrics.update(
-        {
-            "foreground_a_px": int(np.count_nonzero(fg_a)),
-            "foreground_b_px": int(np.count_nonzero(fg_b)),
-            "overlap_px": overlap_px,
-            "union_px": union_px,
-        }
-    )
-    if union_px > 0:
-        masked_diff = diff[union]
-        metrics.update(
-            {
-                "masked_rgb_l1": float(np.mean(np.abs(masked_diff))),
-                "masked_rgb_rmse": float(np.sqrt(np.mean(masked_diff * masked_diff))),
-                "silhouette_iou": float(overlap_px / union_px),
-                "a_only_ratio": float(np.count_nonzero(fg_a & ~fg_b) / union_px),
-                "b_only_ratio": float(np.count_nonzero(fg_b & ~fg_a) / union_px),
-            }
-        )
-    if isinstance(a, Picture) and isinstance(b, Picture):
-        metrics.update(_contour_metrics(a, b, fg_a, fg_b, size))
-        metrics.update(_normal_metrics(a, b, overlap))
-    return metrics
-
-
 def _validate_size(size: tuple[int, int]) -> tuple[int, int]:
     if not isinstance(size, tuple) or len(size) != _SIZE_LEN:
         message = f"size must be a (width, height) tuple of positive ints, got {size!r}"
@@ -1076,127 +912,14 @@ def study_layers(
     }
 
 
-def _infer_framing(  # noqa: PLR0913
-    geometries: Iterable[Geometry],
-    *,
-    target: Sequence[float] | NDArray[Any] | None,
-    distance_m: float | None,
-    fov_deg: float | None,
-    aspect: float,
-    azimuths: Sequence[float],
-    elevation_deg: float,
-    roll_deg: float,
-) -> tuple[tuple[float, float, float], float | None]:
-    resolved_target = None if target is None else _vec3("target", target)
-    resolved_distance = None if distance_m is None else _positive_float("distance_m", distance_m)
-    if resolved_target is not None and (resolved_distance is not None or fov_deg is None):
-        return resolved_target, resolved_distance
-    chunks = []
-    for geometry in dict.fromkeys(geometries):
-        table = geometry.edge if is_faceless_curves(geometry) else geometry.corner
-        chunks.append(geometry.point["position"][np.unique(table["point"])])
-    if not chunks:
-        message = "render_orbit requires at least one visible non-empty Geometry to infer target or distance_m"
-        raise ValueError(message)
-    positions = np.concatenate(chunks, dtype=np.float64)
-    if resolved_target is None:
-        center = 0.5 * (positions.min(axis=0) + positions.max(axis=0))
-        resolved_target = (_plain(float(center[0])), _plain(float(center[1])), _plain(float(center[2])))
-    if resolved_distance is None and fov_deg is not None:
-        center_arr = np.array(resolved_target, dtype=np.float64)
-        fill = 1.0 / (1.0 + _FRAME_MARGIN)
-        resolved_distance = max(
-            _projected_distance(
-                positions,
-                center_arr,
-                azimuth_deg=az,
-                elevation_deg=elevation_deg,
-                roll_deg=roll_deg,
-                fov_deg=fov_deg,
-                aspect=aspect,
-                fill=fill,
-            )
-            for az in azimuths
-        )
-    return resolved_target, resolved_distance
-
-
-def render_orbit(  # noqa: PLR0913
-    values: Mapping[str, Any] | _HasValues,
-    *,
-    target: Sequence[float] | NDArray[Any] | None = None,
-    azimuths: Iterable[float] = range(0, 360, 30),
-    elevation_deg: float = 0.0,
-    distance_m: float | None = None,
-    fov_deg: float = 35.0,
-    lens_mm: float | None = None,
-    height_m: float | None = None,
-    roll_deg: float = 0.0,
-    looks: Sequence[Data | Mapping[str, Any] | None] = (None, {"shader": "zebra"}),
-    size: tuple[int, int] = (512, 512),
-) -> list[Picture]:
-    """Draw a model from all round, as a turntable: one picture per angle for each look.
-
-    Render a perspective or orthographic turntable, one picture per azimuth for each look.
-
-    All looks share a camera ring. Automatic framing uses the points referenced by faces or curve edges
-    visible in any look after `only` and `hide`. The default `target` is their bounding-box center.
-    In perspective, the default `distance_m` fits projected `(right, up, depth)` extents against both horizontal
-    and vertical FOV across all azimuths with a margin, using `lens_mm` in preference to `fov_deg`.
-    As in `orbit_camera`, `height_m` fixes the vertical span in metres for an orthographic view and
-    `roll_deg` rotates the camera about its view axis. Pictures are ordered by look, then azimuth.
-    """
-    width, height = _validate_size(size)
-    az_list = [_finite_float("azimuth", az) for az in azimuths]
-    if not az_list:
-        message = "render_orbit requires at least one azimuth angle"
-        raise ValueError(message)
-    look_list = list(looks)
-    if not look_list:
-        message = "render_orbit requires at least one look entry"
-        raise ValueError(message)
-    el = _finite_float("elevation_deg", elevation_deg)
-    roll = _finite_float("roll_deg", roll_deg)
-    fov = _resolve_fov(fov_deg, lens_mm)
-    aspect = width / height
-    visible = (part for look in look_list for _, part in visible_geometry(resolve_values(values), look))
-    resolved_target, resolved_distance = _infer_framing(
-        visible,
-        target=target,
-        distance_m=distance_m,
-        fov_deg=fov if height_m is None else None,
-        aspect=aspect,
-        azimuths=az_list,
-        elevation_deg=el,
-        roll_deg=roll,
-    )
-    cameras = [
-        orbit_camera(
-            resolved_target,
-            azimuth_deg=az,
-            elevation_deg=el,
-            distance_m=resolved_distance,
-            fov_deg=fov_deg,
-            lens_mm=lens_mm,
-            height_m=height_m,
-            roll_deg=roll,
-            aspect=aspect,
-        )
-        for az in az_list
-    ]
-    return [render(values, cam, look=look, size=(width, height)) for look in look_list for cam in cameras]
-
-
 __all__ = [
     "CompareMode",
     "ImageCameraMode",
     "OverlayMode",
     "compare_images",
-    "compare_metrics",
     "contact_sheet",
     "frame_camera",
     "image_camera",
     "orbit_camera",
-    "render_orbit",
     "study_layers",
 ]

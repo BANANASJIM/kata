@@ -1204,31 +1204,6 @@ def patch_replace(  # noqa: PLR0913
     return result, report
 
 
-@register(id="surface_layer", point_sources=_topology_sources)
-def surface_layer(
-    cage: Geometry, *, faces: Faces, offset: Vec3, region: str, mirror: bool = False
-) -> tuple[Geometry, dict[str, Any]]:
-    """Copy chosen faces as a second layer, moved by an offset, as for a pocket or a flap.
-
-    Copy selected faces into a new region translated by offset.
-
-    Set `mirror=True` on an X=0 symmetric cage to copy both sides symmetrically.
-
-    >>> from kata import Geometry
-    >>> g=Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],range(3))
-    >>> surface_layer(g,faces=[0],offset=[0,0,1],region="cap")[1]["after"]["points"]
-    6
-    """
-    return _edit(
-        cage,
-        "surface_layer",
-        polygons=_rows(cage, faces, "face"),
-        offset=offset,
-        region=region,
-        mirror=bool(mirror),
-    )
-
-
 def _resolve_face_rows(
     cage: Geometry,
     *,

@@ -35,7 +35,7 @@ def test_query_reports_stable_ids_and_kernel_rejects_repeated_points() -> None:
     with pytest.raises(ValueError, match="unknown point ID"):
         topo.ring_insert(g, edge=(0, 1))
     with pytest.raises(ValueError, match="unknown face ID"):
-        topo.surface_layer(g, faces=[0], region="coat", offset=[0, 0, 1])
+        topo.inset(g, faces=[0], thickness_m=0.01)
     bad = _grid(2).replace(corner={"point": [0, 1, 1, 2]})
     with pytest.raises(ValueError, match="repeats a control point"):
         topo.cage_topology(bad)
@@ -95,19 +95,12 @@ def test_patch_bridges_selected_faces_and_carries_morph() -> None:
     np.testing.assert_allclose(q.point["morph/test"], q.point["position"], rtol=1e-6)
 
 
-def test_roll_and_layer_assign_only_new_faces() -> None:
+def test_roll_assigns_only_new_faces() -> None:
     g = _tube().replace(face={"region/body": np.ones(32)})
     wall, r = topo.roll_in(g, vertices=range(100, 108), offsets=[[[0, 0, -1]], [[0, 0, -2]]], region="wall")
     assert wall.face["region/wall"].sum() == 16
     assert wall.face["region/body"].sum() == 32
     assert r["rows"][0] == list(range(100, 108))
-    layer, d = topo.surface_layer(g, faces=[700, 701], region="coat", offset=[0, 0, 1])
-    assert layer.face["region/coat"].sum() == 2
-    assert layer.face["region/body"].sum() == 32
-    assert len(d["copies"]) == 6
-    assert {b for _, b in d["copies"]} == set(d["new_vertices"])
-    with pytest.raises(ValueError, match="new region"):
-        topo.surface_layer(g, faces=[700], region="body", offset=[0, 0, 1])
 
 
 def test_uv_seam_is_split_and_preserved_across_cage_edits() -> None:
@@ -1160,12 +1153,6 @@ def test_mirror_symmetry_across_cage_topology_operations() -> None:
     assert rep["after"]["valid"]
     assert len(rep["selected_faces"]) == 2
     _assert_x_symmetric(sub)
-
-    # surface_layer with mirror=True copies both sides with mirrored X offset.
-    lyr, rep = topo.surface_layer(grid, faces=[707], offset=[0.1, 0.0, 0.2], region="ears", mirror=True)
-    assert rep["after"]["valid"]
-    assert int(lyr.face["region/ears"].sum()) == 2
-    _assert_x_symmetric(lyr)
 
     # patch_replace(mode="bridge", mirror=True) replaces both off-midline faces symmetrically.
     p_bridge = kata.Geometry.polygons([[1.25, 1.25, 0], [1.75, 1.25, 0], [1.75, 1.75, 0], [1.25, 1.75, 0]], range(4), 4)

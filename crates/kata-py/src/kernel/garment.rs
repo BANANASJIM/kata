@@ -41,19 +41,6 @@ pub(super) fn kernel_garment_align(
 }
 
 #[pyfunction]
-pub(super) fn kernel_garment_fold(
-    py: Python<'_>,
-    mesh: Geometry,
-    folds: &Bound<'_, PyAny>,
-    pinned: Vec<u64>,
-) -> PyResult<Part> {
-    let folds = from_python(folds, "folds")?;
-    py.detach(|| drape::apply_folds(&mesh.0, &folds, &pinned.into_iter().collect()))
-        .map(Part)
-        .map_err(input)
-}
-
-#[pyfunction]
 pub(super) fn kernel_garment_shell(py: Python<'_>, mesh: Geometry, thickness_m: f32) -> PyResult<Part> {
     py.detach(|| {
         let mut shell = drape::shell(&mesh.0, thickness_m)?;

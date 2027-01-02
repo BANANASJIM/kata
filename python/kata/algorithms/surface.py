@@ -67,7 +67,6 @@ _MOSTLY = 0.5
 
 _Vec2 = Annotated[Sequence[Finite], Length(2)]
 _Vec4 = Annotated[Sequence[Finite], Length(4)]
-_Support = Annotated[Sequence[Finite], Length(6)]
 _FieldConstraints = Sequence[tuple[Vec3, Vec3]]
 _POSITIONS = Constraint(items=Constraint(size=3, items=Constraint(float)))
 
@@ -679,47 +678,6 @@ def curve_sample(
             msg = f"curve_sample[{name!r}]: {exc}"
             raise type(exc)(msg) from exc
     return reports
-
-
-@query(id="surface_basis")
-def surface_basis(
-    u: Sequence[Finite] | int, v: Sequence[Finite], points: Sequence[_Vec2], *, support: _Support | None = None
-) -> list[list[tuple[int, float]]]:
-    """Get the spline weights of each control point at UV positions, for a surface of your own formula.
-
-    Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count.
-
-    A periodic grid needs at least three poles around the ring. Optional support
-    [u_full, u_end, v_start, v_full, v_fade, v_end] tapers an open grid to zero.
-
-    >>> rows = surface_basis([0,1], [0,1], [[0.5,0.5]])
-    >>> sum(w for _, w in rows[0])
-    1.0
-    """
-    return native.surface_basis({"u": u, "v": v, "support": support}, points)
-
-
-class ReliefSpec(TypedDict, total=False):
-    point: _Vec4
-    mirror: bool
-    curve: CurveSpec
-    sigma: Positive
-
-
-@query(id="surface_relief")
-def surface_relief(
-    features: Mapping[str, ReliefSpec | Mapping[str, Any]], points: Sequence[_Vec2]
-) -> dict[str, list[float]]:
-    """Get height values for bumps and ridges placed in UV space, to displace a surface with.
-
-    Evaluate named point [u,v,width,height] and curve ridge weights at chart coordinates.
-
-    A point accepts mirror=True across u=0. A ridge takes a planar XYZ curve and positive sigma.
-
-    >>> surface_relief({"tip":{"point":[0,0,1,1]}}, [[0,0]])
-    {'tip': [1.0]}
-    """
-    return native.surface_relief(features, points)
 
 
 class _Section(dict[str, Any]):
@@ -2192,31 +2150,6 @@ def subd_fair(
     return _moved(cage, mesh), report
 
 
-@register(id="surface_loft_grid")
-def surface_loft_grid(  # noqa: PLR0913
-    u: Sequence[Finite] | int,
-    v: Sequence[Finite],
-    poles: Sequence[Sequence[Vec3]],
-    *,
-    columns: Sequence[Finite],
-    rows: Sequence[Finite],
-    support: _Support | None = None,
-) -> Geometry:
-    """Get a regular grid of points from a few control points, as for a smooth sheet.
-
-    Sample a tensor product grid of XYZ poles using surface_basis stations. Omit the seam for periodic u.
-
-    >>> poles = [[[0,0,0],[1,0,0]], [[0,1,0],[1,1,0]]]
-    >>> cage = surface_loft_grid([0,1], [0,1], poles, columns=[0,0.5,1], rows=[0,1])
-    >>> len(cage.point["id"])
-    6
-    """
-    grid = {"u": u, "v": v, "support": support}
-    return packing.to_geometry(
-        native.surface_loft_grid({"grid": grid, "poles": poles, "columns": columns, "rows": rows})
-    )
-
-
 def _curves(curves: Mapping[str, Any]) -> dict[str, Any]:
     """Name the points of curves that are given as plain points."""
     return {
@@ -2392,9 +2325,10 @@ def surface_sweep(  # noqa: PLR0913
     space: Literal["cage", "limit"] = "cage",
     fairness: FairnessSpec | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Make a tube, band or other profile along a curve, as for a belt, piping, a horn or a tail.
+    """Make a strap, belt or tube from a line by sweeping a profile along the curve.
 
-    Transport a named profile along a rail. Law rows give station, two scales and twist in degrees.
+    Transport a profile along a rail, as for a band, piping, a horn or a tail.
+    Law rows give station, two scales and twist in degrees.
 
     across sets the initial profile direction in the rail normal plane. Columns sample the profile
     and rows sample the rail. Row `v=0` edges are tagged as `edge["region/<profile>"]` and preserved
@@ -3752,7 +3686,7 @@ def coverage_raycast(  # noqa: PLR0913
     loft: Mapping[str, Any] | None = None,
     max_distance_m: NonNegative = 0.05,
 ) -> dict[str, Any]:
-    """Check whether hair or clothes cover the skin: find a bald spot on the scalp or skin that shows through a gap.
+    """Find gaps between locks of hair, bald spots on the scalp or skin showing through clothes.
 
     Cast outward surface rays from `base` (or one named `region`) against `cover_parts` to measure coverage.
 

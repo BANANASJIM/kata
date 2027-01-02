@@ -14,7 +14,7 @@ pub mod binding;
 mod clearance;
 pub mod data;
 pub mod frame;
-pub mod gaze;
+mod gaze;
 mod layers;
 pub mod lids;
 pub mod local;
@@ -304,4 +304,3 @@ impl Readings {
     }
 }
 pub mod build;
-pub mod measure;

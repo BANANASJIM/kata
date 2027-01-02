@@ -250,34 +250,6 @@ def _panels(geometry: Geometry) -> dict[str, Any]:
     return packing.from_geometry(geometry) | {"regions": packing.surface(geometry)["regions"]}
 
 
-@register(id="garment_fold")
-def garment_fold(
-    geometry: Geometry,
-    *,
-    folds: Mapping[str, Mapping[str, Any]],
-    pinned: str | Sequence[int | str] | selection.Selector = (),
-) -> Geometry:
-    """Press folds or creases into cloth along lines drawn in its UV space.
-
-    Displace along normals by fold depth in metres around UV polylines. This dents or raises cloth that lies open, as
-    a crease line or a soft fold, and adds no cloth. For pleats, where the cloth lies in layers, give the panel a
-    `pleat` in `garment_assemble`.
-
-    `pinned` takes stable point IDs, line/landmark/face-region names, or a `Selector` expression.
-
-    >>> from kata.algorithms.garment import garment_assemble
-    >>> rows = [[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]
-    >>> g, _ = garment_assemble(pattern={"panels":{"front":{"rows":rows,"rest":[1,1]}}})
-    >>> fold = dict(panel="front",line=[[0,0],[0,1]],width=.2,depth=.01)
-    >>> len(garment_fold(g,folds={"crease":fold}).point["id"])
-    4
-    """
-    resolved = selection.point_ids(geometry, pinned, label="pinned", allow_face_regions=True)
-    rows, _ = selection.lookup_ids(geometry.point["id"], resolved, name="pinned", label="pinned point")
-    pinned_ids = [int(pid) for pid in geometry.point["id"][rows].tolist()]
-    return packing.to_geometry(native.garment_fold(_panels(geometry), folds, pinned_ids), geometry.whole)
-
-
 @register(id="garment_shell")
 def garment_shell(geometry: Geometry, *, thickness_m: NonNegative) -> Geometry:
     """Give finished cloth thickness: add a lining inside and a rim. The outer sheet keeps its point and face IDs.

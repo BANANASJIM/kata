@@ -1020,47 +1020,6 @@ def eye_layers(  # noqa: PLR0913
     return layers, report
 
 
-@query(id="face_measure")
-def face_measure(  # noqa: PLR0913
-    parts: Mapping[str, Geometry],
-    *,
-    rig: Mapping[str, Any],
-    expressions: Data | None = None,
-    skeleton: Skeleton | None = None,
-    samples: Mapping[str, Mapping[str, float]] | None = None,
-    strict: bool = False,
-    measure_travel: bool = False,
-    joints: Mapping[str, str] | None = None,
-    pitch_deg: Finite | None = 15.0,
-) -> dict[str, Any]:
-    """Measure a rigged face: how far eyes and mouth open, and how far the iris travels.
-
-    Measure an explicit rig, optionally sampling expression closures and iris travel.
-
-    >>> from kata import Geometry
-    >>> marks = {"mouth.upper": dict(face=0, triangle=1, barycentric=[0, 0, 1]),
-    ...          "mouth.lower": dict(face=0, triangle=0, barycentric=[0, 1, 0])}
-    >>> g = Geometry.polygons([[-1,0,0],[0,-1,0],[1,0,0],[0,1,0]], [0,1,2,3], 4).replace(whole={"landmarks": marks})
-    >>> rig = {"part":"head.face","features":{"mouth":{"marks":["mouth.upper","mouth.lower"]}},
-    ...        "measured":["mouth"], "iterations":1, "closure":0.1}
-    >>> face_measure({"head.face":g},rig=rig)["missing_features"]
-    []
-    """
-    options = {"rig": rig, "samples": samples, "strict": strict, "pitch": pitch_deg if measure_travel else None}
-    meshes = _parts({path: g for path, g in parts.items() if g.point})
-    morphs = {path: mesh["morphs"] for path, mesh in meshes.items()}
-    binds = packing.morph_bindings(expressions.value, morphs) if expressions else {}
-    mapping = {"bones": joints or {}, "expressions": binds}
-    if skeleton is None:
-        if measure_travel:
-            message = "iris travel requires a skeleton"
-            raise ValueError(message)
-        for mesh in meshes.values():
-            mesh.pop("joints", None)
-            mesh.pop("weights", None)
-    return native.face_measure(meshes, packing.from_skeleton(skeleton) if skeleton else None, mapping, options)
-
-
 def _unit(vector: NDArray[Any]) -> NDArray[Any]:
     arr = np.asarray(vector, dtype=float)
     length = float(np.linalg.norm(arr))

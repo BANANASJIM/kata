@@ -37,36 +37,6 @@ EYES: dict[str, Any] = {
     "concavity": 0.0,
     "sclera_flare": 1.035,
 }
-RIG: dict[str, Any] = {
-    "part": "head.face",
-    "features": {
-        "eye.L": {"marks": ["eye.L.upper", "eye.L.lower"], "iris": "eye.L.iris"},
-        "eye.R": {"marks": ["eye.R.upper", "eye.R.lower"], "iris": "eye.R.iris"},
-        "mouth": {"marks": ["mouth.upper", "mouth.lower"]},
-        "brow.L": {"regions": [["brow", "brow.L"]], "frame": "eye.L"},
-        "brow.R": {"regions": [["brow", "brow.R"]], "frame": "eye.R"},
-        "nose": {"marks": ["nose.tip"], "frame": "mouth"},
-    },
-    "measured": ["eye.L", "eye.R", "mouth", "brow.L", "brow.R", "nose"],
-    "spans": {"eye_gap": ["eye.L", "eye.R"]},
-    "expressions": {
-        "neutral": {},
-        "eye.half": {"eye.half": 1},
-        "eye.blink": {"eye.blink": 1},
-        "eye.blink.L": {"eye.blink.L": 1},
-        "eye.blink.R": {"eye.blink.R": 1},
-        "eye.smile": {"eye.smile": 1},
-        "mouth.aa": {"mouth.aa": 1},
-    },
-    "closures": {
-        "eye.blink": ["eye.L", "eye.R"],
-        "eye.blink.L": ["eye.L"],
-        "eye.blink.R": ["eye.R"],
-        "eye.smile": ["eye.L", "eye.R"],
-    },
-    "closure": 0.25,
-    "iterations": 32,
-}
 
 
 @pytest.fixture(scope="module")
@@ -76,7 +46,7 @@ def head() -> Geometry:
 
 def test_rig_keeps_quads_regions_and_stable_landmarks(head: Geometry) -> None:
     assert {"eye_rig", "eye_layers", "eye_gaze"} <= {name for name, _ in algorithm.TABLE}
-    assert {"eye_fit", "face_measure"} <= algorithm.QUERIES.keys()
+    assert "eye_fit" in algorithm.QUERIES
     g = face.eye_rig(head, design=EYES)[0]["face"]
     assert isinstance(g, Geometry)
     assert np.all(g.face["size"] == 4)
@@ -701,40 +671,9 @@ def test_a_drawing_gives_screen_glints_and_the_resting_lids(head: Geometry, sign
         face.eye_fit(upper, lower, profile=side, corners=[p[:2] for p in corners])
 
 
-def test_measure_reports_absent_features_and_controls(head: Geometry) -> None:
-    report = face.face_measure({"head.face": head}, rig=RIG, samples={"rest": {}, "bad": {"missing": 1}})
-    assert "brow.L" in report["missing_features"]
-    assert "eye.L" in report["expressions"]["rest"]["features"]
-    assert report["missing"] == ["bad"]
-    with pytest.raises(ValueError, match=r"iris|brow|region"):
-        face.face_measure({"head.face": head}, rig=RIG, strict=True)
-
-
-@pytest.mark.gpu
-def test_travel_skins_the_iris(head: Geometry) -> None:
-    values, _ = face.eye_rig(head, design=EYES)
-    layers, _ = face.eye_layers(values["face"], values["skeleton"], roles=["iris"])
-    parts = {"head.face": values["face"], "eye.iris": layers["iris"]}
-    measured = face.face_measure(
-        parts,
-        rig=RIG,
-        skeleton=values["skeleton"],
-        expressions=values["expressions"],
-        samples={},
-        measure_travel=True,
-        pitch_deg=10,
-    )
-    assert measured["eyes"]["L"]["iris_travel"]["degrees"] == 10
-
-
-def test_measure_without_skeleton_uses_rest_positions(head: Geometry) -> None:
+def test_eye_rig_uses_custom_joint_names(head: Geometry) -> None:
     values, _ = face.eye_rig(head, design=EYES, joints={"head": "root", "eye.L": "left", "eye.R": "right"})
     assert set(values["skeleton"].names) == {"root", "left", "right"}
-    parts = {"head.face": values["face"], "highlight": Geometry()}
-    result = face.face_measure(parts, rig=RIG, samples={"rest": {}})
-    assert result["expressions"]["rest"]["features"]["mouth"]["width"] > 0
-    with pytest.raises(ValueError, match="skeleton"):
-        face.face_measure(parts, rig=RIG, measure_travel=True)
 
 
 def test_eye_layers_disabled_role_not_delivered_and_nan_validation(head: Geometry) -> None:

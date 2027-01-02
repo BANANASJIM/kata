@@ -13,7 +13,6 @@ mod inspect;
 mod interpolate;
 pub mod offset;
 pub mod patch;
-pub mod relief;
 pub(crate) mod solve;
 mod view;
 

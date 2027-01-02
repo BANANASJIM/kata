@@ -306,7 +306,7 @@ impl StrandBuilder {
         let mut safe_w = w.to_vec();
         let mut safe_th = th.to_vec();
         for i in 1..(pts.len() - 1) {
-            if let Some((kappa, _, _, prev, next)) = discrete_turn_curvature(pts[i - 1], pts[i], pts[i + 1]) {
+            if let Some((kappa, _, prev, next)) = discrete_turn_curvature(pts[i - 1], pts[i], pts[i + 1]) {
                 let binormal = ortho_nrms[i].cross(tangents[i]).normalize_or_zero();
                 let (sin_tw, cos_tw) = f64::from(tw[i]).to_radians().sin_cos();
                 let wide_axis = (binormal * cos_tw + ortho_nrms[i] * sin_tw).normalize_or_zero();

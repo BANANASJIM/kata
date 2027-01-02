@@ -1,6 +1,6 @@
 use super::super::{Part, Skeleton, array, column, to_python};
 use super::{Geometry, Parts, from_python, from_python_opt, input};
-use kata_anatomy::{cuff, proportion, structure};
+use kata_anatomy::{proportion, structure};
 use kata_simulate as simulate;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -228,34 +228,6 @@ pub(super) fn kernel_body_proportion<'py>(
         }
     }
     Ok((moved, rig, to_python(py, &report)?))
-}
-
-#[pyfunction(signature=(mesh, *, cuffs=None, reference=None, reference_cuffs=None, joints=None, symmetry_axis=0))]
-pub(super) fn kernel_body_cuff_check<'py>(
-    py: Python<'py>,
-    mesh: Geometry,
-    cuffs: Option<&Bound<'py, PyAny>>,
-    reference: Option<Geometry>,
-    reference_cuffs: Option<&Bound<'py, PyAny>>,
-    joints: Option<&Bound<'py, PyAny>>,
-    symmetry_axis: usize,
-) -> PyResult<Bound<'py, PyAny>> {
-    let cuffs: Option<BTreeMap<String, Vec<usize>>> = from_python_opt(cuffs, "cuffs")?;
-    let reference_cuffs: Option<BTreeMap<String, Vec<usize>>> = from_python_opt(reference_cuffs, "reference_cuffs")?;
-    let joints: Option<BTreeMap<String, [f64; 3]>> = from_python_opt(joints, "joints")?;
-    let report = py
-        .detach(|| {
-            cuff::cuff_check(
-                &mesh.0,
-                cuffs.as_ref(),
-                reference.as_ref().map(|r| &r.0),
-                reference_cuffs.as_ref(),
-                joints.as_ref(),
-                symmetry_axis,
-            )
-        })
-        .map_err(input)?;
-    to_python(py, &report)
 }
 
 #[pyfunction]

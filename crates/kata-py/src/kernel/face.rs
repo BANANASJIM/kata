@@ -3,7 +3,7 @@ use super::{Geometry, Part, Parts, anatomy::meshes, from_python, from_python_opt
 use kata_face::{
     brows,
     eyes::{build, data},
-    mouth, review,
+    mouth,
 };
 use pyo3::prelude::*;
 use std::collections::BTreeMap;
@@ -183,22 +183,4 @@ pub(super) fn kernel_mouth_layers<'py>(
         parts.into_iter().map(|(name, m)| (name, Part(m))).collect(),
         to_python(py, &report)?,
     ))
-}
-
-#[pyfunction]
-pub(super) fn kernel_face_measure<'py>(
-    py: Python<'py>,
-    parts: Parts,
-    skeleton: Option<&Skeleton>,
-    mapping: &Bound<'py, PyAny>,
-    options: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let report = review::read(
-        meshes(parts)?,
-        skeleton.map(|s| s.inner.clone()),
-        from_python(mapping, "mapping")?,
-        from_python(options, "options")?,
-    )
-    .map_err(input)?;
-    to_python(py, &report)
 }

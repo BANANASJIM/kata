@@ -92,7 +92,7 @@ fn feeder_scale(spine: &SampledSpine, reach: &[f64], start: usize, end: usize) -
     (start + 1..end)
         .filter_map(|i| {
             let [a, b, c] = [i - 1, i, i + 1].map(|j| spine.positions[j]);
-            let (kappa, _, _, prev, next) = discrete_turn_curvature(a, b, c)?;
+            let (kappa, _, prev, next) = discrete_turn_curvature(a, b, c)?;
             let lateral = (next - prev).normalize_or_zero().dot(spine.frames[i].binormal).abs();
             Some(cusp_scale(kappa * lateral, FEED_REACH * reach[i]))
         })

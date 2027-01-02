@@ -4,7 +4,6 @@ use super::symmetry::{self, MirrorRelation, SymmetryMap};
 use crate::project::Projector;
 use glam::{DVec3, Vec3};
 use kata_model::{Mesh, element_id};
-use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 // Advance both sides whenever possible. Among paths with the fewest triangles,
@@ -1449,97 +1448,6 @@ pub fn replace_mirrored(
             } else {
                 replace(plan, &m_ids, &m_points, &m_faces, all_quad)
             }
-        }
-    }
-}
-
-pub fn layer(plan: &mut Plan<'_>, ids: &[usize], offset: [f32; 3]) -> Result<(), String> {
-    let polys = selection(plan, ids)?;
-    let name = plan.region.as_ref().expect("layer region");
-    let step = element_id(&[plan.step, element_id(&name.bytes().map(u64::from).collect::<Vec<_>>())]);
-    let mut map = BTreeMap::new();
-    let selected: BTreeSet<_> = polys.iter().flatten().copied().collect();
-    for i in selected {
-        let p = Vec3::from(plan.positions[i as usize]) + Vec3::from(offset);
-        let id = element_id(&[step, plan.ids[i as usize]]);
-        map.insert(i, plan.point(vec![(i, 1.)], id, p.to_array()));
-    }
-    for (&i, poly) in ids.iter().zip(&polys) {
-        plan.add(poly.iter().map(|v| map[v]).collect(), &[i]);
-    }
-    plan.details["copies"] = json!(
-        map.into_iter()
-            .map(|(a, b)| [plan.ids[a as usize], plan.ids[b as usize]])
-            .collect::<Vec<_>>()
-    );
-    Ok(())
-}
-
-pub fn layer_mirrored(plan: &mut Plan<'_>, ids: &[usize], offset: [f32; 3]) -> Result<(), String> {
-    let sym = symmetry::require_x_symmetry(plan)?;
-    selection(plan, ids)?;
-    match sym.classify_faces(ids) {
-        MirrorRelation::SelfSymmetric => {
-            if offset[0].abs() > 1e-4 {
-                return Err("mirror=true: non-zero X offset on a midline surface_layer breaks X=0 symmetry".into());
-            }
-            layer(plan, ids, [0.0, offset[1], offset[2]])
-        }
-        MirrorRelation::PartialOverlap => {
-            if offset[0].abs() > 1e-4 {
-                return Err(
-                    "mirror=true: non-zero X offset on an overlapping midline surface_layer breaks X=0 symmetry".into(),
-                );
-            }
-            let mut expanded: BTreeSet<usize> = ids.iter().copied().collect();
-            expanded.extend(sym.mirror_faces(ids));
-            let all_ids: Vec<usize> = expanded.into_iter().collect();
-            layer(plan, &all_ids, [0.0, offset[1], offset[2]])
-        }
-        MirrorRelation::Disjoint => {
-            let m_ids = sym.mirror_faces(ids);
-            let polys_a = selection(plan, ids)?;
-            let polys_b = selection(plan, &m_ids)?;
-            let name = plan.region.as_ref().expect("layer region");
-            let step = element_id(&[plan.step, element_id(&name.bytes().map(u64::from).collect::<Vec<_>>())]);
-            let verts_a: BTreeSet<u32> = polys_a.iter().flatten().copied().collect();
-            let verts_b: BTreeSet<u32> = polys_b.iter().flatten().copied().collect();
-            if !verts_a.is_disjoint(&verts_b) && offset[0].abs() > 1e-4 {
-                return Err(
-                    "mirror=true: surface_layer faces touching X=0 cannot apply non-zero X offset symmetrically".into(),
-                );
-            }
-            let mut map = BTreeMap::new();
-            for &i in &verts_a {
-                let off = if verts_b.contains(&i) {
-                    [0.0, offset[1], offset[2]]
-                } else {
-                    offset
-                };
-                let p = Vec3::from(plan.positions[i as usize]) + Vec3::from(off);
-                let id = element_id(&[step, plan.ids[i as usize]]);
-                map.insert(i, plan.point(vec![(i, 1.)], id, p.to_array()));
-            }
-            let m_off = [-offset[0], offset[1], offset[2]];
-            for &i in &verts_b {
-                map.entry(i).or_insert_with(|| {
-                    let p = Vec3::from(plan.positions[i as usize]) + Vec3::from(m_off);
-                    let id = element_id(&[step, plan.ids[i as usize]]);
-                    plan.point(vec![(i, 1.)], id, p.to_array())
-                });
-            }
-            for (&i, poly) in ids.iter().zip(&polys_a) {
-                plan.add(poly.iter().map(|v| map[v]).collect(), &[i]);
-            }
-            for (&i, poly) in m_ids.iter().zip(&polys_b) {
-                plan.add(poly.iter().map(|v| map[v]).collect(), &[i]);
-            }
-            plan.details["copies"] = json!(
-                map.into_iter()
-                    .map(|(a, b)| [plan.ids[a as usize], plan.ids[b as usize]])
-                    .collect::<Vec<_>>()
-            );
-            Ok(())
         }
     }
 }
