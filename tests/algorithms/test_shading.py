@@ -1953,7 +1953,7 @@ def test_fit_normal_field_position_midline_and_fit_dict_guards(tmp_path: Path) -
     lib = kata.Library(tmp_path / "lib")
     asset = lib.add("part/dome", mesh_g, kind="geometry", source="test", author="test", license="MIT")
     c = kata.Character(lib).apply(source.load, "part/dome", id="load", value=asset)
-    with pytest.raises(kata.Refused, match=r'pass fit\["field"\]'):
+    with pytest.raises(kata.Failed, match=r'pass fit\["field"\]'):
         c.apply(shading.transfer_proxy_normals, "part/dome", id="bad_field", field=fit)
 
     # 3. mirror=True on an off-midline mesh warns explicitly about X = 0 midline offset.
