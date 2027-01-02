@@ -59,6 +59,18 @@ def paths(edge: Mapping[str, Array]) -> tuple[list[str], dict[str, Array]]:
     return names, found
 
 
+def strip_rows(edge: Mapping[str, Array]) -> dict[str, Array]:
+    if not any(key.endswith("/T") for key in edge):
+        return {}
+    names, marks = paths(edge)
+    links = edge["point"]
+
+    def rows(path: Array) -> Array:
+        return np.asarray(np.r_[links[path[0], 0], links[path, 1]])
+
+    return {name: np.stack([rows(marks[f"{name}/{s}"]) for s in "ABT"]) for name in names}
+
+
 def expand(
     point: Mapping[str, Array], edge: Mapping[str, Array], paths: dict[str, Array]
 ) -> tuple[dict[str, Array], dict[str, Array]]:

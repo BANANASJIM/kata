@@ -200,8 +200,20 @@ For long strips, add `row_spacing_m=0.04` when reading to get more stations.
 Use `read["repairs"]` to find a strip, the affected interval from root to tip, its maximum
 error in metres and whether a rim folds back. A large local error keeps the strip editable.
 Only poor fits without a usable strip layout are omitted. `topology` identifies pieces
-read by tracing paired triangles and those needing geometric sections. `widened` records added width
-per station. Set `width_overlap=1` to leave widths alone. `open_gaps` lists exposed intervals.
+read by tracing paired triangles and those needing geometric sections.
+
+Check `joined`, `tucked` and `crossed` for measured contacts. Use `tuck_m` for the distance under
+the upper strip along a measured border. Coverage needs an aligned support.
+For a head with gaps, call `read = close_slits(reference, skin, read)`
+from `lines` before tracing. Use the same `step_m` on the helper and on the live trace. Its `rows` include individual inner locks listed in `inner`. Review `openings` from
+the reported angles on the finished loft and inspect the inner rows on their own. Keep intentional
+openings. An inner lock is a separate row you can remove before replaying the trace.
+
+`read["openings"]` lists the widest remaining gaps first, including gaps too wide for an inner lock.
+Isolated hits live in `specks`. For a gap, pick a strip from `pair`.
+Use its `u` interval to place the bend. Each strip is measured from its own root to its tip.
+`width_m` is the maximum estimated gap across the flow in the sampled views. Check `seen_from`
+before using this distance. At shallow angles a depth change can look like a gap.
 
 Before editing, compare the finished loft against the source with
 `surface.coverage_raycast(skin, locks, reference=reference, read=read, loft=loft_report)["fit"]`.
@@ -210,22 +222,33 @@ Change `count` to redistribute a row. Keep a copy of the unedited drawing.
 
 ## Close a long gap
 
-1. Make a side view of the finished loft with `board = kata.sheet({"hair": demo["locks"]}, {"side": (90, 10)})`.
-   Pick **just outside** the gap on each side, halfway down. Read `board.pick(x, y)["regions"]`. Picking inside the opening can give a lock on the far side of the head.
-   Check again higher up. Two consecutive numbers need not be neighbours in this view.
-2. Inspect the two strips' A and B lines from the same camera. Find the two rims facing the gap.
-   If they are already one shared edge, moving it shifts the join on both strips. For two separate rims,
-   extend one towards the other. Moving a whole strip can uncover its opposite side.
-3. Here the two strips were `row27/31` and `row27/32`. The first strip's B rim needed to go back
-   about 4 mm (negative Z). Keep root and tip fixed. Substitute the name and direction from your view.
+`close_slits` returns a proposed `edits` mapping on each remaining opening. Check the gap in a
+listed `seen_from` view and try one proposal at a time. The proposal moves a facing rim or its
+named shared edge. The fractions in `move_m` follow that line. The two `u` intervals follow the
+strip centres, which can have different lengths.
+
+To inspect an existing loft after a hand edit, use its current guides and loft report.
+Here `demo` already contains the trace, the tip edit and the live loft from above.
 
 ```python
-rim = "row27/31/B"
-moves = [[0, 0, 0, 0], [0.25, 0, 0, -0.004], [0.65, 0, 0, -0.004], [1, 0, 0, 0]]
-repair = {"move_m": moves}
+fit = surface.coverage_raycast(
+    c["head/skin"],
+    demo["locks"],
+    reference=c["hair/rows"],
+    read=read,
+    loft=demo.report("locks"),
+    guides=demo["fit"],
+    view_pitch_m=0.0015,
+)["fit"]
+gap = next((g for g in fit["openings"] if g["edits"]), None)
+if gap:
+    closed = demo.apply(curve.curve_edit, "fit", id="cover", curves=kata.At("fit"), edits=gap["edits"])
+    changed = closed.report("cover")["changed_lines"]
 ```
 
-Apply it with `closed = demo.apply(curve.curve_edit, "fit", id="cover", curves=kata.At("fit"), edits={rim: repair})`.
-`closed.report("cover")["changed_lines"]` gave `row27/31/B` and `row27/31/T`.
-Compare the loft from the side and high above. If the gap grows, check the picked names and
-the direction before increasing the distance.
+Compare `closed["locks"]` with `demo["locks"]` at the same angles. An empty `edits` means there
+is no movable interior station. If the proposed rim or direction is wrong, pick just outside
+the opening on each side with `board.pick(x, y)["regions"]`. Check halfway along the gap and
+again near the root. Picking through the hole can select a lock on the far side. Adjust the
+world offsets in metres or choose the other rim. A shared edge moves both neighbours.
+Remove this step alone with `closed.remove("cover")`.

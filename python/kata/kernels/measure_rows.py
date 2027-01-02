@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.kernels import native, row_coverage, strands, strip_topology
+from kata.kernels import native, row_coverage, strands, strip_contacts, strip_rays, strip_topology
 from kata.kernels.mesh.topology import connected_rows
 from kata.kernels.stroke.line import read_at, share_along, unit
 
@@ -158,7 +158,7 @@ def _strip(piece: int, cuts: list[Array], count: int, origin: Array | None, bran
     return Strip(piece, center, across, span, height, np.clip(w @ bias, -_MAX_BIAS, _MAX_BIAS), length, branches)
 
 
-def _section_mesh(parts: list[Strip], origin: Array) -> row_coverage.Mesh:
+def _section_mesh(parts: list[Strip], origin: Array) -> strip_rays.Mesh:
     """Join the measured rims to the crest, keeping disconnected branches separate."""
     points = []
     faces = []
@@ -248,8 +248,8 @@ def measure(  # noqa: PLR0913
     spacing: float | None = None,
     max_deviation: float,
     max_deviation_m: float,
-) -> tuple[list[Strip], dict[str, Any]]:
-    parts, paired = _outer_parts(xyz, tri, origin)
+) -> tuple[list[Strip], strip_contacts.Borders, np.ndarray[Any, Any], dict[str, Any]]:
+    parts, paired, boundaries = _outer_parts(xyz, tri, origin)
     strips = []
     unknown = {}
     topology = {}
@@ -304,16 +304,21 @@ def measure(  # noqa: PLR0913
     owner = row_coverage.source_ids((xyz, tri), pairs)
     _seat(strips, xyz, tri, origin, owner)
     _roots(strips, (xyz, tri, owner), origin, direction, unknown)
-    return strips, {
-        "deviation": errors,
-        "max_deviation": max_deviation,
-        "max_deviation_m": max_deviation_m,
-        "pieces": len(parts) + len(paired),
-        "paired": len(paired),
-        "inner_to_outer": pairs,
-        "unresolved": unknown,
-        "topology": topology,
-    }
+    return (
+        strips,
+        boundaries,
+        owner,
+        {
+            "deviation": errors,
+            "max_deviation": max_deviation,
+            "max_deviation_m": max_deviation_m,
+            "pieces": len(parts) + len(paired),
+            "paired": len(paired),
+            "inner_to_outer": pairs,
+            "unresolved": unknown,
+            "topology": topology,
+        },
+    )
 
 
 def _seat(
@@ -335,12 +340,10 @@ def _seat(
     probes = centers[:, None] + across[:, None] * offsets[None, :, None]
     above = widths * 0.6
     starts = probes + out[:, None] * above[:, None, None]
-    hits = native.ray_hits(xyz, tri, starts.reshape(-1, 3), np.repeat(-out, len(offsets), axis=0))
-    ids = hits["ray"]
-    depth = np.full(starts.shape[:2], np.nan)
-    who = np.full(starts.shape[:2], -1, dtype=int)
-    depth.flat[ids] = above[ids // len(offsets)] - hits["distance"]
-    who.flat[ids] = owner[hits["triangle_row"]]
+    distances, faces = strip_rays.depth((xyz, tri), starts.reshape(-1, 3), np.repeat(-out, len(offsets), axis=0))
+    depth = above[:, None] - distances.reshape(starts.shape[:2])
+    depth[~np.isfinite(depth)] = np.nan
+    who = owner[faces].reshape(depth.shape)
     near = np.abs(depth) < widths[:, None] / 2
     own = (who == source[:, None]) & near
     first = 0
@@ -445,11 +448,14 @@ def _under(parts: list[Strip], part: Strip, origin: Array) -> str:
     return f"under piece {parent.piece}"
 
 
-def _outer_parts(xyz: Array, tri: np.ndarray[Any, Any], origin: Array) -> tuple[dict[int, list[int]], dict[int, int]]:
+def _outer_parts(
+    xyz: Array, tri: np.ndarray[Any, Any], origin: Array
+) -> tuple[dict[int, list[int]], dict[int, int], strip_contacts.Borders]:
     """Two walls of one strip often meet only at the UV seam. Compare shared boundary edges, not close points."""
     groups = list(connected_rows(len(xyz), tri.tolist()).values())
     remap = native.position_remap(xyz.astype(np.float32))
     seams: dict[tuple[int, ...], list[int]] = {}
+    internal: dict[tuple[int, ...], list[int]] = {}
     lengths = []
     facing = []
     spans = []
@@ -462,6 +468,9 @@ def _outer_parts(xyz: Array, tri: np.ndarray[Any, Any], origin: Array) -> tuple[
         edges = np.sort(np.stack([t, np.roll(t, 1, axis=1)], axis=-1).reshape(-1, 2), axis=1)
         unique, counts = np.unique(edges, axis=0, return_counts=True)
         boundary = np.sort(remap[unique[counts == 1]], axis=1)
+        if not len(boundary):
+            for edge in np.sort(remap[unique], axis=1):
+                internal.setdefault(tuple(edge), []).append(i)
         lengths.append(len(boundary))
         for edge in boundary:
             seams.setdefault(tuple(edge), []).append(i)
@@ -480,7 +489,17 @@ def _outer_parts(xyz: Array, tri: np.ndarray[Any, Any], origin: Array) -> tuple[
             outer, inner = inner, outer
         paired[inner] = outer
         seen.update((i, j))
-    return {i: group for i, group in enumerate(groups) if i not in paired}, paired
+    parts = {i: group for i, group in enumerate(groups) if i not in paired}
+    return parts, paired, _borders(seams | internal, paired)
+
+
+def _borders(edges: dict[tuple[int, ...], list[int]], paired: dict[int, int]) -> strip_contacts.Borders:
+    borders: strip_contacts.Borders = {}
+    for edge, indices in edges.items():
+        outside = sorted({paired.get(i, i) for i in indices})
+        if len(outside) == _PAIR:
+            borders.setdefault(tuple(outside), []).append(edge)
+    return borders
 
 
 def _groups(parts: list[Strip]) -> list[list[int]]:
@@ -551,17 +570,12 @@ def _record(group: list[Strip], origin: Array) -> dict[str, Any]:
         )
         if i:
             previous = group[i - 1]
-            rim = previous.center + np.asarray(profiles[i - 1]["across"]) * previous.width[:, None] / 2
-            gap = np.linalg.norm(part.center - axis * width[:, None] / 2 - rim, axis=1)
-            close = gap < np.minimum(part.width, previous.width) * 0.1
-            prefix = int(np.logical_and.accumulate(close).sum())
-            split.append(max(0, prefix - 1) / (len(width) - 1))
-            if not split[-1]:
-                outside = (
-                    np.linalg.norm(part.center - origin, axis=1).mean()
-                    - np.linalg.norm(previous.center - origin, axis=1).mean()
-                )
-                order.append([i, i - 1] if outside > 0 else [i - 1, i])
+            split.append(0.0)
+            outside = (
+                np.linalg.norm(part.center - origin, axis=1).mean()
+                - np.linalg.norm(previous.center - origin, axis=1).mean()
+            )
+            order.append([i, i - 1] if outside > 0 else [i - 1, i])
     return {
         "start": centers[0].tolist(),
         "through": centers[1:-1].tolist(),
@@ -584,11 +598,11 @@ def read(  # noqa: PLR0913
     direction: Array | None = None,
     persistence: float = 0.15,
     spacing: float | None = None,
-    overlap: float,
+    tuck: float,
     max_deviation: float,
     max_deviation_m: float,
 ) -> dict[str, Any]:
-    parts, report = measure(
+    parts, boundaries, owner, report = measure(
         xyz,
         tri,
         origin,
@@ -609,13 +623,14 @@ def read(  # noqa: PLR0913
     prominent = []
     pieces = {}
     roots = {}
-    repairs = {}
+    repairs: dict[str, Any] = {}
     for index, indices in enumerate(_groups(parts) if parts else []):
         name = f"row{index}"
         group = [parts[i] for i in indices]
         for i, part in enumerate(group):
             if part.repairs:
                 shift = int(part.root.startswith("under"))
+                part.repairs.sort(key=lambda e: -e["maximum_m"])
                 for issue in part.repairs:
                     j = issue.pop("interval") + shift
                     issue["u"] = [j / (len(part.center) - 1), (j + 1) / (len(part.center) - 1)]
@@ -626,10 +641,11 @@ def read(  # noqa: PLR0913
         if len(group) == 1:
             prominent.append(name)
         inferred.extend(f"{name}/{i}" for i, p in enumerate(group) if p.branches)
-    owner = row_coverage.source_ids((xyz, tri), report["inner_to_outer"])
-    gaps = row_coverage.close_gaps((xyz, tri), owner, rows, pieces, origin=origin, overlap=overlap)
+    contacts = strip_contacts.settle(rows, pieces, boundaries, xyz, tri, owner, origin, tuck)
+    repairs = dict(sorted(repairs.items(), key=lambda item: -max(e["maximum_m"] for e in item[1]["intervals"])))
     return {
-        **gaps,
+        "tuck_m": tuck,
+        **contacts,
         **report,
         "peak_width_m": widths,
         "rows": rows,

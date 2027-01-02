@@ -68,6 +68,9 @@ def _sample(values: Any, count: int) -> Array:
     if not data.size:
         message = "Give a value or a nonempty profile"
         raise ValueError(message)
+    # An interpolated zero can be slightly positive and accidentally weld the root.
+    if len(data) == count:
+        return data
     return profile(data, np.linspace(0, 1, count))
 
 
@@ -470,12 +473,42 @@ def _across_directions(mid: Array, p: Mapping[str, Any], key: str, at: Array, u:
     across = unit(side - axial * tangent)
     keep = np.clip(axial, -_MAX_AXIAL, _MAX_AXIAL)
     side = across * np.sqrt(1 - keep**2) + keep * tangent
+    sign = _section_sign(mid, side)
+    return side * sign[:, None], sign
+
+
+def _section_sign(mid: Array, chord: Array) -> Array:
     # Measure both section axes about the same connecting segment on tight bends.
     along = np.diff(mid, axis=0)
-    alignment = (np.cross(along, side[1:]) * np.cross(along, side[:-1])).sum(1)
-    sign = np.r_[1, np.cumprod(np.where(alignment < 0, -1, 1))]
-    side *= sign[:, None]
-    return side, sign
+    alignment = (np.cross(along, chord[1:]) * np.cross(along, chord[:-1])).sum(1)
+    return np.asarray(np.r_[1, np.cumprod(np.where(alignment < 0, -1, 1))], dtype=float)
+
+
+def _limit_overshoot(left: Array, right: Array, stride: int) -> None:
+    """Keep the control knots. Straighten just an interval that folded after the rims joined."""
+    if stride == 1:
+        return
+    turns = _section_sign((left + right) / 2, right - left)
+    for j in np.unique(np.flatnonzero(np.diff(turns)) // stride):
+        a = j * stride
+        b = a + stride
+        for rim in (left, right):
+            rim[a + 1 : b] = np.linspace(rim[a], rim[b], stride + 1)[1:-1]
+
+
+def _rim_paths(  # noqa: PLR0913
+    line: Array, p: Mapping[str, Any], key: str, at: Array, u: Array, *, joined: bool
+) -> tuple[Array, Array, Array, Array, Array]:
+    mid = spline(line, at, u)
+    span = profile(np.asarray(p["width_m"]), u)
+    span[:-1] = np.maximum(span[:-1], np.finfo(np.float32).eps)
+    span[-1] = 0
+    if joined:
+        chord = np.asarray(p["width_m"])[:, None] * np.asarray(p["across"])
+        left, right = spline(line - chord / 2, at, u), spline(line + chord / 2, at, u)
+        return mid, span, left, right, np.ones_like(u)
+    side, sign = _across_directions(mid, p, key, at, u)
+    return mid, span, mid - side * span[:, None] / 2, mid + side * span[:, None] / 2, sign
 
 
 def _fitted(  # noqa: PLR0913
@@ -497,16 +530,15 @@ def _fitted(  # noqa: PLR0913
     previous = None
     for i, (line, p) in enumerate(zip(stations.transpose(1, 0, 2), profiles, strict=True)):
         key = f"{name}/{i}"
-        length = lengths.max() if np.any(stop) else lengths[i]
+        joined = np.any(stop[max(0, i - 1) : i + 1])
+        length = lengths.max() if joined else lengths[i]
         steps = max(int(np.ceil(length / spec["step_m"])), _MIN_INTERVALS, len(at) - 1)
+        # The last full station may be a tucked root. Keep its knot even when
+        # the longest member of the joined run needs finer sampling.
+        if joined:
+            steps = int(np.ceil(steps / (len(at) - 1))) * (len(at) - 1)
         u = np.linspace(0, 1, steps + 1)
-        mid = spline(line, at, u)
-        side, sign = _across_directions(mid, p, key, at, u)
-        span = profile(np.asarray(p["width_m"]), u)
-        span[:-1] = np.maximum(span[:-1], np.finfo(np.float32).eps)
-        span[-1] = 0
-        left = mid - side * span[:, None] / 2
-        right = mid + side * span[:, None] / 2
+        mid, span, left, right, sign = _rim_paths(line, p, key, at, u, joined=bool(joined))
         low, high = _banks(row, name, i, levels)
         tilt = (high - low) * np.minimum(span * _MAX_SLOPE, spec["clearance_m"])
         offset = _facing(left, right, mid - origin) * tilt[:, None] / 2
@@ -515,6 +547,14 @@ def _fitted(  # noqa: PLR0913
         if i and stop[i - 1] > 0 and previous is not None:
             left[u <= stop[i - 1]] = previous[u <= stop[i - 1]]
         previous = right
+        if joined:
+            _limit_overshoot(left, right, steps // (len(at) - 1))
+        else:
+            # Layer tilt can reverse the section after the directions were transported.
+            chord = right - left
+            flip = _section_sign(mid, chord)
+            left, right = mid - flip[:, None] * chord / 2, mid + flip[:, None] * chord / 2
+            sign *= flip
         bias = profile(np.asarray(p["bias"]), u) * sign
         height = profile(np.asarray(p["crest_m"]), u)
         normal = _facing(left, right, mid - origin)
