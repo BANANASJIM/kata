@@ -1,9 +1,9 @@
 {
  "id": "head.start_nelly",
- "version": 3,
+ "version": 4,
  "kind": "recipe",
  "form": "recipe",
- "sha256": "a34381e3edd135ce9b1160c46c794c4890c3483ffca9794d3dff1342ffb2fc67",
+ "sha256": "bd7b1622c8665ae38897124db5d2da25e420d8840728ad3c3a18983a4827a5e3",
  "source": "head.start, laid on the whole smoothed surface of a game head, Nelly (Neverness to Everness), and pulled by the curves that were read from the surface it then had. No mesh, points, UVs or textures of the game are kept. After fitting, the spacing behind the ears is evened and the lining of the mouth drawn back. Version 3 has the shape of version 2.",
  "author": "Kata; after \"Anime Head Base Mesh\" by MarFab (Coniser)",
  "license": "CC-BY-4.0",
@@ -11,7 +11,7 @@
  "uses": [
   [
    "head.start",
-   4
+   5
   ],
   [
    "head.static_clearance",
