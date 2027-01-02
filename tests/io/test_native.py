@@ -347,8 +347,8 @@ def test_nondeterministic_writes_to_same_fingerprint_never_corrupt_cas_digests(t
     # Two distinct serialized outputs (H1 != H2) published under the same fingerprint produce two distinct blobs.
     blobs_dir = folder / "blobs"
     refs_dir = _stamp_cache_dir(folder)
-    sha1 = native._write_blob_atomic(blobs_dir, Entry({"value": toy.points(1.0, 2.0)}))  # noqa: SLF001
-    sha2 = native._write_blob_atomic(blobs_dir, Entry({"value": toy.points(1.0, 2.0001)}))  # noqa: SLF001
+    sha1 = native._write_blob(blobs_dir, Entry({"value": toy.points(1.0, 2.0)}))  # noqa: SLF001
+    sha2 = native._write_blob(blobs_dir, Entry({"value": toy.points(1.0, 2.0001)}))  # noqa: SLF001
     assert sha1 != sha2
     assert (blobs_dir / f"{sha1}.npz").is_file()
     assert (blobs_dir / f"{sha2}.npz").is_file()

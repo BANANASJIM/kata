@@ -62,6 +62,7 @@ ALLOWED = {
         "core.recipe",
         "core.store",
         "kernels",
+        "system",
     },
     "view": {"core.events", "core.value", "core.packing", "core.selection", "kernels"},
     "inspect": {"core.value", "view"},
@@ -77,7 +78,8 @@ ALLOWED = {
         "kernels",
     },
     "geometry": {"core.standard", "core.value", "core.packing", "core.selection", "kernels"},
-    "kernels": {"_kata"},
+    "kernels": {"_kata", "system"},
+    "system": set(),
 }
 ORCHESTRATION = ["core.events", "core.recipe", "core.evaluate", "core.receipt", "core.character", "core.store"]
 DOMAIN_WORDS = ["bone", "muscle", "skin", "eye", "hair", "cloth", "garment", "face", "head", "body", "joint"]

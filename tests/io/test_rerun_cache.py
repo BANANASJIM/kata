@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 import kata
+from kata import system
 from kata.algorithms import shape, source
 from kata.core import value
 from kata.core.store import Entry, LruCache, Store
@@ -284,7 +285,7 @@ def test_disk_cache_lazy_soft_cap_pruning_and_expired_stamps(tmp_path: Path, mon
     assert (_stamp_dir(cache_root) / f"{keys[-1]}.ref").is_file()
 
 
-def test_cache_configuration_auto_env_xdg_false_none_and_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cache_configuration_auto_env_user_false_none_and_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lib = toy.library(tmp_path)
     part = lib.add("part", toy.points(1, 2), kind="geometry", **toy.ABOUT)
 
@@ -300,11 +301,11 @@ def test_cache_configuration_auto_env_xdg_false_none_and_open(tmp_path: Path, mo
     assert isinstance(kata.Character(lib, cache=custom).store.cache, native.DiskCache)
 
     monkeypatch.delenv("KATA_CACHE", raising=False)
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
-    assert native.resolve_cache_dir(cache="auto") == tmp_path / "xdg" / "kata"
+    monkeypatch.setattr(system, "cache_dir", lambda: tmp_path / "of-the-user")
+    assert native.resolve_cache_dir(cache="auto") == tmp_path / "of-the-user"
     c_auto = kata.Character(lib)
     assert isinstance(c_auto.store.cache, native.DiskCache)
-    assert c_auto.store.cache.root == tmp_path / "xdg" / "kata"
+    assert c_auto.store.cache.root == tmp_path / "of-the-user"
     assert isinstance(kata.Character(lib, cache=False).store.cache, LruCache)
     assert isinstance(kata.Character(lib, cache=None).store.cache, LruCache)
 

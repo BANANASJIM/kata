@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import tempfile
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from kata.kernels.usd._pxr import load_pxr
@@ -9,9 +7,11 @@ from kata.kernels.usd.geometry import MeshBuildContext, build_curves, build_mesh
 from kata.kernels.usd.materials import MaterialResources, build_material
 from kata.kernels.usd.paths import ScopeNamer
 from kata.kernels.usd.skeleton import build_skeleton
+from kata.system import temporary_folder
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
 type UsdFormat = Literal["usd", "usda", "usdc", "usdz"]
 
@@ -96,8 +96,7 @@ def export_stage(
     """
     pxr = load_pxr()
     textures: Mapping[str, bytes] = scene.get("textures") or {}
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp_dir = Path(tmp)
+    with temporary_folder() as tmp_dir:
         layer_ext = "usdc" if fmt == "usdz" else fmt
         scene_path = tmp_dir / f"scene.{layer_ext}"
         if fmt == "usdz" and textures:

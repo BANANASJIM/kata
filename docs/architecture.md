@@ -24,7 +24,7 @@ flowchart TB
   KER["kata/kernels"] --> PY["crates/kata-py"] --> RS["Rust crates and C++ solvers"]
 ```
 
-Small modules that import no other part of Kata, such as errors and the material schema, are left out.
+Small modules that import no other part of Kata, such as errors, the material schema and `kata/system.py`, are left out.
 
 | Place | Its one job |
 | --- | --- |
@@ -36,7 +36,7 @@ Small modules that import no other part of Kata, such as errors and the material
 | `kata/view/`, `kata/inspect.py` | Pictures of values. Orbit cameras and visual comparison. |
 | `kata/sheets/` | Several models from several views in one picture, with the step cache for what was drawn before. |
 | `kata/search.py` | Finds tools for `kata.spec(search=...)` by their names, the first line of their docstrings and the passages below it. Words that mean the same, and what Kata leaves out, are in `assets/search_words.json`. |
-| `crates/kata-system` | All in Rust that knows the operating system: where the cache and temporary files go, how a program is started and stopped, what programs and libraries are called. |
+| `kata/system.py`, `crates/kata-system` | All that knows the operating system: where the cache and temporary files go, how a program is started and stopped, what programs and libraries are called. One for Python, one for Rust. |
 | `kata/record.py`, `board/` | Writing down what happens, and a separate viewer. They share only the files described in [the protocol](../protocol/README.md), and `board/` does not import Kata. |
 
 Rust crates depend only on lower ones as well. From the bottom up:
@@ -67,7 +67,7 @@ First look for what exists: `kata.spec(search="...")` for steps and queries, the
 | A mature Rust or C++ library | `kata-lib` or an adapter crate, listed in `ADAPTER_ALLOWLIST` |
 | Numeric Rust code | The lowest crate whose job covers it. Code that two domain crates need goes below both. |
 | A native function | A `kernel_*` binding in `crates/kata-py/src/kernel/`, its signature in `python/kata/_kata.pyi`, and a wrapper in `kata/kernels/native/` |
-| Anything that differs between Linux, Windows and macOS, starts a program, or finds a folder of the user or the system | `crates/kata-system`, if it is Rust. Use a mature library for it there, before a branch for each system. |
+| Anything that differs between Linux, Windows and macOS, starts a program, or finds a folder of the user or the system | `kata/system.py` or `crates/kata-system`. Use a mature library for it there, before a branch for each system. |
 | A threshold, size, color or default | The data file that owns it, under `assets/` or beside its component |
 | A look for one body part, such as an eye or hair | A shader or a material, not a branch in `kata/view/` or `kata-view` |
 | A component or crate | Its folder, plus an entry in `ALLOWED` or `LAYERS` |
@@ -89,7 +89,7 @@ A single `Range` applies to every number in a parameter, including sequence item
 | **An algorithm knows only values and parameters**: no recipe, character, `Library` or other algorithm, no environment variable, no hidden settings. | It can be called and tested alone, and its fingerprint covers all it depends on. A hidden input gives stale results. | Test for imports, review for hidden inputs |
 | **A kernel knows no Kata type.** | Replacing a library then changes its adapter and nothing above it. | Test |
 | **One library has one adapter.** | Two connections to the same library drift apart. | Tests, for the libraries they list |
-| **Only `kata-system` knows the operating system.** No `cfg(windows)`, `XDG_*`, `/tmp` or started program in other Rust code. | Supporting another system then changes one place, and a recipe gives the same character on each. | Test |
+| **The core does not know the operating system.** No `sys.platform`, `cfg(windows)`, `XDG_*`, `/tmp` or started program outside the two homes above. | Supporting another system then changes one place, and a recipe gives the same character on each. | Test |
 | **Orchestration is Python.** Rust and C++ do numeric work, rendering, and reading and writing file formats. | Built-in algorithms and an agent's own are then really the same thing, and an agent can read both. | Review |
 | **One table says how attributes behave.** An edit never lists columns by hand. | A hand-written list silently drops or damages the next column someone adds. | `test_attribute_table.py` runs each edit in its `EDITS` over the whole table. An edit missing there is not checked, so add yours. |
 | **One recompute rule and one registry.** No second mechanism for making one part follow another, for preview, or for the steps of one kind of part. | Two mechanisms disagree, and every later feature has to handle both. | Review |
