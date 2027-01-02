@@ -33,7 +33,6 @@ _XYZ_COLS = 3
 _MAX_DIRECT_BLAME = 16
 _MAX_INDIRECT_BLAME = 8
 _BLAME_PAIR_BUDGET = 1_000_000
-_READ_A_SLOT = ". In a recipe, read a slot with kata.Live or kata.At"
 
 # One value, or one for each body by name.
 type SoftStart = Data | Mapping[str, Data | Geometry]
@@ -145,6 +144,15 @@ def _result_columns(result: Data, name: str) -> tuple[dict[str, NDArray[Any]], s
     return arrays, metadata["rest_digest"]
 
 
+def _what(given: Any) -> str:
+    """What was given in place of a value. A text is likely the name of a slot."""
+    return (
+        f"{given!r}. In a recipe, read a slot with kata.Live or kata.At"
+        if isinstance(given, str)
+        else type(given).__name__
+    )
+
+
 def _start_columns(state: Data | Geometry, name: str) -> tuple[dict[str, NDArray[Any]], str | None]:
     if isinstance(state, Data):
         return _result_columns(state, name)
@@ -152,7 +160,7 @@ def _start_columns(state: Data | Geometry, name: str) -> tuple[dict[str, NDArray
         ids, positions = _geometry_points(state, f"start {name!r}")
         columns = {"id": ids, "position": positions, "interior": np.empty((0, 3), dtype=np.float64)}
         return columns, native.soft_rest_digest(_body(state)) if "rest" in state.point else None
-    msg = f"start {name!r} must be a Geometry or a soft_solve result Data, got {type(state).__name__}{_READ_A_SLOT}"
+    msg = f"start {name!r} must be a Geometry or a soft_solve result Data, got {_what(state)}"
     raise TypeError(msg)
 
 
@@ -489,13 +497,20 @@ def soft_bindings(
     return Data(value={"attachments": attachments}), report
 
 
+def _check_by_body(name: str, given: Any, wanted: str) -> None:
+    if not isinstance(given, Mapping):
+        msg = f"{name} must be {wanted}, as {name}={{'body': ...}}, got {_what(given)}"
+        raise TypeError(msg)
+
+
 def _start_payload(start: SoftStart, meshes: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     if isinstance(start, Data):
         name = start.value.get("body") if isinstance(start.value, Mapping) else None
         if not isinstance(name, str):
-            msg = "start must be a soft_solve result Data, or map body names to results or geometries"
+            msg = "start must be the soft_solve result Data of one body, or map body names to results or geometries"
             raise TypeError(msg)
         start = {name: start}
+    _check_by_body("start", start, "a soft_solve result Data, or map body names to results or geometries")
     payload = {}
     for name, state in start.items():
         columns, rest_digest = _start_columns(state, name)
@@ -533,9 +548,10 @@ def _volumes_by_body(volumes: SoftVolumes, parts: Mapping[str, Geometry]) -> Map
             msg = f"give the volumes by name, as volumes={{name: volume}}, as the solid bodies are {solid_names}"
             raise ValueError(msg)
         volumes = {solid_names[0]: volumes}
+    _check_by_body("volumes", volumes, "a Data from tet_mesh, tet_volume or tet_update, or map body names to those")
     for name, vol in volumes.items():
         if not isinstance(vol, Data):
-            msg = f"volume {name!r} must be a Data, got {type(vol).__name__}{_READ_A_SLOT}"
+            msg = f"volume {name!r} must be a Data, got {_what(vol)}"
             raise TypeError(msg)
         if not isinstance(vol.value, Mapping) or vol.value.get("kind") != "volume":
             msg = f"volume {name!r} must be made with tet_mesh, tet_volume or tet_update (kind='volume')"
@@ -1032,7 +1048,8 @@ def soft_solve(  # noqa: PLR0913
       result of one body, as `start=first["film"]`, or one for each, as `start={"film": first["film"], "wall": wall}`.
       A `Geometry` gives the places of its surface points, in the order of the same stable IDs. Use it for an obstacle
       that moves: where it begins goes here, where it ends into `parts`. A volume with interior nodes needs a result.
-      In a recipe write `start={"wall": kata.Live("wall/rest")}`, and the same for `volumes`.
+      In a recipe name the slots that hold them, as `start={"wall": kata.Live("wall/rest")}` or with `kata.At`, and do
+      the same in `volumes` and `bodies`.
     - `backend: "auto" | "uipc" | "stark" = "auto"` (explicit solver backend preference; enters the step
       fingerprint and solver report), `continuation_steps="auto"` estimates a ramp from boundary
       displacement and rotation. Stark bisects failed motion steps. A positive integer fixes the step count.

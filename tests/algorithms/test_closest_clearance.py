@@ -169,7 +169,9 @@ def test_clearance_distinguishes_introduced_and_inherited_self_crossings() -> No
     assert mesh.intersecting_faces(out, touch=0)["crossing"].tolist() == [[42, 73]]
     assert report["self_crossing_pairs_before"] == report["self_crossing_pairs_after"] == 1
     assert report["self_crossing_pairs_introduced"] == 1
-    assert any("introduced 1 self-crossing" in warning for warning in report["warnings"])
+    (warning,) = (text for text in report["warnings"] if "introduced 1 self-crossing" in text)
+    assert "cage_topology(after, start=before)" in warning
+    assert "shallow ones as touching" in warning
 
 
 @pytest.mark.parametrize("face_id", [42, 2**63 + 99])

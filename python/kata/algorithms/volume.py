@@ -184,6 +184,8 @@ def tet_mesh(  # noqa: PLR0913
 
     Generate a boundary-conforming tetrahedral `Volume` `Data` inside a closed surface `geometry`.
 
+    Pass these tets into the solver as `simulate.soft_solve(volumes=...)`.
+
     Accepts triangle or polygon (e.g. quad) closed manifold surfaces, including multi-shell solids with
     enclosed cavities, and rejects open, non-manifold, isolated-vertex or self-intersecting surfaces.
     When `geometry.point["position"]` differs from `geometry.point["rest"]`, interior node positions are
@@ -319,6 +321,8 @@ def tet_volume(  # noqa: PLR0913
     """Make a volume for simulation from tetrahedral cells of your own.
 
     Construct a validated `Volume` `Data` from explicit tetrahedral `cells` and optional interior nodes.
+
+    Pass these tets into the solver as `simulate.soft_solve(volumes=...)`.
 
     Validates positive rest volume on every cell and exact oriented boundary conformance against
     `packing.triangles(geometry)`.
