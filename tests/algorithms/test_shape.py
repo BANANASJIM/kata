@@ -1575,3 +1575,15 @@ def test_transform_rejects_singular_matrices_with_or_without_normals() -> None:
     # Small uniform scale remains invertible and valid.
     tiny = shape.transform(tri_pt_n, matrix=np.diag([1e-6, 1e-6, 1e-6, 1.0]))
     np.testing.assert_allclose(tiny.point["position"][1], [1e-6, 0.0, 0.0], atol=1e-12)
+
+
+def test_place_validates_result_arrays_and_documents_data_arrays() -> None:
+    tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    with pytest.raises(ValueError, match=r"result\.arrays.*'id'.*Data\.value"):
+        shape.place(tri, kata.Data({"id": [0], "position": [[0, 0, 1]]}))
+    with pytest.raises(ValueError, match=r"result\.arrays.*'position'"):
+        shape.place(tri, kata.Data({}, arrays={"id": [0]}))
+    with pytest.raises(ValueError, match=r"result\.arrays\['position'\] must have shape \(1, 3\)"):
+        shape.place(tri, kata.Data({}, arrays={"id": [0], "position": [[0, 0, 1], [1, 0, 0]]}))
+    assert "arrays" in kata.spec("place")["doc"]
+    assert ">>>" in kata.spec("place")["doc"]

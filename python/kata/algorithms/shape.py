@@ -706,17 +706,40 @@ def offset(  # noqa: PLR0913
 def place(geometry: Geometry, result: Data, *, update_normals: bool = True) -> tuple[Geometry, dict[str, Any]]:
     """Apply point positions from a solver or a measurement: `result` holds the stable `id` and `position` of each.
 
+    Pass `result` as `Data(arrays={"id": ids, "position": positions})` where `"id"` is a 1D array of stable
+    uint64 point IDs and `"position"` is a `(K, 3)` float array of world positions in metres.
     Every row of a split ID moves to that position. `moved` counts rows. IDs the geometry no longer has are
     left out and listed in the report as `missing`. When `update_normals=True`,
     local SO(3) rotations carry `point["normal"]`, `corner["normal"]`, `corner["shading_normal"]`,
     `point["outline_normal"]`, `point["curve_normal"]`, `corner["tangent"]`, `point["tangent"]`, and
     `point["morph/*"]` with the deformed pose while leaving `point["rest"]` untouched.
+
+    >>> from kata.core.value import Data, Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 20, 30])
+    >>> solved = Data(arrays={"id": [10, 20], "position": [[0, 0, 0.5], [1, 0, 0.5]]})
+    >>> out, report = place(g, solved)
+    >>> out.point["position"][0].tolist(), report["moved"]
+    ([0.0, 0.0, 0.5], 2)
     """
+    missing_keys = [key for key in ("id", "position") if key not in result.arrays]
+    if missing_keys:
+        found = sorted(result.arrays)
+        in_value = isinstance(result.value, Mapping) and any(key in result.value for key in missing_keys)
+        hint = " (pass them in Data(arrays={'id': ..., 'position': ...}), not in Data.value)" if in_value else ""
+        message = f"result.arrays is missing {', '.join(repr(k) for k in missing_keys)}{hint}; arrays: {found}"
+        raise ValueError(message)
     ids = packing.parse_uint64_ids(result.arrays["id"], name="wanted")
+    positions = np.asarray(result.arrays["position"], dtype=np.float32)
+    if positions.shape != (len(ids), _XYZ):
+        message = f"result.arrays['position'] must have shape ({len(ids)}, {_XYZ}), got {positions.shape}"
+        raise ValueError(message)
+    if not bool(np.isfinite(positions).all()):
+        message = "result.arrays['position'] must be finite"
+        raise ValueError(message)
     targets = geometry.point["id"]
     rows, matched = selection.match_ids(ids, targets)
     position = geometry.point["position"].copy()
-    position[matched] = result.arrays["position"][rows]
+    position[matched] = positions[rows]
     point, corner = move.turned(geometry, position) if update_normals else ({}, {})
     return geometry.replace(point={"position": position} | point, corner=corner), {
         "moved": len(rows),
