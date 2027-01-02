@@ -251,6 +251,12 @@ def render_skill() -> str:
             "or subdivision, `mesh.extract_faces(g, part='hand.R')` returns the hand with its own point and face IDs |"
         ),
         (
+            "| Cut a mesh with a plane | "
+            "`half, report = mesh.extract_faces(g, plane={'origin': p, 'normal': n}, cut_line='rim')` "
+            "keeps `(x - p) · n >= 0` for triangles, quads and n-gons, carries all attributes, and names the cut "
+            "rim in `edge['region/rim']` |"
+        ),
+        (
             "| Start from a ready head, hand, foot or body | `library = kata.Library('library')`, the folder in the "
             "root of the repository -> `kata.Character(library).use(library.get('head.start_nelly'), id='start')` -> "
             "`surface.subd_curves(c['start/cage'], ['eye_upper.L'])` reads a line, `surface.subd_fit` with the changed "
