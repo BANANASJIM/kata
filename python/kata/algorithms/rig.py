@@ -1796,7 +1796,8 @@ def spring_bones(  # noqa: PLR0913
       `strands`, and it reaches as far towards the body as the cards around the joint do, up to 0.06 m.
 
     `limits` keeps joints from bending far: `{"kind": "cone", "angle": 30}` lets them go 30 degrees to all sides,
-    `"hinge"` to the front and back only. One for all, one for each joint, or a mapping by the names of chains.
+    `"hinge"` to the front and back only. `"angle": [25, 50]` goes from root to tip. One for all, one for each joint,
+    or a mapping by the names of chains.
 
     `center` names a joint whose own motion does not make the chains swing. `base` holds springs and colliders to add
     these to, first of the hair, then of a skirt, and each part keeps to its own colliders. Without anything the value

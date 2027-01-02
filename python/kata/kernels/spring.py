@@ -135,6 +135,9 @@ def resolve_joint_limits(value: LimitProfile, count: int, label: str) -> list[di
     if value is None:
         return [None] * count
     if isinstance(value, Mapping):
+        if isinstance(angles := value.get("angle"), list | tuple):
+            ramp = resolve_joint_profile(angles, count, f"{label}.angle")
+            return [parse_joint_limit({**value, "angle": angle}, label) for angle in ramp[:-1]] + [None]
         parsed = parse_joint_limit(value, label)
         return [parsed] * max(count - 1, 0) + ([None] if count > 0 else [])
     if isinstance(value, str | bytes | bytearray) or not isinstance(value, Sequence):

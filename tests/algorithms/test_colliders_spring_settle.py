@@ -945,6 +945,9 @@ def test_plane_collider_and_cone_hinge_limits_settle_and_validate() -> None:
         gravity_power=1.0,
         limits={"kind": "cone", "angle": 25.0},
     )
+    wider = {"kind": "cone", "angle": [20, 40]}
+    ramp = rig.spring_bones(skel, chains={"s": ["c0", "c1", "c_leaf"]}, limits=wider)[0].value["springs"][0]["joints"]
+    assert [round(math.degrees(row["limit"]["angle"])) for row in ramp[:-1]] == [20, 40]
     # Leaf joint must not carry a limit entry per VRMC_springBone_limit 1.0.
     assert "limit" in sb_cone.value["springs"][0]["joints"][0]
     assert "limit" not in sb_cone.value["springs"][0]["joints"][-1]

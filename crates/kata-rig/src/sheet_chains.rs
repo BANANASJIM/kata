@@ -588,6 +588,35 @@ fn split_closed_waist_rim_loop(
 }
 
 #[allow(clippy::too_many_lines)]
+/// A waist goes on over a short steep piece, as where the front of a belt dips towards the hips. Not over the two sides
+/// of a slit, and not round the rim to the lining, where the edge turns back.
+fn with_steps_closed(
+    topo: &MeshTopology,
+    loop_verts: &[usize],
+    mut edge_ok: Vec<bool>,
+    proj: &[f64],
+    tol: f64,
+) -> Vec<bool> {
+    let n = loop_verts.len();
+    let at = |i: usize| topo.pts[loop_verts[i % n]];
+    let along = |i: usize| (at(i + 1) - at(i)).normalize_or_zero();
+    let given = edge_ok.clone();
+    for last in (0..n).filter(|&i| given[i] && !given[(i + 1) % n]) {
+        let Some(len) = (1..n).find(|&k| given[(last + 1 + k) % n]) else {
+            break;
+        };
+        let (from, to) = (last + 1, last + 1 + len);
+        let straight = at(from).distance(at(to));
+        let walked: f64 = (from..to).map(|i| at(i).distance(at(i + 1))).sum();
+        if (from..=to).all(|i| proj[i % n] <= tol) && walked < 1.5 * straight && along(last).dot(along(to)) > 0.0 {
+            for i in from..to {
+                edge_ok[i % n] = true;
+            }
+        }
+    }
+    edge_ok
+}
+
 fn proximal_arc_from_single_loop(
     topo: &MeshTopology,
     comp: &[usize],
@@ -622,6 +651,7 @@ fn proximal_arc_from_single_loop(
             proj[i] <= tol && proj[j] <= tol && edir.dot(drape_dir).abs() < 0.7
         })
         .collect();
+    let edge_ok = with_steps_closed(topo, loop_verts, edge_ok, &proj, tol);
 
     if edge_ok.iter().all(|&ok| ok) {
         if let Some(split) = split_closed_waist_rim_loop(topo, loop_verts, drape_dir, parent_pos, extent) {
@@ -2602,5 +2632,40 @@ mod tests {
             let end_y = worlds[out.skeleton.index(chain.joints.last().expect("end")).expect("idx")][1][3];
             assert!((end_y - 0.55).abs() < 0.02, "end_y={end_y}");
         }
+    }
+
+    #[test]
+    fn a_waist_goes_on_over_a_steep_step() {
+        // A half skirt whose waist drops steeply by 2 cm between two columns on each side.
+        let (cols, rows) = (25_usize, 9_usize);
+        let (mut pts, mut corners, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
+        for r in 0..rows {
+            for c in 0..cols {
+                let a = (c as f32 / (cols - 1) as f32 - 0.5) * std::f32::consts::PI;
+                let drop = if c.abs_diff(12) > 5 { 0.05 } else { 0.0 };
+                let down = r as f32 / (rows - 1) as f32;
+                pts.push([0.2 * a.sin(), 1.1 - drop * (1.0 - down) - 0.5 * down, 0.2 * a.cos()]);
+            }
+        }
+        for r in 0..rows - 1 {
+            for c in 0..cols - 1 {
+                let v = (r * cols + c) as u32;
+                corners.extend([v, v + cols as u32, v + cols as u32 + 1, v + 1]);
+                sizes.push(4);
+            }
+        }
+        let spec = SheetChainSpec {
+            parent: "pelvis",
+            chains: 6,
+            bones_per_chain: 3,
+            prefix: "skirt",
+            mirror: true,
+            symmetry_axis: 'x',
+            start: 0.0,
+            root_vertices: None,
+        };
+        let out = sheet_chains(&pts, &corners, &sizes, &pelvis_skeleton(), &spec).unwrap();
+        assert_eq!(out.root_vertex_count, cols);
+        assert!(out.symmetric);
     }
 }
