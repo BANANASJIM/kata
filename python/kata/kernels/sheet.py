@@ -16,10 +16,16 @@ if TYPE_CHECKING:
 type Array = np.ndarray[Any, Any]
 
 
+def _sequence(key: str) -> tuple[str, int, str]:
+    row, _, index = key.rpartition("/")
+    return row, int(index) if index.isdecimal() else -1, key
+
+
 def paths(edge: Mapping[str, Array]) -> tuple[list[str], dict[str, Array]]:
     """A branch name selects the path from its root, including edges above the fork."""
     marks = {key.removeprefix("region/"): mask for key, mask in edge.items() if key.startswith("region/")}
-    names = sorted(key[:-2] for key in marks if key.endswith("/T"))
+
+    names = sorted((key[:-2] for key in marks if key.endswith("/T")), key=_sequence)
     if not names:
         message = "pairs='named' needs paths named like back/0/A, back/0/B and back/0/T"
         raise ValueError(message)
@@ -71,6 +77,10 @@ def expand(
     return points, edges
 
 
+def _positions(path: Array, links: Array, positions: Array) -> Array:
+    return positions[np.r_[links[path[0], 0], links[path, 1]]]
+
+
 def seams(
     names: list[str], paths: dict[str, Array], links: Array, positions: Array, grooves: Mapping[str, Any]
 ) -> tuple[Array, dict[str, tuple[int, int, Array]]]:
@@ -96,13 +106,17 @@ def seams(
             if not values.size or not np.isfinite(values).all() or np.any(values < 0):
                 message = f"{key} needs a nonnegative depth or profile in metres"
                 raise ValueError(message)
-            across = []
+            # The line between two crests can run inside a convex surface. Orient each local
+            # section with its own crest before averaging the two outward normals.
+            outward = np.zeros_like(positions[shared])
             for label in (name, names[j]):
-                t = paths[f"{label}/T"]
-                across.append(positions[np.r_[links[t[0], 0], links[t[:stop], 1]]])
-            inward = unit(np.cross(np.gradient(positions[shared], axis=0), across[1] - across[0]))
-            sign = np.sign(np.sum(inward * (positions[shared] - (across[0] + across[1]) / 2)))
-            pos[shared] += inward * sign * profile(values, np.linspace(0, 1, len(shared)))[:, None]
+                left, right, crest = [_positions(paths[f"{label}/{s}"], links, positions) for s in "ABT"]
+                chord = right - left
+                middle = (left + right) / 2
+                normal = unit(np.cross(np.gradient(middle, axis=0), chord))
+                normal *= np.sign((normal * (crest - middle)).sum())
+                outward += normal[: len(shared)]
+            pos[shared] -= unit(outward) * profile(values, np.linspace(0, 1, len(shared)))[:, None]
     if missing := grooves.keys() - result.keys():
         message = f"Unknown shared edge {sorted(missing)}. Choose from {sorted(result)}"
         raise ValueError(message)
@@ -123,7 +137,8 @@ def shade(  # noqa: PLR0913, PLR0917
     groups = np.arange(len(position))
     outer = np.repeat(face["region/outer"], face["size"])
     owner = np.repeat(face["curve_index"], face["size"])
-    rims = [np.unique(points[outer & (owner == k)]) for k in range(len(counts))]
+    rims = [np.intersect1d(points[outer & (owner == k)], points[~outer & (owner == k)]) for k in range(len(counts))]
+    blend = np.ones(len(position))
     for i, j, path in shared.values():
         at = np.linspace(0, counts[i] - 1, samples or counts[i])
         at = at[at <= len(path) - 1]
@@ -136,6 +151,17 @@ def shade(  # noqa: PLR0913, PLR0917
         left, right = sides
         same = np.isclose(position[left], position[right], rtol=0, atol=np.finfo(np.float32).eps).all(axis=1)
         groups[right[same]] = left[same]
+        # Continue the common normal over the first open span as the rims separate.
+        if len(path) < counts[i] and len(line) > 1 and same[-1]:
+            advance = line[-1] - line[-2]
+            pair = [
+                ids[np.linalg.norm(position[ids] - line[-1] - advance, axis=1).argmin()] for ids in (rims[i], rims[j])
+            ]
+            a, b = pair
+            if a not in left and b not in right:
+                separation = np.linalg.norm(position[a] - position[b])
+                blend[pair] = max(0, 1 - separation / np.linalg.norm(advance)) if np.any(advance) else 0
+                groups[b] = a
     wanted = np.flatnonzero(outer)
     group = groups[points[wanted]]
     joined = group != points[wanted]
@@ -143,7 +169,8 @@ def shade(  # noqa: PLR0913, PLR0917
     ids = wanted[mask]
     n = corner["normal"].copy()
     avg, valid = normals.smooth_group_normals(n[ids], group[mask], len(position))
-    n[ids] = np.where(valid[group[mask], None], avg[group[mask]], n[ids])
+    weight = blend[points[ids], None] * valid[group[mask], None]
+    n[ids] = unit(n[ids] * (1 - weight) + avg[group[mask]] * weight)
     tangent = corner["tangent"].copy()
     tangent[ids, :3] = normals.orthogonalize_tangents(tangent[ids, :3], n[ids], np.array([0.0, 1.0, 0.0]))
     return {"normal": n, "tangent": tangent}

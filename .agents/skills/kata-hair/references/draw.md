@@ -58,40 +58,31 @@ If Kata says that a section twists or a crest is outside the rims, it names a pa
 
 ## Large parts: locks that share an edge
 
-The back of a head, hair combed back, a bob or a wide fringe looks like one smooth surface with a few shallow grooves. It is a row of locks from one line to another. Edge B of each is edge A of the next, and the height of the crests alone makes the grooves. Here they run from the hairline all round to a tie behind:
+One path can run down the middle of two strips and fork near the end. The two children
+start one station past their shared parent. All three paths in each lock have the same
+station count, including the shared section. Here the shared path is `back/edge/1`.
 
 ```python
-import numpy as np
+from kata.algorithms import hair
 
-tie = (180, 22)  # the direction of the tie
-shaft = axis([scalp.on(*tie, 14), scalp.on(*tie, 50)], radii=7, out=(0, 1, 0))  # where the ponytail begins
-ring = scalp.hairline(25, side=-1)[::-1] + scalp.hairline(25)[1:]  # once round, from the nape over the right side
-
-
-def line(i, lift):
-    """From place `i` of the hairline over the head and into the tie."""
-    over = scalp.along(ring[i], tie, [-3, *[lift] * 6])[:-2]
-    angle = 180 - 7.5 * i
-    return np.vstack([over, shaft(0, angle, 1), shaft(1, angle, 0.5)])
-
-
-cuts = [0, 3, 8, 12, 15, 20, 23, 27, 33, 36, 41, 44, 48]  # where one lock ends and the next begins
-edges = [line(i, 7) for i in cuts]
-crests = [line((a + b) // 2, 9 + k % 3) for k, (a, b) in enumerate(zip(cuts, cuts[1:]))]
-locks = {f"back{k}": (edges[k], edges[k + 1], crest) for k, crest in enumerate(crests)}
-c = apply_layer(c, "sheets", locks)
-worn = {"head": c["head/skin"], "hair": c["hair/sheets"]}
-kata.sheet({"tied": worn}, {"turn": (30, 10), "side": (90, 0), "behind": (150, 15), "above": (180, 60)}).save(
-    "tied.png"
-)
+guides = {
+    "back/edge/1": {"points": [[0, .18, -.10], [0, .14, -.13], [0, .09, -.14]]},
+    "back/0/B": {"parent": "back/edge/1", "points": [[-.004, .05, -.14], [-.02, .01, -.12]]},
+    "back/1/A": {"parent": "back/edge/1", "points": [[.005, .05, -.14], [.02, .02, -.12]]},
+}
+for i, side, x in [(0, "A", -.04), (1, "B", .04)]:
+    end = guides[f"back/{i}/{'B' if i == 0 else 'A'}"]["points"][-1]
+    guides[f"back/{i}/{side}"] = {"points": [[x,.18,-.10],[x,.14,-.13],[x,.09,-.14],[x,.05,-.14],end]}
+    guides[f"back/{i}/T"] = {"points": [[x/2,.18,-.105],[x/2,.14,-.137],[x/2,.09,-.147],[x/2,.05,-.144],end]}
+c = c.apply(hair.hair_guides, "branches", id="draw", guides=guides)
+c = c.apply(hair.hair_sheet, "tied", id="join", rails=kata.Live("branches"), pairs="named")
+kata.sheet({"joined": {"hair": c["tied"]}}, {"back": (180,0), "turn": (145,10)}).save("tied.png")
 ```
 
-- **Height.** Keep the edges 7 to 8 mm above the head and the crests 2 to 4 mm above the edges. The underside of a lock is flat from edge to edge, so lower edges let the skin through.
-- **Roots** go 3 mm into the head, along the line where the part begins, or under another part. A root halfway down a smooth part is the first thing one sees.
-- **Ends.** They end together on a line, here in the tie. The last two places lie on and in the shaft, so that the tips are inside the ponytail. Begin the locks of the tail on the same `shaft`, and wind one or two locks round it to cover the place. For hair that hangs, let the edges part near the end: give each of two neighbours its own last places, and tips of different length.
-- **Widths.** Vary them in `cuts`, and the heights, or it looks like a pumpkin.
-- **To move a shared edge**, change it in both locks: B of the one and A of the other.
-- `root_warnings` says that such locks start wide. They have to, side by side. Pass over it for these, and heed it for locks that come out from under others.
+Move the parent once to change both neighbours. To change a tip, move its three endpoints together.
+Use `groove_m={"back/edge/1": [0, .001, 0]}` on the loft to fade a one-millimetre groove at both ends.
+Pass the overlying mesh as `cover` to check which roots still show. Inspect `exposed_roots` and look
+from above, using stored normals for the join.
 
 ## In which order
 
@@ -119,15 +110,6 @@ spine = hair.hair_guides(guides={"plait": {"points": [[0.0, 0.5, 0.0], [0.0, 0.2
 strands, braid_report = curve.curve_braid(spine, pattern="three_strand", width_m=0.05, taper=0.0)
 braid_mesh, cards_report = hair.hair_cards(strands)
 ```
-
-## From a common edge to separate tips
-
-For a pair of neighbouring locks, give the shared section once to `hair.hair_guides` as `back/edge/3`.
-Give the two continuations `back/2/B` and `back/3/A` that guide as `parent`, beginning just past the fork.
-Keep the same number of stations on each full path, counting the shared part once.
-Use `hair.hair_sheet(rails, pairs="named", groove_m={"back/edge/3": [0, .001, 0]})`.
-The groove fades at both ends. Pass the overlying mesh as `cover` to check which roots still show.
-Look at `report["exposed_roots"]` and the picture from above. Use stored normals to inspect the join.
 
 ## Lay out a row
 

@@ -50,7 +50,7 @@ a, b, t = shift((lock["A"], lock["B"], lock["T"]), [(0.5, 0, 0, 0), (1, 20, 6, 0
 c = revise_lock(c, "outer", "heart", A=a, B=b, T=t)
 ```
 
-All other locks stay as they are. An edge that two locks share has to be changed in both. The layers are `inner`, `middle`, `outer` and `fine`. A wrong name is answered with the nearest right ones.
+All other locks stay as they are. In a named row, edit the shared edge once for both neighbours. The layers are `inner`, `middle`, `outer` and `fine`. A wrong name is answered with the nearest right ones.
 
 ## Where the method comes from
 

@@ -977,6 +977,9 @@ def hair_sheet(  # noqa: PLR0913
     if isinstance(pairs, str) and not named:
         message = "Give pairs='named' or a sequence of rail groups"
         raise ValueError(message)
+    if pairs is None and any(k.startswith("region/") and k.endswith("/T") for k in rails.edge):
+        message = "For named A, B and T paths give pairs='named', or pass explicit rail groups"
+        raise ValueError(message)
     if not named and (groove_m is not None or cover is not None):
         message = "Use pairs='named' for groove_m or cover"
         raise ValueError(message)

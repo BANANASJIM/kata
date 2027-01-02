@@ -1,6 +1,5 @@
 """The skills in `.agents/skills` work: each example runs from an empty folder, and what it saves opens again."""
 
-import itertools
 import json
 import os
 import subprocess
@@ -217,8 +216,7 @@ def test_the_steps_for_drawing_hair_run_one_after_another(tmp_path: Path, monkey
     assert not c.warnings
     assert (tmp_path / "lock.png").exists()
     assert (tmp_path / "tied.png").exists()
-    for one, other in itertools.pairwise(made["locks"]):
-        np.testing.assert_allclose(lines.read_lock(c, "sheets", one)["B"], lines.read_lock(c, "sheets", other)["A"])
+    assert c.report("join")["seams"]["back/edge/1"]["paths"] == ["back/0/B", "back/1/A"]
 
 
 def test_hair_covers_the_head_and_one_lock_changes_alone(tmp_path: Path) -> None:

@@ -5,6 +5,7 @@ import pytest
 
 from kata import Geometry
 from kata.algorithms import hair
+from kata.kernels import sheet
 
 
 def _fork(x: float = 0) -> Geometry:
@@ -44,3 +45,27 @@ def test_cover_only_changes_root_report() -> None:
     np.testing.assert_array_equal(base.point["position"], mesh.point["position"])
     with pytest.raises(ValueError, match="fan/edge/1"):
         hair.hair_sheet(_fork(), pairs="named", groove_m={"fan/edge/7": 0.001})
+
+
+def test_faint_crests_on_curved_surface_still_lower_the_rim() -> None:
+    g = _fork()
+    xyz = g.point["position"].copy()
+    xyz[:, 2] = -0.01 * (xyz[:, 0] / 0.04) ** 2 + xyz[:, 2] * 0.1
+    names, paths = sheet.paths(g.edge)
+    p, seams = sheet.seams(names, paths, g.edge["point"], xyz, {"fan/edge/1": 0.001})
+    rows = seams["fan/edge/1"][2]
+    np.testing.assert_allclose(p[rows, 2], xyz[rows, 2] - 0.001, atol=1e-6)
+    with pytest.raises(ValueError, match="pairs='named'"):
+        hair.hair_sheet(g)
+
+
+def test_named_rows_sort_by_number() -> None:
+    g = hair.hair_guides(
+        guides={
+            f"row/{i}/{key}": {"points": [[i + x, y, z] for y in (1, 0.5, 0)]}
+            for i in range(12)
+            for key, x, z in [("A", 0, 0), ("B", 0.8, 0), ("T", 0.4, 0.2)]
+        }
+    )
+    _, info = hair.hair_sheet(g, pairs="named")
+    assert info["names"] == [f"row/{i}" for i in range(12)]
