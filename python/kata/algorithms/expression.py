@@ -246,7 +246,14 @@ def _motion(parts: Mapping[str, Geometry], pose: Mapping[str, Any]) -> tuple[dic
     deltas: dict[str, Any] = {}
     for bind in pose["morphs"]:
         column = packing.MORPH + bind["morph"]
-        slots = [bind["slot"]] if "slot" in bind else [slot for slot, g in parts.items() if column in g.point]
+        if "slot" in bind:
+            slot = bind["slot"]
+            if slot not in parts:
+                message = f"unknown part slot {slot!r}; parts has {sorted(parts)}"
+                raise ValueError(message)
+            slots = [slot]
+        else:
+            slots = [slot for slot, g in parts.items() if column in g.point]
         if not slots:
             raise KeyError(column)
         for slot in slots:

@@ -2153,3 +2153,34 @@ def test_named_curves_locate_failures_and_mix_open_and_closed_lines() -> None:
         )
     with pytest.raises(ValueError, match="sleeve"):
         surface.curve_fit({"side": line}, closed={"sleeve": True})
+
+
+def test_subd_fair_warns_on_triangle_mesh_when_hinge_is_zero() -> None:
+    n = 5
+    pts = np.array([[0.05 * i, 0.05 * j, 0.0] for j in range(n) for i in range(n)], dtype=np.float32)
+    pts[12, 2] = 0.05
+    tris = [
+        [q[k] for k in tri]
+        for j in range(n - 1)
+        for i in range(n - 1)
+        for q in ([j * n + i, j * n + i + 1, (j + 1) * n + i + 1, (j + 1) * n + i],)
+        for tri in ((0, 1, 2), (0, 2, 3))
+    ]
+    cage = kata.Geometry.polygons(pts, tris, 3)
+
+    _, rep_center = surface.subd_fair(
+        cage, settings={"vertices": [int(cage.point["id"][12])], "fair": 0.5, "hinge": 0.0, "max_move_m": 0.05}
+    )
+    assert rep_center["max_moved_m"] == 0.0
+    assert any("hinge" in w and "shape.fair" in w for w in rep_center["warnings"])
+
+    _, rep_all = surface.subd_fair(
+        cage, settings={"vertices": cage.point["id"].tolist(), "fair": 0.5, "hinge": 0.0, "max_move_m": 0.05}
+    )
+    assert any("triangle" in w and "hinge" in w for w in rep_all["warnings"])
+
+    _, rep_hinge = surface.subd_fair(
+        cage, settings={"vertices": [int(cage.point["id"][12])], "fair": 0.5, "hinge": 0.5, "max_move_m": 0.05}
+    )
+    assert rep_hinge["max_moved_m"] > 0.01
+    assert rep_hinge["warnings"] == []

@@ -30,6 +30,20 @@ kata.spec("standard")  # the part slots, joints, expressions and landmarks a fin
 
 These skills beside this one each begin with an example that runs without any files: [head](../kata-head/SKILL.md), [body, hands and feet](../kata-body/SKILL.md), [clothes](../kata-garment/SKILL.md), [hair](../kata-hair/SKILL.md). To make a body move, see [rigging and posing](../kata-rig/SKILL.md). [Comparing with a reference](references/compare.md) tells how to judge the result.
 
+## Replay a strip from two rails
+
+Fit only the edges, ridges and turns that define the shape. Spans between curves are straight. Use `surface.surface_loft` for smooth interpolation across them. Do not fit a curve to every row or column of an existing mesh.
+
+```python
+from kata.algorithms import mesh, surface
+
+a = surface.curve_fit([[0, 0, 0], [1, 0, 0]], "left")
+b = surface.curve_fit([[0, 1, 0], [1, 1, 0]], "right")
+strip, report = mesh.sheets({"strip": {"rails": [a["curve"], b["curve"]], "count": 16}})
+```
+
+Use `sections` for cross sections. Their curves must all be open or all closed. Closed sections close the seam automatically. Rails must be open and run in the same direction. Unequal arc lengths can misalign landmarks. Change `count` to vary density along the curves. Rebuild fixed grids such as `states` and UVs at the new density.
+
 ## Common Chains
 
 | Workflow | Chain |
@@ -198,11 +212,11 @@ Change body proportions, shape muscles, fit bones inside the body, check its ope
 
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
-| `body_proportion` | step | Change body proportions: longer legs, wider shoulders, a slimmer waist, with skeleton, muscles and skin together. | `cuff_mode: Literal['rigid', 'fixed']` |
+| `body_proportion` | step | Change body proportions: longer legs, wider shoulders, a slimmer waist, with skeleton, muscles and skin together. | `cuff_mode: Literal['rigid', 'fixed']`, `ProportionControlsSpec.length_scale: Mapping[str, float] > 0`, `ProportionControlsSpec.roll_deg: Mapping[str, float] finite`, `ProportionControlsSpec.shift_m: Mapping[str, tuple[float, float, float]] finite`, `ProportionControlsSpec.targets_m: Mapping[str, tuple[float, float, float]] finite`, `ProportionLayoutSpec.landmarks: Mapping[str, tuple[float, float, float]] finite`, `ProportionLayoutSpec.ends: float [0, 0.5)` |
 | `cuff_check` | query | Check whether neck, wrist and ankle openings match, to swap heads, hands and feet: counts, flatness, symmetry. | `symmetry_axis: Literal['x', 'y', 'z']` |
-| `muscle_profile` | step | Shape the bulge of a muscle along its length: thicker, flatter, a bigger belly. Its ends stay in place. | — |
-| `muscle_shape` | step | Make a muscle, such as a biceps, taper towards the two places where it attaches. | — |
-| `structure_align` | step | Move bones and muscles to where the joints are now, inside the skin: each bone with its muscles. | — |
+| `muscle_profile` | step | Shape the bulge of a muscle along its length: thicker, flatter, a bigger belly. Its ends stay in place. | `MuscleProfileSpec.long_axis: tuple[float, float, float] finite`, `MuscleProfileSpec.width_axis: tuple[float, float, float] finite`, `MuscleProfileSpec.width_scale: float > 0`, `MuscleProfileSpec.depth_scale: float > 0`, `MuscleProfileSpec.guide_m: tuple[float, float, float] finite`, `MuscleSectionSpec.at: float (0, 1)`, `MuscleSectionSpec.width_scale: float > 0`, `MuscleSectionSpec.depth_scale: float > 0`, `MuscleSectionSpec.guide_m: tuple[float, float, float] finite`, `MuscleSectionSpec.roll_deg: float finite` |
+| `muscle_shape` | step | Make a muscle, such as a biceps, taper towards the two places where it attaches. | `MuscleSectionSpec.at: float (0, 1)`, `MuscleSectionSpec.width_scale: float > 0`, `MuscleSectionSpec.depth_scale: float > 0`, `MuscleSectionSpec.guide_m: tuple[float, float, float] finite`, `MuscleSectionSpec.roll_deg: float finite`, `MuscleShapeSpec.width_axis: tuple[float, float, float] finite`, `MuscleShapeSpec.width_scale: float > 0`, `MuscleShapeSpec.depth_scale: float > 0`, `MuscleShapeSpec.guide_m: tuple[float, float, float] finite` |
+| `structure_align` | step | Move bones and muscles to where the joints are now, inside the skin: each bone with its muscles. | `joints: Mapping[str, tuple[float, float, float]] finite`, `StructureAttachmentMoveSpec.slide_m: float finite`, `StructureAttachmentMoveSpec.turn_deg: float finite`, `StructureBodySpec.passes: int >= 0`, `StructureFitSpec.clearance_m: Mapping[str, float] finite`, `StructureFitSpec.target_m: float > 0`, `StructureFitSpec.turn_deg: float > 0`, `StructureFitSpec.hinge_m: float > 0`, `StructureFitSpec.stride: int >= 1`, `StructureFitSpec.rounds: int >= 1`, `StructureFitSpec.iterations: int >= 0`, `StructureLayoutSpec.landmarks: Mapping[str, tuple[float, float, float]] finite`, `StructureLayoutSpec.ends: float finite`, `StructureLayoutSpec.falloff_m: float > 0`, `StructureLayoutSpec.touch_m: float >= 0`, `StructureLayoutSpec.limit_m: float >= 0`, `StructureLayoutSpec.joint_m: float >= 0` |
 
 ### `kata.algorithms.connect`
 
@@ -246,7 +260,7 @@ Bend, warp and re-pose meshes, lay parts on surfaces, stop clothes from clipping
 | `cage_bind` | step | Tie a detailed mesh to a simpler cage around it, so that `cage_deform` can move it with that cage. | `method: Literal['auto', 'tet', 'mvc', 'green', 'surface']`, `exterior: Literal['rigid', 'affine']` |
 | `cage_deform` | step | Move a detailed mesh with its simpler cage, as to take the result of a simulation over to the final mesh. | `gap: float >= 0 \| None`, `FoldPolicy.min_area_ratio: float finite`, `FoldPolicy.squashed: float finite` |
 | `deform` | step | Bend or reshape a mesh by a field from `deform_field`. Normals, morphs and the rest shape come along. | `gap: float >= 0 \| None`, `FoldPolicy.min_area_ratio: float finite`, `FoldPolicy.squashed: float finite` |
-| `deform_field` | step | Describe a soft deformation, as moving or turning a few handles with falloff, for `deform` to apply to any part. | `controls: Mapping[str, float] finite \| None` |
+| `deform_field` | step | Describe a soft deformation, as moving or turning a few handles with falloff, for `deform` to apply to any part. | `controls: Mapping[str, float] finite \| None`, `FieldControl.range: tuple[float, float] finite`, `FieldControlSet.gap: float >= 0`, `FieldControlSet.tolerance: float >= 0`, `FieldTerm.falloff: tuple[float, float] >= 0`, `FieldTerm.shape: tuple[float, float, float] finite`, `FieldTerm.pivot: tuple[float, float, float] finite`, `FieldTerm.move: tuple[float, float, float] finite`, `FieldTerm.scale: tuple[float, float, float] finite`, `FoldPolicy.min_area_ratio: float finite`, `FoldPolicy.squashed: float finite` |
 | `deform_residual` | step | Add the rest of a deformation to a part that already follows its supports, without applying it twice. | `gap: float >= 0 \| None`, `FoldPolicy.min_area_ratio: float finite`, `FoldPolicy.squashed: float finite` |
 | `deform_skeleton` | step | Refit the bones after a mesh was reshaped: move them along with the body they belong to. | `tolerance: float >= 0` |
 | `displace` | step | Move every point of a mesh by an array of offsets in meters that you have worked out yourself. | `transport: Literal['surface', 'vertex']`, `gap: float >= 0 \| None`, `FoldPolicy.min_area_ratio: float finite`, `FoldPolicy.squashed: float finite` |
@@ -349,7 +363,7 @@ Combine, cut, mirror, weld, name and check meshes; find crossings, holes and loo
 | `seam_sync` | step | Close the gap or step where two parts meet, as at a neck or wrist, by moving only one of them to the other. | `position_blend: float [0, 1]`, `transition_rings: int >= 0`, `max_distance_m: float >= 0` |
 | `set_deliver` | step | Leave a part out of exported files, such as a helper mesh (`False`), or mark it as finished (`True`). | — |
 | `set_landmarks` | step | Name places on a mesh, such as the chin or the tip of the nose, by point ID, name or nearest position. | — |
-| `sheets` | step | Turn grids of points that you computed into one mesh. | — |
+| `sheets` | step | Build a sheet or ribbon mesh from named curves, rails, sections or point grids. | `SheetGrid.count: int >= 2` |
 | `stitch_seam` | step | Weld a part onto another along their open edges, as a hand to an arm, with matching normals, weights, UVs. | `align: Literal['similarity', 'rigid', 'none']`, `mode: Literal['weld', 'keep_split']`, `balance: float [0, 1]`, `normal_mode: Literal['average', 'host', 'part']`, `skin_mode: Literal['blend', 'host', 'part']`, `transition_rings: int >= 0` |
 | `symmetry_map` | query | Find the twin of each point on the other side of a mesh, and check whether the mesh is symmetric. | `axis: Literal['x', 'y', 'z']`, `center: float finite`, `tolerance_m: float > 0` |
 | `tag_region` | step | Name a group of faces or a line of edges (a region, like a vertex group), for later steps to take by name. | — |
@@ -427,7 +441,7 @@ Move points, smooth, symmetrize, keep morphs, save and replay detail. Import via
 | `place` | step | Apply point positions from a solver or a measurement: `result` holds the stable `id` and `position` of each. | — |
 | `set_stiffness` | step | Keep areas rigid, such as buttons or a collar, while the rest deforms: from 0 (free) to 1 (rigid). | `value: float [0, 1]`, `near_m: float >= 0`, `far_m: float > 0`, `mode: Literal['replace', 'max', 'min', 'add']` |
 | `symmetrize` | step | Make a mesh symmetric: both sides become the same, for positions, normals, morphs and the rest shape. | `axis: Literal['x', 'y', 'z']`, `center: float finite`, `source: Literal['average', 'positive', 'negative']`, `blend: float [0, 1]`, `tolerance_m: float > 0` |
-| `transform` | step | Scale, rotate or move a whole mesh by a 4 by 4 matrix (row-major, applied to column vectors). | — |
+| `transform` | step | Move up, turn or scale a whole mesh, as a head, hat or prop, about the model's origin, its center or a `pivot`. | `move_m: tuple[float, float, float] finite \| None`, `scale: (float \| tuple[float, float, float]) finite \| None` |
 
 ### `kata.algorithms.simulate`
 

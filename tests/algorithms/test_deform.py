@@ -215,13 +215,107 @@ def test_deform_geodesic_normals_morphs_rest_and_displace_points_match() -> None
     assert ambient[4, 2] > 0.09
 
 
+def _loose(places: np.ndarray) -> kata.Geometry:
+    return kata.Geometry(point={"id": np.arange(len(places), dtype=np.uint64), "position": places})
+
+
+def test_points_without_faces_move_as_those_of_a_mesh_do() -> None:
+    places = np.array([[0, 0, 0], [0.3, 0, 0], [0, 0.6, 0], [2, 0, 0]], dtype=np.float32)
+    term = {"at": {"point": [0, 0, 0]}, "extent": 1.0, "falloff": [0.0, 1.0], "move": [0, 0, 0.1]}
+    field, _ = deform.deform_field(terms=[term])
+    faced = kata.Geometry.polygons(places, [[0, 1, 2], [0, 3, 1]])
+    wanted = deform.deform(faced, field)[0].point["position"]
+    assert wanted[0, 2] == pytest.approx(0.1)
+    alone, report = deform.deform(_loose(places).replace(point={"rest": places}), field)
+    np.testing.assert_array_equal(alone.point["position"], wanted)
+    np.testing.assert_array_equal(alone.point["rest"], wanted)
+    assert report["warnings"] == []
+    # Beside faces as well: only the first three points belong to one.
+    beside = deform.deform(kata.Geometry.polygons(np.vstack([places, places]), [[0, 1, 2]]), field)[0]
+    np.testing.assert_array_equal(beside.point["position"], np.vstack([wanted, wanted]))
+    np.testing.assert_array_equal(deform.displace_points(places, field), wanted)
+    shifts = np.arange(12).reshape(4, 3) / 100
+    displaced = deform.displace(_loose(places), delta=shifts)[0]
+    np.testing.assert_allclose(displaced.point["position"], places + shifts, atol=1e-7)
+
+
+def test_points_without_faces_say_that_geodesic_terms_leave_them() -> None:
+    places = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0.2, 0.2, 0]], dtype=np.float32)
+    term = {"at": {"point": [0, 0, 0]}, "extent": 1.0, "falloff": [0.0, 1.0], "move": [0, 0, 0.1]}
+    field, _ = deform.deform_field(terms=[term])
+    g = kata.Geometry.polygons(places, [[0, 1, 2]]).replace(
+        point={"rest": places + np.array([0, 0, 0.01]), "morph/up": np.tile([0, 0, 0.02], (4, 1))}
+    )
+    moved, report = deform.deform(g, field, geodesic=True)
+    assert moved.point["position"][:, 2].tolist() == pytest.approx([0.1, 0, 0, 0])
+    assert moved.point["rest"][0, 2] > 0.1
+    for name in ("position", "rest", "morph/up"):
+        np.testing.assert_array_equal(moved.point[name][3], g.point[name][3], err_msg=name)
+    assert any("1 point(s) belong to no face" in warning for warning in report["warnings"])
+    whole, report = deform.deform(g, field, geodesic=True, rigid=True)
+    assert whole.point["position"][3, 2] > 0
+    assert not any("belong to no face" in warning for warning in report["warnings"])
+
+
+@pytest.mark.parametrize("update_rest", [False, True])
+@pytest.mark.parametrize("faced", [False, True])
+def test_every_tool_moves_a_point_of_no_face_once(faced: bool, update_rest: bool) -> None:  # noqa: FBT001
+    """It lies beside a point of the mesh where there is one, and goes as far."""
+    places = np.array([[0, 0, 0], [0.2, 0, 0], [0.2, 0.2, 0], [0, 0.2, 0], [0.2, 0.2, 0]], dtype=np.float32)
+    g = kata.Geometry.polygons(places, [[0, 1, 2, 3]], 4) if faced else _loose(places)
+    g = g.replace(point={"rest": places})
+    floor = kata.Geometry.polygons([[-1, -1, 0.003], [1, -1, 0.003], [1, 1, 0.003], [-1, 1, 0.003]], [[0, 1, 2, 3]], 4)
+    box = volume.enclosing_cage(floor.replace(point={"position": floor.point["position"] * [0.5, 0.5, 0]}))[0]
+    lifted = box.replace(point={"position": box.point["position"] + [0, 0, 0.003]})
+    binding = deform.cage_bind(g, box)[0]
+    moved = {
+        "clearance": deform.resolve_clearance(g, floor, clearance_m=0, smooth_iters=0, update_rest=update_rest)[0],
+        "cage": deform.cage_deform(g, binding, lifted, update_rest=update_rest)[0],
+        "bare cage": deform.cage_deform(g, binding, lifted, carry=False, update_rest=update_rest)[0],
+    }
+    for name, out in moved.items():
+        up = out.point["position"][:, 2]
+        np.testing.assert_allclose(up, 0.003, atol=1e-6, err_msg=name)
+        np.testing.assert_allclose(out.point["rest"][:, 2], up if update_rest else 0, atol=1e-6, err_msg=name)
+
+
+def test_points_without_faces_move_rigidly_together() -> None:
+    places = np.array([[0, 0, 0], [0.3, 0, 0], [0, 0.6, 0], [0, 0, 0.4]], dtype=np.float32)
+    turn = {"axis": [0, 0, 1], "degrees": 90}
+    term = {"at": {"point": [0, 0, 0]}, "extent": 9.0, "falloff": [1.0, 2.0], "turn": turn}
+    field, _ = deform.deform_field(terms=[term])
+    moved, _ = deform.deform(_loose(places), field, rigid=True)
+    np.testing.assert_allclose(moved.point["position"], places[:, [1, 0, 2]] * [-1, 1, 1], atol=1e-6)
+
+
+def test_a_loose_point_takes_its_morph_along_as_it_is() -> None:
+    places = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [5, 5, 5]], dtype=np.float32)
+    raised = np.full((4, 3), 0.1, dtype=np.float32)
+    g = kata.Geometry.polygons(places, [[0, 1, 2]]).replace(point={"morph/up": raised})
+    shifts = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 1]]
+    for out in (deform.displace(g, delta=shifts)[0], shape.offset(g, ids=[3], delta=[0, 0, 1], frame="world")[0]):
+        np.testing.assert_allclose(out.point["position"][3], [5, 5, 6])
+        np.testing.assert_allclose(out.point["morph/up"], raised, atol=1e-7)
+
+
+def test_a_field_takes_every_form_of_a_turn() -> None:
+    at = {"at": {"point": [0, 0, 0]}, "extent": 1.0, "falloff": [0.0, 1.0]}
+    turns = [{"axis": [0, 0, 2], "degrees": 30}, {"axis": "z", "degrees": 30}, {"z": 30}]
+    fields = [deform.deform_field(terms=[{**at, "turn": turn}])[0].value["terms"][0]["turn"] for turn in turns]
+    np.testing.assert_allclose(fields, [fields[0]] * 3, atol=1e-12)
+    controls = {"controls": {"lean": {"terms": [{**at, "turn": turns[2]}], "range": [0, 1], "unit": ""}}}
+    half, _ = deform.deform_field(controls={"lean": 0.5}, control_set=controls)
+    whole, _ = deform.deform_field(terms=[{**at, "turn": {"z": 15}}])
+    assert half.value["terms"][0]["turn"] == whole.value["terms"][0]["turn"]
+
+
 def test_rigid_fit_and_rigid_region_and_invalid_inputs() -> None:
     badge = kata.Geometry.polygons(
         [[0, 0, 0], [1, 0, 0], [0, 1, 0], [2, 0, 0], [3, 0, 0], [2, 1, 0]],
         [[0, 1, 2], [3, 4, 5]],
     ).replace(face={"region/plate": np.array([True, False])})
     field, _ = deform.deform_field(
-        terms=[{"at": {"point": [0, 0, 0]}, "extent": 5.0, "falloff": [1.0, 2.0], "scale": [1, 0, 0]}]
+        terms=[{"at": {"point": [0, 0, 0]}, "extent": 5.0, "falloff": [1.0, 2.0], "scale": [2, 1, 1]}]
     )
     partial, _ = deform.deform(badge, field, rigid_region="plate")
     p = partial.point["position"]
@@ -400,7 +494,7 @@ def _connected_chain(tmp_path: Path) -> tuple[kata.Library, kata.Character, dict
         "at": {"center": "bone"},
         "extent": 0.16,
         "falloff": [0.3, 1.0],
-        "scale": [0.25, 0.0, 0.15],
+        "scale": [1.25, 1.0, 1.15],
         "move": [0.01, 0.005, 0.0],
     }
     c = c.apply(deform.deform_field, "field/arm", id="field", terms=[term], bone=kata.At("B", "follow.S"))
@@ -470,7 +564,7 @@ def test_slice_q2_connected_chain_moves_once_rotates_residual_revises_and_rebuil
     )
 
     # 3. Single revise on the shared deform_field updates all three parts consistently.
-    stronger = term | {"scale": [0.4, 0.0, 0.2], "move": [0.02, 0.0, 0.0]}
+    stronger = term | {"scale": [1.4, 1.0, 1.2], "move": [0.02, 0.0, 0.0]}
     revised = c.revise("field", terms=[stronger])
     expected_steps = {"field", "deform.B", "follow.M", "hand.M", "deform.M", "follow.S", "deform.S"}
     assert set(revised.receipt.recomputed) == expected_steps
@@ -2400,3 +2494,64 @@ def test_mirror_refuses_inexact_hard_pins_on_boundaries_and_seams(mode: str, *, 
         deform.surface_relax(asymmetric, target, mirror=True, **options)
     plain, _ = deform.surface_relax(asymmetric, target, **options)
     np.testing.assert_array_equal(plain.point["position"][pin], pos[pin])
+
+
+def test_deform_field_scale_is_a_multiplier_and_falloff_is_documented() -> None:
+    tri = kata.Geometry.polygons([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]], [0, 1, 2])
+    term = {"at": {"point": [0, 0, 0]}, "extent": 5.0, "falloff": [0.5, 1.0], "scale": [1.5, 1.0, 1.0]}
+    field, _ = deform.deform_field(terms=[term])
+    assert field.value["terms"][0]["scale"] == pytest.approx((1.5, 1.0, 1.0))
+    moved, _ = deform.deform(tri, field)
+    np.testing.assert_allclose(moved.point["position"], [[1.5, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]], atol=1e-6)
+
+    control_set = {"controls": {"widen": {"unit": "", "range": [0.0, 1.0], "terms": [term]}}}
+    half, _ = deform.deform_field(controls={"widen": 0.5}, control_set=control_set)
+    assert half.value["terms"][0]["scale"] == pytest.approx((1.25, 1.0, 1.0))
+    zero, _ = deform.deform_field(controls={"widen": 0.0}, control_set=control_set)
+    assert zero.value["terms"] == ()
+
+    assert "falloff" in kata.spec("deform_field")["doc"]
+    assert "scale" in kata.spec("deform_field")["doc"]
+    assert '"falloff": [1.0, 2.0]' not in kata.spec("deform")["doc"]
+    assert '"falloff": [1.0, 2.0]' not in kata.spec("deform_residual")["doc"]
+
+
+def test_deform_skeleton_warns_on_unskinned_mesh() -> None:
+    skel = _skeleton_two_joints()
+    mesh = kata.Geometry.polygons([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]], [0, 1, 2])
+    after = mesh.replace(point={"position": mesh.point["position"] + [0.0, 0.5, 0.0]})
+    moved, report = deform.deform_skeleton(skel, mesh, after)
+    np.testing.assert_array_equal(moved.joint["translation"], skel.joint["translation"])
+    assert report["moved"] == {}
+    assert any("skin weights" in w for w in report["warnings"])
+
+
+def test_deform_field_and_surface_relax_expose_typeddict_schemas() -> None:
+    field_spec = registered("deform_field").spec
+    field_schemas = field_spec["schemas"]
+    assert {
+        "FieldTerm",
+        "FieldPoint",
+        "FieldFrame",
+        "FieldAlong",
+        "FieldControl",
+        "FieldControlSet",
+        "Turn",
+        "EulerTurn",
+    } <= set(field_schemas)
+    assert field_schemas["FieldTerm"]["at"]["required"] is True
+    assert field_schemas["FieldTerm"]["extent"]["required"] is True
+    assert field_schemas["FieldTerm"]["falloff"]["required"] is True
+    assert field_schemas["FieldTerm"]["scale"]["required"] is False
+    assert field_schemas["FieldControlSet"]["controls"]["required"] is True
+    assert "from" in field_schemas["FieldAlong"]
+
+    tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    with pytest.raises(ValueError, match=r"landmark.*\[ref, name\]"):
+        deform.deform_field(terms=[{"at": {"landmark": "nose"}, "extent": 1.0, "falloff": [0.0, 1.0]}], face=tri)
+    with pytest.raises(ValueError, match=r"region.*\[ref, region\]"):
+        deform.deform_field(terms=[{"at": {"region": "patch"}, "extent": 1.0, "falloff": [0.0, 1.0]}], face=tri)
+
+    relax_schemas = registered("surface_relax").spec["schemas"]
+    assert {"PlaneSlideSpec", "CurveSlideSpec", "TargetRegionSlideSpec"} <= set(relax_schemas)
+    assert relax_schemas["TargetRegionSlideSpec"]["target_region"]["required"] is True

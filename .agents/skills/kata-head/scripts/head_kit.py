@@ -126,15 +126,14 @@ def reference(file: str | Path | Model, skin: Choice, *, neck: float = 0.045) ->
     if len(kept) > 1:
         whole, _ = mesh.combine(**kept, tag_parts=False, weld_tolerance_m=2e-5, validate_seams=False)
     whole, _ = surface.round_facets(whole)
-    move = [[1, 0, 0, 0], [0, 1, 0, CHIN[1] - chin[1]], [0, 0, 1, CHIN[2] - chin[2]], [0, 0, 0, 1]]
-    placed: kata.Geometry = shape.transform(whole, matrix=move)
+    move = [0.0, float(CHIN[1] - chin[1]), float(CHIN[2] - chin[2])]
+    placed: kata.Geometry = shape.transform(whole, move_m=move)
     return placed.replace(whole={"moved": move})
 
 
 def dress(file: str | Path | Model, ref: kata.Geometry, begins: str = "part/hair") -> dict[str, kata.Geometry]:
     """What the reference wears, {part: geometry} for all parts whose name begins so, moved as `ref` was."""
-    move = [[float(v) for v in row] for row in ref.whole["moved"]]
-    return {k: shape.transform(g, matrix=move) for k, g in load(file).items() if k.startswith(begins)}
+    return {k: shape.transform(g, move_m=ref.whole["moved"]) for k, g in load(file).items() if k.startswith(begins)}
 
 
 # ---- look

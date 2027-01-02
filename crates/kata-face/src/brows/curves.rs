@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 
 use glam::Vec3;
 use kata_kernel::spec::point;
-use kata_lib::project::Projector;
+use kata_lib::{curve::to_f32, project::Projector};
 use kata_model::{Attribute, Carry, Level, Mesh, Values, bounds, insert_column};
 
 use crate::{Error, eyes::opening::SIDES, input};
@@ -57,7 +57,39 @@ pub fn pins(face: &Mesh) -> BTreeSet<usize> {
     vertices
 }
 
-fn region(face: &Mesh, name: &str) -> Result<Vec<usize>, Error> {
+pub fn midline_x(face: &Mesh) -> f32 {
+    let mut sum = 0.0_f64;
+    let mut count = 0_u32;
+    for (left, right) in [
+        ("brow.L.inner", "brow.R.inner"),
+        ("brow.L.outer", "brow.R.outer"),
+        ("eye.L.inner", "eye.R.inner"),
+        ("eye.L.outer", "eye.R.outer"),
+    ] {
+        if let (Some(l), Some(r)) = (mark(face, left), mark(face, right)) {
+            sum += f64::midpoint(f64::from(l.x), f64::from(r.x));
+            count += 1;
+        }
+    }
+    if count > 0 {
+        return to_f32(sum / f64::from(count));
+    }
+    for (left, right) in [("brow.L", "brow.R"), ("eye.L.upper", "eye.R.upper")] {
+        let (l_edges, r_edges) = (edges(face, left), edges(face, right));
+        if !l_edges.is_empty() && !r_edges.is_empty() {
+            let mean_x = |pairs: &[[usize; 2]]| -> f64 {
+                let verts: BTreeSet<usize> = pairs.iter().flatten().copied().collect();
+                let n = u32::try_from(verts.len()).expect("edge vertex count");
+                verts.iter().map(|&v| f64::from(face.positions[v][0])).sum::<f64>() / f64::from(n)
+            };
+            return to_f32(f64::midpoint(mean_x(&l_edges), mean_x(&r_edges)));
+        }
+    }
+    let [min, max] = bounds(face.positions.iter().copied());
+    f32::midpoint(min[0], max[0])
+}
+
+fn region(face: &Mesh, name: &str, mid_x: f32) -> Result<Vec<usize>, Error> {
     let pairs = edges(face, name);
     let mut neighbors: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for &[a, b] in &pairs {
@@ -69,7 +101,11 @@ fn region(face: &Mesh, name: &str) -> Result<Vec<usize>, Error> {
         .filter(|(_, row)| row.len() == 1)
         .map(|(&v, _)| v)
         .collect();
-    ends.sort_by(|&a, &b| face.positions[a][0].abs().total_cmp(&face.positions[b][0].abs()));
+    ends.sort_by(|&a, &b| {
+        (face.positions[a][0] - mid_x)
+            .abs()
+            .total_cmp(&(face.positions[b][0] - mid_x).abs())
+    });
     let [start, end] = ends[..] else {
         return Err(input(format!(
             "give {name}.inner, .mid and .outer landmarks, an open region/{name} edge chain or a rest line"
@@ -95,7 +131,13 @@ fn region(face: &Mesh, name: &str) -> Result<Vec<usize>, Error> {
     Ok(chain)
 }
 
-fn project(face: &Mesh, surface: &Projector, points: &[Vec<f32>], mirror: bool) -> Result<Vec<Vec3>, Error> {
+fn project(
+    face: &Mesh,
+    surface: &Projector,
+    points: &[Vec<f32>],
+    mirror: bool,
+    mid_x: f32,
+) -> Result<Vec<Vec3>, Error> {
     let [min, max] = bounds(face.positions.iter().copied());
     let front = max[2] + Vec3::from(min).distance(max.into());
     points
@@ -112,7 +154,7 @@ fn project(face: &Mesh, surface: &Projector, points: &[Vec<f32>], mirror: bool) 
                 _ => return Err(input("brow rest points need [x, y] or [x, y, z]")),
             };
             if mirror {
-                v.x = -v.x;
+                v.x = 2.0f32.mul_add(mid_x, -v.x);
             }
             Ok(v)
         })
@@ -195,9 +237,10 @@ pub fn resolve(face: &Mesh, surface: &Projector, side: &'static str, lines: &Lin
         .iter()
         .map(|k| mark(face, &format!("{name}.{k}")))
         .collect();
+    let mid_x = midline_x(face);
     let (line, chain) = if explicit.is_some() || marks.is_some() {
         let line = if let Some(points) = explicit {
-            project(face, surface, points, side == "R" && !lines.contains_key(&key))?
+            project(face, surface, points, side == "R" && !lines.contains_key(&key), mid_x)?
         } else {
             marks.expect("three marks")
         };
@@ -207,7 +250,7 @@ pub fn resolve(face: &Mesh, surface: &Projector, side: &'static str, lines: &Lin
         let chain = trace(face, &line)?;
         (line, chain)
     } else {
-        let chain = region(face, &name)?;
+        let chain = region(face, &name, mid_x)?;
         (chain.iter().map(|&v| face.positions[v].into()).collect(), chain)
     };
     let width = line[0].distance(line[line.len() - 1]);

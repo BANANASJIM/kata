@@ -3834,3 +3834,85 @@ def test_find_lines_tells_which_lines_go_round_a_place() -> None:
     assert mesh.find_lines(g, near="ring1.L")[0]["name"] == "ring1.L"
     assert [line["name"] for line in mesh.find_lines(g, closed=False)] == ["seam"]
     assert [line["name"] for line in mesh.find_lines(g, names="*.L")] == [f"ring{y}.L" for y in range(4)]
+
+
+def test_sheets_replay_named_curves_in_both_directions(tmp_path: Path) -> None:
+    paths = {"start": [[0, 0, 0], [0, 2, 0]], "end": [[1, 0, 0], [1, 2, 0]]}
+    curves = [line["curve"] for line in surface.curve_fit(paths).values()]
+    a, _ = mesh.sheets({"patch": {"rails": curves, "count": 3}})
+    b, _ = mesh.sheets({"patch": {"sections": curves, "count": 3}})
+    np.testing.assert_allclose(
+        a.point["position"].reshape(3, 2, 3), b.point["position"].reshape(2, 3, 3).transpose(1, 0, 2)
+    )
+    assert len(a.face["id"]) == 4
+    with pytest.raises(ValueError, match="just one"):
+        mesh.sheets({"patch": {"rails": curves, "rows": list(paths.values()), "count": 3}})
+    with pytest.raises(ValueError, match=r"patch.*count"):
+        mesh.sheets({"patch": {"rails": curves, "count": 1}})
+
+    # The same rails can wrap around a tapered tube at a different resolution.
+    x = np.array([0.0, 0.03, 0.06])
+    radius = np.array([0.01, 0.009, 0.004])
+    sections = {
+        f"rail{i}": np.column_stack([x, radius * np.cos(t), radius * np.sin(t)])
+        for i, t in enumerate(np.arange(8) * np.pi / 4)
+    }
+    lines = [v["curve"] for v in surface.curve_fit(sections).values()]
+    lib = kata.Library(tmp_path / "lib")
+    grid = {"rails": lines, "closed": True, "count": 5}
+    c = kata.Character(lib).apply(mesh.sheets, "part", id="draw", grids={"tube": grid})
+    kata.save(c, tmp_path / "tube", cache="none")
+    fresh = kata.open(tmp_path / "tube", lib)
+    finer = fresh.revise("draw", grids={"tube": {**grid, "count": 9}})
+    for item, count in ((fresh, 5), (finer, 9)):
+        g = item["part"]
+        assert isinstance(g, kata.Geometry)
+        assert len(g.point["id"]) == count * len(lines)
+        assert len(mesh.boundary_loops(g)) == 2
+
+
+def test_sheets_closed_sections_infer_the_seam_and_reject_mixed_curves() -> None:
+    a = np.arange(12) * np.pi / 6
+    circle = np.column_stack((np.cos(a), np.sin(a), np.zeros_like(a)))
+    bottom = surface.curve_fit(circle, "bottom", closed=True)
+    top = surface.curve_fit(np.add(circle, [0, 0, 1]), "top", closed=True)["curve"]
+    count: Any = np.int64(12)
+    tube, _ = mesh.sheets({"wall": {"sections": [bottom, top], "count": count}})
+    assert len(mesh.boundary_loops(tube)) == 2
+    assert len(tube.face["id"]) == 2 * count
+    sealed, _ = mesh.sheets({"wall": {"sections": [bottom, top], "count": 12, "cap_ends": True}})
+    assert not mesh.boundary_loops(sealed)
+    line = surface.curve_fit([[0, 0, 0], [1, 0, 0]], "line")
+    with pytest.raises(ValueError, match=r"wall.*sections\[1\].*open"):
+        mesh.sheets({"wall": {"sections": [bottom, line], "count": 12}})
+    with pytest.raises(ValueError, match=r"wall.*rails\[0\].*sections"):
+        mesh.sheets({"wall": {"rails": [bottom, top], "count": 12}})
+    with pytest.raises(ValueError, match=r"wall.*closed"):
+        mesh.sheets({"wall": {"sections": [bottom, top], "count": 12, "closed": False}})
+
+
+def test_sheets_taper_and_reversed_rail_warning() -> None:
+    upper = surface.curve_fit(np.array([[0, 0, 0], [0.5, 0.2, 0], [1, 0, 0]]), "upper")
+    lower = surface.curve_fit(np.array([[0, 0, 0], [0.5, -0.2, 0], [1, 0, 0]]), "lower")
+    patch, report = mesh.sheets({"leaf": {"rails": [lower, upper], "count": 11}})
+    assert not report.get("warnings")
+    assert len(patch.point["id"]) == 20
+    assert len(mesh.boundary_loops(patch)) == 1
+    assert not len(mesh.intersecting_faces(patch)["crossing"])
+    back = surface.curve_fit([[1, 1, 0], [0, 1, 0]], "back")
+    _, report = mesh.sheets({"leaf": {"rails": [lower, back], "count": 11}})
+    assert "leaf" in report["warnings"][0]
+    assert "rails[1]" in report["warnings"][0]
+
+
+def test_sheets_sample_each_length_independently_and_identify_bad_input() -> None:
+    short = surface.curve_fit([[0, 0, 0], [0, 1, 0]], "short")
+    long = surface.curve_fit([[1, 0, 0], [1, 2, 0]], "long")
+    g, _ = mesh.sheets({"pair": {"rails": [short, long], "count": 3}})
+    np.testing.assert_allclose(g.point["position"].reshape(3, 2, 3)[1], np.array([[0, 0.5, 0], [1, 1, 0]]))
+    with pytest.raises(ValueError, match=r"pair.*rails\[1\]"):
+        mesh.sheets({"pair": {"rails": [short, {"order": ["a", "b"], "controls": {}}], "count": 3}})
+    with pytest.raises(ValueError, match="sample count"):
+        mesh.sheets({"pair": {"rails": [short, long]}})
+    with pytest.raises(ValueError, match="lift"):
+        mesh.sheets({"pair": {"rails": [short, long], "count": 4, "states": {"lift": np.zeros((3, 2, 3))}}})

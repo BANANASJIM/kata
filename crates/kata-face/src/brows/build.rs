@@ -90,7 +90,7 @@ struct Field {
 }
 
 impl Field {
-    fn new(skin: &Skin<'_>, ridge: &Ridge, design: &Design) -> Self {
+    fn new(skin: &Skin<'_>, ridge: &Ridge, mid_x: f32, design: &Design) -> Self {
         let start = ridge.line[0];
         let axis = ridge.line[ridge.line.len() - 1] - start;
         let weights = skin.weights(&ridge.chain, design.spread * ridge.width);
@@ -101,8 +101,8 @@ impl Field {
             .map(|(w, &p)| {
                 let t = ((Vec3::from(p) - start).dot(axis) / axis.length_squared()).clamp(0., 1.);
                 // Partition the bridge continuously so both brows can pull on the glabella.
-                let span = f64::from(start.x.abs());
-                let share = smoothstep(-span, span, f64::from(sign * p[0]));
+                let span = f64::from((start.x - mid_x).abs());
+                let share = smoothstep(-span, span, f64::from(sign * (p[0] - mid_x)));
                 (t, w * ridge.width * to_f32(share))
             })
             .collect();
@@ -312,18 +312,22 @@ pub fn rig(
     let mut warnings = Vec::new();
     let mut fields = Vec::new();
     let mut targets = BTreeMap::new();
-    let mut ridges = Vec::new();
     let surface = Projector::new(&face, None).map_err(input)?;
     let skin = Skin::new(&face);
-    for (side, _) in SIDES {
-        let ridge = curves::resolve(&face, &surface, side, &state.lines)?;
+    let ridges: Vec<_> = SIDES
+        .iter()
+        .map(|&(side, _)| curves::resolve(&face, &surface, side, &state.lines))
+        .collect::<Result<_, _>>()?;
+    let mid_x = f32::midpoint(ridges[0].line[0].x, ridges[1].line[0].x);
+    for ridge in &ridges {
+        let side = ridge.side;
         told.insert(
             format!("rest.{side}"),
             ridge.line.iter().map(Vec3::to_array).collect::<Vec<_>>(),
         );
-        fields.push(Field::new(&skin, &ridge, &d));
+        fields.push(Field::new(&skin, ridge, mid_x, &d));
         if cheek_lift {
-            if let Some(delta) = skin.cheek(&ridge, &d) {
+            if let Some(delta) = skin.cheek(ridge, &d) {
                 targets.insert(format!("cheek.squint.{side}"), delta);
             } else {
                 warnings.push(format!(
@@ -331,7 +335,6 @@ pub fn rig(
                 ));
             }
         }
-        ridges.push(ridge);
     }
     if let (Some(left), Some(right)) = (targets.get("cheek.squint.L"), targets.get("cheek.squint.R")) {
         targets.insert(

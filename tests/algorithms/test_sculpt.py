@@ -1440,3 +1440,25 @@ def test_soft_select_geodesic_preserves_bilateral_symmetry_on_quad_cage() -> Non
             mirror=True,
         )
         _assert_bilateral_weights(sel, nx, ny)
+
+
+def test_stroke_truncates_curve_name_error_and_suggests_close_matches() -> None:
+    tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    n_lines = 234
+    pts = np.array([[i * 0.01, 0.0, 0.0] for i in range(n_lines + 1)], dtype=np.float32)
+    edges = np.array([[i, i + 1] for i in range(n_lines)], dtype=np.uint32)
+    edge_cols: dict[str, Any] = {"point": edges}
+    for i in range(n_lines):
+        mask = np.zeros(n_lines, dtype=bool)
+        mask[i] = True
+        edge_cols[f"region/line_{i:03d}.L"] = mask
+    many_lines = kata.Geometry(point={"id": np.arange(n_lines + 1, dtype=np.uint64), "position": pts}, edge=edge_cols)
+
+    with pytest.raises(ValueError, match=r"curve_name.*234 total.*did you mean.*line_042\.L") as caught:
+        sculpt.stroke(tri, curve=many_lines, curve_name="line_042.R", radius_m=0.1)
+    assert len(str(caught.value)) < 400
+    assert "?;" not in str(caught.value)
+
+    with pytest.raises(ValueError, match=r"curve_name.*234 total") as missing:
+        sculpt.stroke(tri, curve=many_lines, radius_m=0.1)
+    assert len(str(missing.value)) < 400
