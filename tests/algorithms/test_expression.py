@@ -280,3 +280,17 @@ def test_mix_forwards_turn_deg_and_rejects_conflicts() -> None:
 
     plain, _ = expression_mix(mouth["expressions"])
     assert "turn_deg" not in plain.arrays
+
+
+def test_expression_check_rejects_unknown_slot() -> None:
+    face = _face().replace(point={"morph/expression.up": np.zeros((3, 3), dtype=np.float32)})
+    poses, _ = expression_mix(
+        binds={"up": {"morphs": [{"slot": "missing_slot", "morph": "expression.up", "weight": 1}]}}
+    )
+    with pytest.raises(ValueError, match="missing_slot"):
+        expression_check({"face": face}, poses, standard={})
+
+    # Missing morph on an existing slot is still reported in missing.
+    absent_morph, _ = expression_mix(binds={"up": {"morphs": [{"slot": "face", "morph": "nope", "weight": 1}]}})
+    audit = expression_check({"face": face}, absent_morph, standard={})
+    assert audit["missing"] == ["up"]
