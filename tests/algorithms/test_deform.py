@@ -2047,7 +2047,7 @@ def test_surface_relax_validation_weights_and_recipe_cold_replay(tmp_path: Path)
             plane,
             slides=[{"ids": [305], "curve": [[True, False, False], [False, True, False]]}],
         )
-    with pytest.raises(ValueError, match="exactly one"):
+    with pytest.raises(ValueError, match="needs 'plane' or 'curve' or 'target_region'"):
         deform.surface_relax(grid, plane, slides=[{"ids": [305]}])
     with pytest.raises(ValueError, match="multiple slide"):
         deform.surface_relax(

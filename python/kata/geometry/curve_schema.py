@@ -6,12 +6,35 @@ from typing import Any, Required, TypedDict
 import numpy as np
 
 from kata.core import packing, selection
+from kata.core.fields import no_key
 from kata.core.value import Data, Geometry
 from kata.kernels import native
 from kata.kernels.camera import finite_number, positive_number
 
 _MIN_LINE_POINTS = 2
 _TOLERANCES = ("tolerance_m", "normal_tolerance_deg")
+_SETTINGS = ("curve", "points", "start", "fold", "at", "normals", *_TOLERANCES)
+
+
+class CurveSpec(TypedDict, total=False):
+    """A smooth curve through named `controls` in the `order` they have, or a row of straight lines if `linear`."""
+
+    order: Required[Sequence[str]]
+    controls: Required[Mapping[str, Sequence[float]]]
+    tangents: Sequence[Sequence[float]] | None
+    closed: bool
+    linear: bool
+
+
+class CurveFit(TypedDict, total=False):
+    """A line as `curve_fit` and `curve_trace` return it, with the places `t` of the points it was fitted to."""
+
+    curve: Required[CurveSpec]
+    t: Sequence[float]
+    rms_m: float
+    max_m: float
+    worst: int
+    warnings: Sequence[str]
 
 
 class GuidePath(TypedDict, total=False):
@@ -41,7 +64,7 @@ def _named(values: Any, label: str) -> Mapping[str, Any]:
 def _guide_path(raw: Any, position: Callable[[Any], list[float]], label: str) -> dict[str, Any]:
     path = dict(_named(raw, label))
     if unknown := path.keys() - GuidePath.__annotations__.keys():
-        message = f"{label} has no curve setting {next(iter(unknown))!r}"
+        message = f"{label} {no_key(next(iter(unknown)), GuidePath.__annotations__)}"
         raise ValueError(message)
     order = path.get("order")
     if not isinstance(order, (tuple, list)) or not all(isinstance(key, str) for key in order):
@@ -60,8 +83,8 @@ def _guide_path(raw: Any, position: Callable[[Any], list[float]], label: str) ->
 
 
 def _check_spec(spec: Mapping[str, Any], label: str) -> None:
-    if unknown := spec.keys() - {"curve", "points", "start", "fold", "at", "normals", *_TOLERANCES}:
-        message = f"{label} has no setting {next(iter(unknown))!r}"
+    if unknown := spec.keys() - set(_SETTINGS):
+        message = f"{label} {no_key(next(iter(unknown)), _SETTINGS)}"
         raise ValueError(message)
     if ("curve" in spec) == ("points" in spec):
         message = f"{label} needs exactly one of 'curve' or 'points'"

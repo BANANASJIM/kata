@@ -154,19 +154,19 @@ def test_a_bind_without_a_slot_moves_every_part_that_has_the_morph() -> None:
 
 
 def test_expression_mix_reports_actionable_schema_errors() -> None:
-    with pytest.raises(ValueError, match=r"missing required key\(s\) \['weight'\]"):
+    with pytest.raises(ValueError, match=r"binds\.up\.morphs\[0\].* needs 'weight'"):
         expression_mix(binds={"up": {"morphs": [{"morph": "smile"}]}})
-    with pytest.raises(ValueError, match=r"missing required key\(s\) \['morph'\]"):
+    with pytest.raises(ValueError, match="needs 'morph'"):
         expression_mix(binds={"up": {"morphs": [{"weight": 1.0}]}})
-    with pytest.raises(ValueError, match=r"missing required key\(s\) \['axis'\]"):
+    with pytest.raises(ValueError, match="needs 'axis'"):
         expression_mix(binds={"up": {"morphs": [], "joints": {"jaw": {"degrees": 15.0}}}})
-    with pytest.raises(ValueError, match=r"missing required key\(s\) \['degrees'\]"):
+    with pytest.raises(ValueError, match="needs 'degrees'"):
         expression_mix(binds={"up": {"morphs": [], "joints": {"jaw": {"axis": [1, 0, 0]}}}})
-    with pytest.raises(TypeError, match="must be a mapping"):
+    with pytest.raises(TypeError, match="is a mapping with morph, weight"):
         expression_mix(binds={"up": {"morphs": ["not_a_mapping"]}})
-    with pytest.raises(TypeError, match="must be a mapping"):
+    with pytest.raises(TypeError, match="is a mapping with axis, degrees"):
         expression_mix(binds={"up": {"morphs": [], "joints": {"jaw": [1, 0, 0]}}})
-    with pytest.raises(TypeError, match="must be a mapping"):
+    with pytest.raises(TypeError, match="is a mapping with morphs, joints"):
         expression_mix(binds={"up": ["not_a_mapping"]})
     with pytest.raises(TypeError, match="must be a sequence"):
         expression_mix(binds={"up": {"morphs": "smile"}})

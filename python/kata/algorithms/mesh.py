@@ -21,7 +21,7 @@ from kata.core.arguments import (
     UnitInterval,
 )
 from kata.core.value import Data, Geometry, Skeleton, require_geometry
-from kata.geometry import inspection, transfer
+from kata.geometry import curve_schema, inspection, transfer
 from kata.kernels import native
 from kata.kernels import symmetry as symmetry_kernel
 from kata.kernels.mesh import assemble as mesh_assemble
@@ -174,8 +174,8 @@ class SheetGrid(TypedDict, total=False):
     """One sheet patch with explicit rows or an ordered set of shape curves."""
 
     rows: ArrayLike
-    rails: Sequence[Mapping[str, Any]]
-    sections: Sequence[Mapping[str, Any]]
+    rails: Sequence[curve_schema.CurveSpec | curve_schema.CurveFit | Mapping[str, Any]]
+    sections: Sequence[curve_schema.CurveSpec | curve_schema.CurveFit | Mapping[str, Any]]
     count: Annotated[int, Range(ge=2)]
     closed: bool
     cap_ends: bool
@@ -188,10 +188,7 @@ class SheetGrid(TypedDict, total=False):
 
 
 def _sheet_line(item: Mapping[str, Any], count: int, label: str, *, rail: bool) -> tuple[list[Any], bool]:
-    curve = item.get("curve", item) if isinstance(item, Mapping) else None
-    if not isinstance(curve, Mapping):
-        msg = f"{label} needs a curve or a curve_fit result"
-        raise TypeError(msg)
+    curve = item.get("curve", item)
     closed = bool(curve.get("closed", False))
     if rail and closed:
         msg = f"{label} is closed. Use sections for closed curves, or open rails with closed=True around the strip"

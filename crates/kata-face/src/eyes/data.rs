@@ -402,14 +402,6 @@ impl Data {
         match given {
             None | Some(Value::Null) => {}
             Some(patch @ Value::Object(own)) => {
-                if let Some(key) = own.keys().find(|key| !self.design.contains_key(*key)) {
-                    let known: Vec<_> = self.design.keys().map(String::as_str).collect();
-                    return Err(input(format!(
-                        "design has no {key}. Lids are lines in lids of eye_rig; lashes, eyeliner, crease and brow are \
-                         strokes of layer_strip. The keys of design are {}",
-                        known.join(", ")
-                    )));
-                }
                 // Parts of the caller's own take the place of the generated white.
                 if own.get("support").is_some_and(Value::is_object) && !own.contains_key("anatomy") {
                     merged["anatomy"] = Value::Null;
@@ -420,7 +412,15 @@ impl Data {
             }
             Some(_) => return Err(input("design is an object of eye dimensions")),
         }
-        let design: Design = crate::typed("design", &merged)?;
+        let design: Design = crate::typed("design", &merged).map_err(|error| {
+            let text = error.to_string();
+            if !text.contains("unknown field") {
+                return error;
+            }
+            input(format!(
+                "{text}. Lids are lines in lids of eye_rig; lashes, eyeliner, crease and brow are strokes of layer_strip"
+            ))
+        })?;
         if let Some(own) = &design.support {
             if design.anatomy.is_some() {
                 return Err(input(

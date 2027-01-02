@@ -114,7 +114,7 @@ def test_material_from_mtlx_and_material_set_override_and_validation(tmp_path: P
     ("value", "error", "match"),
     [
         (0.1, TypeError, "must be a mapping"),
-        ({"softness": 0.1}, ValueError, "unknown keys"),
+        ({"softness": 0.1}, ValueError, "has no key 'softness'"),
         ({"width": "0.1"}, TypeError, "real number"),
         ({"width": True}, TypeError, "real number"),
         ({"width": None}, TypeError, "real number"),
@@ -187,7 +187,7 @@ def test_material_set_generic_draw_validation() -> None:
     for bad_type in (None, True, "0.5"):
         with pytest.raises(TypeError, match=r"overlay\.opacity"):
             shading.material_set(draw=overlay(bad_type))
-    with pytest.raises(ValueError, match="unknown keys"):
+    with pytest.raises(ValueError, match="has no key"):
         shading.material_set(draw={"stencil": {"opacity": 0.5}})
     assert shading.material_set(draw=overlay(0.45)).value["draw"] == overlay(0.45)
 

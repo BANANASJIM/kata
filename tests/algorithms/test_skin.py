@@ -29,7 +29,8 @@ def test_influence_limits_follow_the_weight_format() -> None:
 
 def test_skin_fit_checks_strain_fields_before_running_the_solver() -> None:
     assert registered("skin_fit").spec["schemas"]["SkinBending"]["normal_weight"]["range"] == ">= 0"
-    settings: dict[str, Any] = {"strain": {"bending": {"normal_weight": -1}}}
+    strain = {"length_m": 0.1, "ceiling_m": 0.1, "target": 1, "ratio": (1, 1), "passes": [1]}
+    settings: dict[str, Any] = {"strain": {**strain, "bending": {"length_m": 0.1, "normal_weight": -1}}}
     with pytest.raises(ValueError, match=r"strain.bending.normal_weight.*skin_fit.*>= 0"):
         skin.skin_fit(sheet(), skeleton(), joints=["tip"], **settings)
 
@@ -1926,7 +1927,7 @@ def test_a_wide_blend_falls_over_a_width_and_up_to_points_that_have_none() -> No
     with pytest.raises(ValueError, match="lies past the line"):
         skin.bind_lines(g, s, lines={"hand": {"all_past": "r8", "none_at": "r10"}})
     wrong: Any = {"hand": {"all_past": "r8", "width": 4.0}}
-    with pytest.raises(ValueError, match="unknown fields"):
+    with pytest.raises(ValueError, match="has no key 'width'; did you mean 'widths'"):
         skin.bind_lines(g, s, lines=wrong)
 
 
@@ -1948,7 +1949,7 @@ def test_a_wide_blend_says_what_is_wrong() -> None:
     _, report = skin.bind_lines(g, far, lines={"fore": "r2", "other": {"all_past": "r8", "widths": 1.0}})
     assert any("other: its line r8 does not go round its bone" in told for told in report["warnings"])
     missing: Any = {"hand": {"widths": 1.0}}
-    with pytest.raises(ValueError, match="without all_past"):
+    with pytest.raises(ValueError, match="needs 'all_past'"):
         skin.bind_lines(g, s, lines=missing)
     with pytest.raises(ValueError, match="rows are for a hinge"):
         skin.bind_lines(g, s, lines={"hand": {"all_past": "r8", "widths": 1.0}}, rows={"hand": 2})

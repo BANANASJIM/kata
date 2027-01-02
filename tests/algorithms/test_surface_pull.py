@@ -583,14 +583,14 @@ def test_a_start_is_named_or_refused_with_the_way_to_give_it() -> None:
     entry = {"curve": line, "normals": {}}
     for start, words in (
         ("brow", r"\['start'\]: no edge region 'brow' .* available edge regions: \['back', 'front'"),
-        (entry, "takes the curve itself: give its 'curve'"),
+        (entry, "It takes union, .* or order, controls, .*. Give only what 'curve' has"),
         ([row[2], row[3], row[2], row[3]], "runs over one cage edge twice, the second time at points .* 1 and 2"),
         ([row[2], row[2], row[3]], "twice in a row, 0 and 1 in its list"),
         ([row[2], row[3], row[5]], r"none joins points \d+ and \d+, 1 and 2 in its list"),
     ):
         with pytest.raises(ValueError, match=words):
             surface.subd_fit(cage, settings={"curves": {"x": {"curve": line, "start": start}}})
-    with pytest.raises(ValueError, match="from curve_trace give the inner one"):
+    with pytest.raises(ValueError, match="Give only what 'curve' has"):
         surface.subd_fit(cage, settings={"curves": {"front": {"curve": entry}}})
     with pytest.raises(ValueError, match=r"curves\['front'\]\['points'\]: give distinct adjacent points"):
         surface.subd_fit(cage, settings={"curves": {"front": {"points": [[0, 0, 0], [0, 0, 0]]}}})

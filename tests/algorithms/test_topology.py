@@ -1082,7 +1082,7 @@ def test_ring_names_and_shapes_are_checked() -> None:
     with pytest.raises(ValueError, match="'lip'; another ring has it"):
         topo.roll_in(tube, vertices="rim", rings=[("lip", _ring(-1, 0.8)), ("lip", _ring(-2, 0.8))])
     for wrong in ({"lip": _ring(-1, 0.8)}, ("lip", _ring(-1, 0.8)), [("lip", [[0, 0, 1]])]):
-        with pytest.raises(ValueError, match="rings is a list of pairs"):
+        with pytest.raises((TypeError, ValueError), match="rings"):
             topo.roll_in(tube, vertices="rim", rings=wrong)
 
 

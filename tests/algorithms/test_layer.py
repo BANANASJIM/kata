@@ -211,7 +211,7 @@ def test_a_trim_on_a_named_edge_and_what_is_refused() -> None:
         ({"points": line}, "needs a width"),
         ({"points": [[0.01, -0.02], [0.02, 0.01]], "width": 0.002}, "no skin faces the front"),
         ({"points": line, "width": 0.002, "poses": {"lift": [*line, line[0]]}}, "need 2 points"),
-        ({"points": line, "width": 0.002, "colour": 1}, "unknown keys"),
+        ({"points": line, "width": 0.002, "colour": 1}, "has no key 'colour'"),
         ({"points": [[0, 0, 0, 0], [1, 0, 0, 0]], "width": 0.002}, "name the curve"),
         ({"points": line, "width": 0.002, "on": "line"}, "no curve"),
         ({"points": [line[0], line[0], line[1]], "width": 0.002}, "points 0 and 1.*same place"),

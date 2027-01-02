@@ -389,7 +389,7 @@ def test_spec_exposes_typeddict_schemas_and_literal_options() -> None:
         },
         "bind": {"BindConnectionSpec", "BindPolicySpec", "BindMeetSpec", "BindCoverSpec"},
         "soft_select": {"SurfaceAnchorSpec", "PinSpec"},
-        "sculpt": {"SculptBrushSpec", "SoftSelectionSpec", "FrozenWeightsSpec", "PinSpec", "FoldPolicySpec"},
+        "sculpt": {"SculptBrushSpec", "SoftSelectionSpec", "PointWeights", "PinSpec", "FoldPolicySpec"},
         "surface_settle": {"SettleContactSpec"},
         "subd_fit": {"SubdFitSettings", "SubdStageSpec", "SubdRegionSpec", "SubdCurveSpec", "SubdSlideSpec"},
     }

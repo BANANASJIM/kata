@@ -27,7 +27,6 @@ MAX_SIGMA_MM = 1000.0
 _DEFAULT_MM_SIZE = (1000, 1000)
 _DEFAULT_SIGMA_2D_MM = 1.0
 _CATMULL_SUBDIV = 16
-_VIEW_KEYS = frozenset({"camera", "mm", "px", "size", "weight", "anchors"})
 _PLANE_AXES: dict[str, tuple[float, float, float]] = {
     "x=0": (1.0, 0.0, 0.0),
     "y=0": (0.0, 1.0, 0.0),
@@ -241,9 +240,6 @@ def parse_plane(plane: str | Mapping[str, Any] | None) -> PlaneSpec | None:
     if not isinstance(plane, Mapping):
         message = f"plane must be 'x=0', 'y=0', 'z=0', or {{'origin', 'normal'}}, got {type(plane).__name__}"
         raise TypeError(message)
-    if set(plane.keys()) != {"origin", "normal"}:
-        message = f"plane mapping must contain exactly 'origin' and 'normal', got {sorted(plane)}"
-        raise ValueError(message)
     origin = finite_vector("plane['origin']", plane["origin"], VEC3)
     normal = finite_vector("plane['normal']", plane["normal"], VEC3)
     length = float(np.linalg.norm(normal))
@@ -253,17 +249,8 @@ def parse_plane(plane: str | Mapping[str, Any] | None) -> PlaneSpec | None:
     return PlaneSpec(origin, normal / length)
 
 
-def _parse_single_view(entry: Any, idx: int, *, allow_none: bool, closed: bool) -> ParsedView:
+def _parse_single_view(entry: Mapping[str, Any], idx: int, *, allow_none: bool, closed: bool) -> ParsedView:
     label = f"views[{idx}]"
-    if not isinstance(entry, Mapping):
-        message = f"{label} must be a mapping, got {type(entry).__name__}"
-        raise TypeError(message)
-    if unknown := sorted(set(entry) - _VIEW_KEYS):
-        message = f"{label} has unknown key(s): {', '.join(unknown)}; expected {', '.join(sorted(_VIEW_KEYS))}"
-        raise ValueError(message)
-    if "camera" not in entry or not isinstance(entry["camera"], Mapping):
-        message = f"{label} requires a 'camera' mapping"
-        raise ValueError(message)
     has_mm, has_px = "mm" in entry, "px" in entry
     if has_mm == has_px:
         message = f"{label} must specify exactly one of 'mm' or 'px'"

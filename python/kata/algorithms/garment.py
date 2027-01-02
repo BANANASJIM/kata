@@ -1,7 +1,7 @@
 """Clothes from sewing patterns: panels, seams, pleats, fabric, lining, fit."""
 
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Any
+from typing import Annotated, Any, TypedDict
 
 import numpy as np
 
@@ -106,12 +106,20 @@ def panel_curves(geometry: Geometry, assembly: Mapping[str, Any]) -> dict[str, A
     return {"panels": panels, "anchors": anchors, "seams": seams, "quads": True}
 
 
+class Calibration(TypedDict, total=False):
+    """Factors on the stiffness of a fabric, 1 where left out."""
+
+    area_n_m: float
+    tension_n_m: float
+    bending_nm: float
+
+
 @register(id="garment_prepare_soft")
 def garment_prepare_soft(  # noqa: PLR0913
     geometry: Geometry,
     fabric: Data,
     *,
-    calibration: Mapping[str, float] | None = None,
+    calibration: Calibration | Mapping[str, Any] | None = None,
     gravity: Vec3 = (0.0, -9.81, 0.0),
     fixed: str | Sequence[int | str] | selection.Selector = (),
     guide_n_m: NonNegative = 0.0,
@@ -146,10 +154,6 @@ def garment_prepare_soft(  # noqa: PLR0913
         thickness_m = real(props["thickness_m"], "thickness_m", AT_LEAST_ZERO)
     fixed_ids = _validate_fixed(geometry, fixed)
     factors = calibration or {}
-    unknown = factors.keys() - {"area_n_m", "tension_n_m", "bending_nm"}
-    if unknown:
-        message = f"unknown calibration keys {sorted(unknown)}"
-        raise ValueError(message)
     material = {
         "kind": "membrane",
         "tension_n_m": props["shear_n_m"] * factors.get("tension_n_m", 1.0),
@@ -374,12 +378,6 @@ def _panel_faces(
 ) -> tuple[list[str], np.ndarray, list[list[int]]]:
     panel_map: Mapping[str, Any]
     if isinstance(panels, Mapping) and selection.is_selector(panels):
-        if panels.keys() - selection.Selector.__annotations__.keys():
-            message = (
-                "panels cannot mix Selector keys (union/intersect/exclude) with panel names; "
-                f"pass a single Selector or {{panel_name: selector}}, got keys {sorted(panels)}"
-            )
-            raise ValueError(message)
         panel_map = {"panel": panels}
     elif not isinstance(panels, Mapping):
         name = panels.removeprefix(selection.REGION_PREFIX) if isinstance(panels, str) else "panel"

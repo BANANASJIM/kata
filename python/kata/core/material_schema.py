@@ -10,6 +10,8 @@ from typing import Any, NoReturn
 
 import numpy as np
 
+from kata.core.fields import no_key
+
 MATERIAL_PREFIX = "material/"
 IMAGE_PREFIX = "image/"
 MATERIAL_SECTIONS = frozenset({"open_pbr", "kata_toon", "draw"})
@@ -116,7 +118,7 @@ _U32_MAX = 0xFFFF_FFFF
 def check_keys(section: str, values: Mapping[str, Any], allowed: frozenset[str]) -> None:
     unknown = sorted(set(values) - allowed, key=str)
     if unknown:
-        message = f"{section} has unknown keys {unknown}; allowed: {sorted(allowed)}"
+        message = f"{section} {no_key(str(unknown[0]), sorted(allowed))}"
         raise ValueError(message)
 
 

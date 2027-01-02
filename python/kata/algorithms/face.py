@@ -4,7 +4,7 @@ import base64
 import math
 import zlib
 from collections.abc import Collection, Mapping, Sequence
-from typing import Any, TypedDict
+from typing import Any, Required, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -31,6 +31,31 @@ class Lids(TypedDict, total=False):
 
     upper: Line
     lower: Line
+
+
+class MouthOpening(TypedDict, total=False):
+    """Where the mouth of a head opens: names of lines or face regions, or the landmarks of both `corners`."""
+
+    upper: str | Sequence[str] | None
+    lower: str | Sequence[str] | None
+    edge_region: str | None
+    cavity_region: str | None
+    corners: tuple[str, str] | None
+    mirror: bool | None
+
+
+class RimDepths(TypedDict):
+    """How deep each traced point of a lid lies, in pixels."""
+
+    upper: Sequence[float]
+    lower: Sequence[float]
+
+
+class EyeProfile(TypedDict, total=False):
+    """The side view of an eye: how wide its opening is there in pixels, and the depth of each traced point."""
+
+    width_px: Required[float]
+    rim_px: Required[RimDepths]
 
 
 # The share of the width of an eye under which a morph is the same.
@@ -383,10 +408,6 @@ def _validate_mouth_lips(lips: Mapping[str, Any] | None) -> dict[str, Any]:
         if spec is None:
             clean[name] = None
         elif isinstance(spec, Mapping):
-            unknown = set(spec) - {"upper", "lower"}
-            if unknown:
-                message = f"lips[{name!r}] has unknown keys {sorted(unknown)}; expected 'upper' and/or 'lower'"
-                raise ValueError(message)
             pair: dict[str, Any] = {}
             for side in ("upper", "lower"):
                 if side in spec and spec[side] is not None:
@@ -424,13 +445,6 @@ def _opening_names(key: str, value: Any) -> str | list[str]:
 def _validate_mouth_opening(opening: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if opening is None:
         return None
-    if not isinstance(opening, Mapping):
-        message = f"opening must be a mapping, got {type(opening).__name__}"
-        raise TypeError(message)
-    allowed = {"upper", "lower", "edge_region", "cavity_region", "corners", "mirror"}
-    if unknown := set(opening) - allowed:
-        message = f"opening has unknown keys {sorted(unknown)}; expected subset of {sorted(allowed)}"
-        raise ValueError(message)
     clean: dict[str, Any] = {}
     for key in ("upper", "lower", "edge_region", "cavity_region"):
         if (val := opening.get(key)) is not None:
@@ -775,7 +789,7 @@ def mouth_rig(  # noqa: PLR0913
     *,
     design: Mapping[str, Any] | None = None,
     lips: Mapping[str, Line | Lids | None] | None = None,
-    opening: Mapping[str, Any] | None = None,
+    opening: MouthOpening | Mapping[str, Any] | None = None,
     attachments: Mapping[str, Geometry] | None = None,
     joints: Mapping[str, str] | None = None,
     keep_existing: bool = True,
@@ -1323,10 +1337,7 @@ def eye_gaze(  # noqa: PLR0913
 
 def _recess(profile: Mapping[str, Any], contour: Mapping[str, Any]) -> dict[str, list[float]]:
     """How far each traced point lies behind the inner corner, in opening widths."""
-    if unknown := profile.keys() - {"width_px", "rim_px"}:
-        message = f"profile has no {', '.join(sorted(unknown))}. It takes width_px and rim_px"
-        raise ValueError(message)
-    width, rim = float(profile.get("width_px", 0)), profile.get("rim_px", {})
+    width, rim = float(profile["width_px"]), profile["rim_px"]
     if not (math.isfinite(width) and width > 0) or any(
         len(rim.get(side, ())) != len(contour[side]) for side in contour
     ):
@@ -1472,7 +1483,7 @@ def eye_fit(  # noqa: PLR0913
     iris: Sequence[float] | None = None,
     pupil: Sequence[float] | None = None,
     glints: Sequence[Sequence[float]] | None = None,
-    profile: Mapping[str, Any] | None = None,
+    profile: EyeProfile | Mapping[str, Any] | None = None,
     corners: Sequence[Sequence[float]] | None = None,
     prior: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:

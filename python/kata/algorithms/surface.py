@@ -21,6 +21,7 @@ from kata.core.arguments import (
     Length,
     NonNegative,
     NonNegativeInt,
+    Plane,
     Positive,
     PositiveInt,
     Range,
@@ -78,11 +79,12 @@ else:
 _Tangents = Annotated[_Points, Length(2)]
 
 
-class CurveSpec(TypedDict, total=False):
-    order: Required[Sequence[str]]
-    controls: Required[Mapping[str, Vec3]]
-    tangents: _Tangents | None
-    closed: bool
+class CurveChange(TypedDict, total=False):
+    """What a line with the name of the other side has different from the mirror image."""
+
+    order: Sequence[str]
+    controls: Mapping[str, Sequence[float]]
+    tangents: Sequence[Sequence[float]] | None
     linear: bool
 
 
@@ -474,13 +476,27 @@ def _fit_lifted_curve(
     return fit
 
 
+class View(TypedDict, total=False):
+    """A line as one camera sees it: in `mm` on the plane that the camera looks at, or in `px` of a picture of `size`.
+
+    `anchors` names points of it by their place in the line, to find them again in the other views.
+    """
+
+    camera: Required[Any]
+    mm: Sequence[Sequence[float] | None] | NDArray[np.floating[Any]]
+    px: Sequence[Sequence[float] | None] | NDArray[np.floating[Any]]
+    size: tuple[int, int] | None
+    weight: float
+    anchors: Mapping[int, str] | None
+
+
 @query(id="curve_lift")
 def curve_lift(  # noqa: PLR0913
-    views: Sequence[Mapping[str, Any]],
+    views: Sequence[View | Mapping[str, Any]],
     name: str,
     *,
     pairing: Literal["epipolar", "paired"] = "epipolar",
-    plane: Literal["x=0", "y=0", "z=0"] | Mapping[str, Any] | None = None,
+    plane: Literal["x=0", "y=0", "z=0"] | Plane | Mapping[str, Any] | Data | None = None,
     surface: Geometry | None = None,
     offset_m: Finite = 0.0,
     silhouette: bool = False,
@@ -602,7 +618,10 @@ def curve_lift(  # noqa: PLR0913
 
 @query(id="curve_sample")
 def curve_sample(
-    curve: CurveSpec | Mapping[str, Any],
+    curve: curve_schema.CurveSpec
+    | curve_schema.CurveFit
+    | Mapping[str, curve_schema.CurveSpec | curve_schema.CurveFit]
+    | Mapping[str, Any],
     *,
     count: Annotated[int, Range(ge=2, le=np.iinfo(np.uint32).max)] | None = None,
     t: Sequence[UnitInterval] | Mapping[str, Sequence[UnitInterval]] | None = None,
@@ -614,7 +633,7 @@ def curve_sample(
     Pass one `curve_fit` result directly to sample at its original parameters.
     For several lines, give `curve={name: curve}` and either shared settings or a mapping by name
     for `t` or `s_m`. Each value can also be a `curve_fit` result. Its own `t` is used unless overridden.
-    The result maps the same names to sample reports.
+    The result maps the same names to sample reports. For points that are no curve yet, `curve_fit` comes first.
 
     Sample a curve by `count`, normalized parameters `t` in [0, 1], or arc distances `s_m` in metres.
 
@@ -644,14 +663,12 @@ def curve_sample(
     (1.0, [0.5, 0.0, 0.0])
     """
 
-    def sample(
-        line: Mapping[str, Any], at: Sequence[float] | None, distances: Sequence[float] | None
-    ) -> dict[str, Any]:
+    def sample(line: Any, at: Sequence[float] | None, distances: Sequence[float] | None) -> dict[str, Any]:
         if "curve" in line and count is None and at is None and distances is None:
             at = line.get("t")
         return native.curve_sample(line.get("curve", line), tolerance_m, count, at, distances)
 
-    single = "order" in curve and not isinstance(curve["order"], Mapping)
+    single = not isinstance(curve.get("order", {}), Mapping)
     fit = "curve" in curve and "t" in curve and not isinstance(curve.get("t"), Mapping)
     if single or fit:
         if isinstance(t, Mapping) or isinstance(s_m, Mapping):
@@ -667,9 +684,6 @@ def curve_sample(
             raise ValueError(msg)
     reports = {}
     for name, line in curve.items():
-        if not isinstance(line, Mapping):
-            msg = f"expected a curve or a fit result for {name!r}. For raw points use curve_sample(curve_fit(lines))"
-            raise TypeError(msg)
         at = t[name] if isinstance(t, Mapping) else t
         distances = s_m[name] if isinstance(s_m, Mapping) else s_m
         try:
@@ -701,7 +715,7 @@ def surface_basis(
 class ReliefSpec(TypedDict, total=False):
     point: _Vec4
     mirror: bool
-    curve: CurveSpec
+    curve: curve_schema.CurveSpec
     sigma: Positive
 
 
@@ -854,13 +868,6 @@ class _SheetPatch(NamedTuple):
     quads: NDArray[np.intp]
 
 
-def _sheet_fields(value: Mapping[str, Any], allowed: Mapping[str, Any], label: str) -> Mapping[str, Any]:
-    if value.keys() - allowed.keys():
-        message = f"{label} needs an object with fields from {sorted(allowed)}"
-        raise ValueError(message)
-    return value
-
-
 def _sheet_array(value: Any, label: str) -> Sequence[Any]:
     if not isinstance(value, list | tuple) or not value:
         message = f"{label} must be a nonempty array"
@@ -914,7 +921,7 @@ def _sheet_rows(
 def _sheet_partition(node: Mapping[str, Any], name: str, width: int) -> tuple[list[int], Sequence[Any]]:
     if "fork" not in node:
         return [], []
-    fork = _sheet_fields(node["fork"], SheetFork.__annotations__, f"{name} fork")
+    fork = node["fork"]
     cuts = list(_sheet_array(fork.get("cuts"), f"{name} cuts"))
     children = _sheet_array(fork.get("children"), f"{name} children")
     if any(c >= width - 1 for c in cuts) or cuts != sorted(set(cuts)):
@@ -942,8 +949,7 @@ class _SheetBuilder:
         self.positions: list[list[float]] = []
         self.patches: dict[str, _SheetPatch] = {}
 
-    def add(self, value: Mapping[str, Any], entry: _SheetEntry | None = None) -> None:
-        node = _sheet_fields(value, SheetNode.__annotations__, "sheet node")
+    def add(self, node: Mapping[str, Any], entry: _SheetEntry | None = None) -> None:
         name = node.get("name")
         if (
             not isinstance(name, str)
@@ -1213,10 +1219,6 @@ def _start_line(
     given = spec.get("start")
     label = f"curves[{name!r}]['start']"
     if isinstance(given, Mapping) and not selection.is_selector(given):
-        if "controls" not in given:
-            inner = "its 'curve'" if "curve" in given else "a curve with 'order' and 'controls'"
-            message = f"{label} takes the curve itself: give {inner}, not all of {sorted(given)}"
-            raise ValueError(message)
         return {"drawn": given}
     if given is None:
         if f"{selection.REGION_PREFIX}{name}" not in cage.edge:
@@ -1236,13 +1238,7 @@ def _goal_curve(spec: Mapping[str, Any], target: Geometry | None, label: str) ->
             message = f"{label}['points']: {exc}"
             raise ValueError(message) from exc
     if "curve" in spec:
-        curve: Mapping[str, Any] = spec["curve"]
-        if "controls" not in curve:
-            message = f"{label}['curve'] needs 'order' and 'controls', got {sorted(curve)}"
-            if "curve" in curve:
-                message += "; from curve_trace give the inner one, result['curves'][name]['curve']"
-            raise ValueError(message)
-        return curve
+        return dict(spec["curve"])
     if target is None:
         message = f"{label}['target_region'] reads an edge region of target, and no target is given"
         raise ValueError(message)
@@ -1261,10 +1257,6 @@ def _resolve_curve_constraint(  # noqa: PLR0913
 ) -> dict[str, Any]:
     label = f"curves[{name!r}]"
     sources = ("curve", "points", "target_region")
-    if unknown := sorted(spec.keys() - SubdCurveSpec.__annotations__.keys()):
-        allowed = dict.fromkeys((*sources, *SubdCurveSpec.__annotations__))
-        message = f"{label} has no setting {unknown[0]!r}; it takes {', '.join(allowed)}"
-        raise ValueError(message)
     given = [key for key in sources if key in spec]
     if len(given) != 1:
         message = f"{label} needs exactly one of 'curve', 'points' or 'target_region', got {sorted(spec)}"
@@ -1329,18 +1321,11 @@ def _point_goals(
 
 
 def _meet_constraints(meets: Any, cage: Geometry, rows: Callable[[Iterable[int]], list[int]]) -> list[dict[str, Any]]:
-    allowed = SubdMeetSpec.__annotations__.keys()
     resolved: list[dict[str, Any]] = []
     for index, spec in enumerate(meets):
         label = f"meets[{index}]"
-        if unknown := sorted(spec.keys() - allowed):
-            message = f"{label} has no setting {unknown[0]!r}; it takes {', '.join(sorted(allowed))}"
-            raise ValueError(message)
         entry = {key: value for key, value in spec.items() if value is not None or key == "mode"}
         for end in ("a", "b"):
-            if end not in spec:
-                message = f"{label} needs {end!r}"
-                raise ValueError(message)
             entry[end] = _chain_rows(cage, spec[end], rows, f"{label}[{end!r}]")
         resolved.append(entry)
     return resolved
@@ -1435,7 +1420,7 @@ class SubdRegionSpec(TypedDict, total=False):
 
 
 class CurveOptions(TypedDict, total=False):
-    start: str | Sequence[int | str] | selection.Selector | Mapping[str, Any]
+    start: str | Sequence[int | str] | selection.Selector | curve_schema.CurveSpec
     at: Mapping[str, int | str | selection.Selector]
     fold: bool
     normals: Mapping[str, Vec3]
@@ -1453,7 +1438,7 @@ class GuideCurve(CurveOptions, total=False):
 class SubdCurveSpec(CurveOptions, total=False):
     """One inline constraint. Give one of `curve`, `points` or `target_region`."""
 
-    curve: CurveSpec
+    curve: curve_schema.CurveSpec
     points: Sequence[Vec3]
     target_region: str
     tolerance_m: Positive | None
@@ -1861,9 +1846,6 @@ class SubdProbeSpec(TypedDict, total=False):
     radius_m: Positive
 
 
-_PROBE_KEYS = frozenset(SubdProbeSpec.__annotations__.keys())
-
-
 def _position_targets(raw: Any) -> list[dict[str, Any]]:
     points = _POSITIONS.check("at", np.atleast_2d(np.asarray(raw, dtype=object)))
     if not points:
@@ -1886,9 +1868,6 @@ def _probe_query(cage: Geometry, at: Any) -> dict[str, Any]:
         at = {"face": at} if (in_face and not in_mark and not in_line) else {"point": at}
     if not isinstance(at, Mapping):
         return {"targets": _position_targets(at)}
-    if unknown := at.keys() - _PROBE_KEYS:
-        message = f"at has no setting {next(iter(unknown))!r}. It takes {', '.join(sorted(_PROBE_KEYS))}"
-        raise ValueError(message)
     targets = _position_targets(at["position"]) if "position" in at else []
     for kind, column, field in (("point", cage.point, "vertex"), ("face", cage.face, "face")):
         if kind in at:
@@ -2175,12 +2154,6 @@ def subd_fair(
     >>> report["max_moved_m"], report["clamped_points"]
     (0.0, 0)
     """
-    if unknown := settings.keys() - SubdFairSettings.__annotations__.keys():
-        message = f"unknown subd_fair setting {next(iter(unknown))!r}"
-        raise ValueError(message)
-    if missing := SubdFairSettings.__required_keys__ - settings.keys():
-        message = f"missing subd_fair settings: {sorted(missing)}"
-        raise ValueError(message)
     rows = _cage_rows(cage.point["id"], "point")
     options = dict(settings)
     options["vertices"] = rows(
@@ -2229,7 +2202,7 @@ def _curves(curves: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-_PatchCurves = Mapping[str, CurveSpec | Mapping[str, Any] | ArrayLike | None]
+_PatchCurves = Mapping[str, curve_schema.CurveSpec | CurveChange | Mapping[str, Any] | ArrayLike | None]
 
 
 class AlignmentSpec(TypedDict, total=False):

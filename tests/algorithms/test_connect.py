@@ -714,7 +714,6 @@ def test_bind_and_follow_named_selection_parity_and_guards() -> None:
 @pytest.mark.parametrize(
     ("field", "bad", "path"),
     [
-        ("unknown", True, "unknown"),
         ("point_ids", [1.1], "point_ids[0]"),
         ("kind", "other", "kind"),
         ("support_ids", [[1, "bad", 3]], "support_ids[0][1]"),

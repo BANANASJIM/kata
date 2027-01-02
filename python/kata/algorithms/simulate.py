@@ -25,7 +25,6 @@ from kata.kernels import native
 
 MODULI = {"solid": ("soft_moduli_pa", "mu_pa", "kappa_pa"), "membrane": ("soft_moduli_n_m", "tension_n_m", "area_n_m")}
 _BARY_ZERO_EPS = 1e-7
-_BINDING_PARAM_KEYS = frozenset({"stiffness_n_m", "tolerance_m"})
 _MIN_DIAG_EDGE_M = 5e-4
 _DISP_EPS_M = 1e-9
 _NDIM_2D = 2
@@ -164,9 +163,16 @@ def _start_columns(state: Data | Geometry, name: str) -> tuple[dict[str, NDArray
     raise TypeError(msg)
 
 
+class BindingStrength(TypedDict, total=False):
+    """How hard `soft_bindings` holds a body or one of its connections, and how far it can slip."""
+
+    stiffness_n_m: float
+    tolerance_m: float | None
+
+
 def _validate_body_group_overrides(
     body_name: str,
-    groups: Mapping[str, Any] | None,
+    groups: Mapping[str, BindingStrength | Mapping[str, BindingStrength]] | None,
     known_ids: set[str],
 ) -> None:
     if not groups or body_name not in groups:
@@ -175,11 +181,7 @@ def _validate_body_group_overrides(
     if not isinstance(cfg, Mapping):
         msg = f"groups[{body_name!r}] must be a mapping"
         raise TypeError(msg)
-    if any(key in _BINDING_PARAM_KEYS for key in cfg):
-        unknown = set(cfg) - _BINDING_PARAM_KEYS
-        if unknown:
-            msg = f"groups[{body_name!r}] has unknown keys {sorted(unknown)}"
-            raise ValueError(msg)
+    if cfg.keys() & BindingStrength.__annotations__.keys():
         return
     unknown_groups = set(cfg) - known_ids
     if unknown_groups:
@@ -193,7 +195,7 @@ def _validate_body_group_overrides(
 def _group_override(
     body_name: str,
     group_id: str,
-    groups: Mapping[str, Any] | None,
+    groups: Mapping[str, BindingStrength | Mapping[str, BindingStrength]] | None,
     default_stiffness: float,
     default_tolerance: float | None,
 ) -> tuple[float, float | None]:
@@ -203,21 +205,13 @@ def _group_override(
     if not isinstance(cfg, Mapping):
         msg = f"groups[{body_name!r}] must be a mapping"
         raise TypeError(msg)
-    if any(key in _BINDING_PARAM_KEYS for key in cfg):
-        unknown = set(cfg) - _BINDING_PARAM_KEYS
-        if unknown:
-            msg = f"groups[{body_name!r}] has unknown keys {sorted(unknown)}"
-            raise ValueError(msg)
+    if cfg.keys() & BindingStrength.__annotations__.keys():
         chosen: Mapping[str, Any] = cfg
     else:
         raw = cfg.get(group_id, {})
         if not isinstance(raw, Mapping):
             msg = f"groups[{body_name!r}][{group_id!r}] must be a mapping"
             raise TypeError(msg)
-        unknown = set(raw) - _BINDING_PARAM_KEYS
-        if unknown:
-            msg = f"groups[{body_name!r}][{group_id!r}] has unknown keys {sorted(unknown)}"
-            raise ValueError(msg)
         chosen = raw
     stiffness = chosen.get("stiffness_n_m", default_stiffness)
     tolerance = chosen.get("tolerance_m", default_tolerance)
@@ -362,7 +356,7 @@ def _slide_groups(
 def _connection_attachments(
     body_name: str,
     conn: Mapping[str, Any],
-    groups: Mapping[str, Any] | None,
+    groups: Mapping[str, BindingStrength | Mapping[str, BindingStrength]] | None,
     base_k: float,
     base_tol: float | None,
 ) -> tuple[list[dict[str, Any]], int, float, str | None]:
@@ -441,7 +435,7 @@ def soft_bindings(
     *,
     stiffness_n_m: Positive = 1e6,
     tolerance_m: NonNegative | None = 1e-4,
-    groups: Any = None,
+    groups: Mapping[str, BindingStrength | Mapping[str, BindingStrength]] | None = None,
     **bindings: Data,
 ) -> tuple[Data, dict[str, Any]]:
     """Attach cloth or soft bodies to the body or to each other for `soft_solve`, fixed or sliding, by `bind` results.
@@ -464,9 +458,6 @@ def soft_bindings(
     ('point_edge', 1)
     """
     if groups is not None:
-        if not isinstance(groups, Mapping):
-            msg = "groups must be a mapping from body name to override parameters"
-            raise TypeError(msg)
         unknown_bodies = set(groups) - set(bindings)
         if unknown_bodies:
             msg = f"groups references unknown binding bodies: {sorted(unknown_bodies)}"
@@ -585,16 +576,6 @@ def _volumes_payload(
             entry["cell_moduli_pa"] = packed["cell_moduli_pa"]
         payload[name] = entry
     return payload, warnings
-
-
-def _check_body_volumes(bodies: Mapping[str, Any]) -> None:
-    for name, cfg in bodies.items():
-        if isinstance(cfg, Mapping) and "volume" in cfg:
-            msg = (
-                f"bodies[{name!r}]['volume'] is removed; pass solid volumes via volumes= "
-                "(from tet_mesh, tet_volume or tet_update)"
-            )
-            raise ValueError(msg)
 
 
 def _as_target_table(raw_targets: Any) -> NDArray[Any] | None:
@@ -786,12 +767,17 @@ class SoftPinTarget(TypedDict):
     points: str | Sequence[int | str]
 
 
-class SoftPinSpec(TypedDict, total=False):
-    """One pin group on a soft body."""
+class SoftPinPlaces(TypedDict, total=False):
+    """Pinned points, and where they are to be, which is all that `soft_diagnostics` needs."""
 
     points: str | Sequence[int | str]
     interior: Sequence[int]
     targets: Sequence[Sequence[float]] | SoftPinTarget
+
+
+class SoftPinSpec(SoftPinPlaces, total=False):
+    """One pin group on a soft body."""
+
     stiffness_n_m: Required[float]
     tolerance_m: float | None
 
@@ -822,15 +808,14 @@ class SoftHingeSpec(TypedDict):
     stiffness: float
 
 
-class SoftBodySpec(TypedDict, total=False):
-    """Per-body configuration inside `soft_solve(bodies=...)`."""
+class SoftBodySettings(TypedDict, total=False):
+    """What `oriented_hinges` takes and hands on for a body of `soft_solve`."""
 
     thickness_m: float
     fixed: str | Sequence[int | str]
     fixed_interior: Sequence[int]
     pins: Sequence[SoftPinSpec]
     surface_moduli_n_m: SoftSurfaceModuliSpec
-    bending_nm: float
     bending_regions: Mapping[str, float]
     density_kg_m3: float
     density_kg_m2: float
@@ -842,15 +827,21 @@ class SoftBodySpec(TypedDict, total=False):
     cell_moduli_pa: Sequence[Sequence[float]]
     tri_rest: Sequence[SoftTriRestSpec]
     segments: Sequence[SoftSegmentSpec]
-    hinges: Sequence[SoftHingeSpec]
     contact_faces: str | Sequence[int | str]
     exclude_contact_faces: str | Sequence[int | str]
     contact_regions: Sequence[str]
     exclude_contact_regions: Sequence[str]
 
 
+class SoftBodySpec(SoftBodySettings, total=False):
+    """Per-body configuration inside `soft_solve(bodies=...)`."""
+
+    bending_nm: float
+    hinges: Sequence[SoftHingeSpec]
+
+
 @register(id="oriented_hinges")
-def oriented_hinges(geometry: Geometry, *, bending_nm: NonNegative, body: SoftBodySpec | None = None) -> Data:
+def oriented_hinges(geometry: Geometry, *, bending_nm: NonNegative, body: SoftBodySettings | None = None) -> Data:
     """Add bending stiffness to simulated cloth or skin to resist folding and reduce wrinkles.
 
     If shoulder skin buckles as you raise an arm, build the hinges once on the resting surface of the solid.
@@ -880,10 +871,6 @@ def oriented_hinges(geometry: Geometry, *, bending_nm: NonNegative, body: SoftBo
         raise ValueError(msg)
     _check_positions(geometry.point["position"], "position", len(geometry.point["id"]))
     cfg = {} if body is None else _unwrap_mapping(body, "body")
-    unknown = set(cfg) - (SoftBodySpec.__optional_keys__ - {"hinges", "bending_nm"})
-    if unknown:
-        msg = f"oriented_hinges: unsupported body settings {sorted(unknown)}"
-        raise ValueError(msg)
     regions = _bending_regions(cfg.pop("bending_regions", {}))
     cfg["hinges"] = native.oriented_hinges(_body(geometry), bending_nm, regions)
     return Data(value=cfg)
@@ -1075,7 +1062,6 @@ def soft_solve(  # noqa: PLR0913
         msg = "bodies must map body names to settings"
         raise TypeError(msg)
     configs = {name: _unwrap_mapping(cfg, f"bodies[{name!r}]") for name, cfg in bodies.items()}
-    _check_body_volumes(configs)
     resolved_bodies = _resolve_soft_bodies(configs, parts)
     all_attachments = list(attachments)
     if bindings is not None:
@@ -1534,7 +1520,12 @@ def soft_diagnostics(  # noqa: PLR0913
     *,
     volume: Data | None = None,
     state: Data | None = None,
-    pins: Any = None,
+    pins: str
+    | Sequence[SoftPinSpec | SoftPinPlaces | Mapping[str, Any]]
+    | Sequence[int | str | Sequence[int | str] | NDArray[Any]]
+    | NDArray[Any]
+    | Mapping[int | str, Sequence[float]]
+    | None = None,
     targets: Any = None,
     max_inverted_cells: NonNegativeInt = 32,
 ) -> dict[str, Any]:

@@ -12,7 +12,7 @@ pub(super) fn kernel_spring_settle<'py>(
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Skeleton, Bound<'py, PyAny>)> {
     let sb: SpringBones = from_python(spring_bones, "spring_bones")?;
-    let spec: SpringSettleSpec = from_python(spec, "spec")?;
+    let spec: SpringSettleSpec = from_python(spec, "")?;
     let skel = skeleton.inner.clone();
     let output = py
         .detach(|| spring_settle::settle_springs(&skel, &sb, &spec))
@@ -32,7 +32,7 @@ pub(super) fn kernel_spring_swing<'py>(
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Skeleton, Bound<'py, PyAny>)> {
     let sb: SpringBones = from_python(spring_bones, "spring_bones")?;
-    let spec: SpringSwingSpec = from_python(spec, "spec")?;
+    let spec: SpringSwingSpec = from_python(spec, "")?;
     let (first, last) = (start.inner.clone(), skeleton.inner.clone());
     let (pose, report) = py
         .detach(|| spring_settle::swing_springs(&first, &last, &sb, &spec))

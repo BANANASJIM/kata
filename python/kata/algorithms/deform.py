@@ -189,7 +189,7 @@ def _locate(
             (_locate(point, refs, bones, cache) * float(weight) for point, weight in items),
             np.zeros(3, dtype=np.float64),
         )
-    message = f"unknown point spec: {sorted(spec)}"
+    message = f"a place takes one of {', '.join(FieldPoint.__annotations__)}"
     raise ValueError(message)
 
 
@@ -218,7 +218,7 @@ def _axes(
         return np.stack([lateral, up, np.cross(lateral, up)], axis=0)
     if "axes" in spec:
         return np.asarray(spec["axes"], dtype=np.float64)
-    message = f"unknown frame spec: {spec!r}"
+    message = f"a frame is 'world' or has one of {', '.join(FieldFrame.__annotations__)}, got {spec!r}"
     raise ValueError(message)
 
 
@@ -945,7 +945,7 @@ def _resolve_cage_bind_rows(
 
 def _resolve_cage_deform_weights(
     geometry: Geometry,
-    weights: Mapping[str, Any] | ArrayLike | None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None,
     region: str | None,
     ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None,
 ) -> tuple[NDArray[np.float64] | None, list[int]]:
@@ -1191,7 +1191,7 @@ def cage_deform(  # noqa: PLR0913
     update_rest: bool = False,
     folds: FoldPolicy | None = None,
     gap: NonNegative | None = None,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None = None,
     region: str | None = None,
     ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -1451,7 +1451,7 @@ def resolve_clearance(  # noqa: PLR0913
     falloff_m: NonNegative = 0.015,
     ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
     region: str | None = None,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None = None,
     smooth_iters: NonNegativeInt = 3,
     max_shift_m: Positive | None = None,
     update_rest: bool = False,
@@ -1530,7 +1530,6 @@ def resolve_clearance(  # noqa: PLR0913
     return packing.to_geometry(moved, geometry.whole), report
 
 
-_SLIDE_KEYS = frozenset({"ids", "plane", "curve", "target_region", "closed"})
 _PLANE_SHAPE = (2, 3)
 _CURVE_NDIM = 2
 _MIN_CURVE_POINTS = 2
@@ -1548,9 +1547,6 @@ def _as_real_array(raw: Any, label: str) -> NDArray[np.float64]:
 
 
 def _parse_plane_slide(idx: int, entry: Mapping[str, Any], resolved_ids: list[int]) -> dict[str, Any]:
-    if "closed" in entry:
-        message = f"slides[{idx}]: 'closed' is only valid for 'curve' constraints"
-        raise ValueError(message)
     plane = _as_real_array(entry["plane"], f"slides[{idx}]['plane']")
     if plane.shape != _PLANE_SHAPE or not bool(np.isfinite(plane).all()):
         message = f"slides[{idx}]['plane'] must be finite [origin, normal] with shape (2, 3)"
@@ -1601,12 +1597,6 @@ def _parse_target_region_slide(
     entry: Mapping[str, Any],
     resolved_ids: list[int],
 ) -> dict[str, Any]:
-    if "closed" in entry:
-        message = (
-            f"slides[{idx}]: 'closed' is inferred from 'target_region' topology and is only valid for literal "
-            "'curve' constraints"
-        )
-        raise ValueError(message)
     poly, closed = selection.region_edge_polyline(
         target,
         entry["target_region"],
@@ -1627,20 +1617,6 @@ def _parse_slide_entry(
     entry: Any,
     seen_ids: set[int],
 ) -> dict[str, Any]:
-    if not isinstance(entry, Mapping):
-        message = f"slides[{idx}] must be a mapping, got {type(entry).__name__}"
-        raise TypeError(message)
-    unknown = sorted(set(entry) - _SLIDE_KEYS)
-    if unknown:
-        message = f"slides[{idx}] has unknown key(s): {unknown}"
-        raise ValueError(message)
-    if "ids" not in entry:
-        message = f"slides[{idx}] must contain 'ids'"
-        raise ValueError(message)
-    kinds = [key for key in ("plane", "curve", "target_region") if key in entry]
-    if len(kinds) != 1:
-        message = f"slides[{idx}] must specify exactly one of 'plane', 'curve', or 'target_region'"
-        raise ValueError(message)
     rows, _ = selection.lookup_ids(
         geometry.point["id"],
         selection.point_ids(geometry, entry["ids"], label=f"slides[{idx}]['ids']", allow_face_regions=True),
@@ -1655,10 +1631,9 @@ def _parse_slide_entry(
         message = f"point ID(s) appear in multiple slide constraints: {sorted(overlap)[:8]}"
         raise ValueError(message)
     seen_ids.update(resolved_ids)
-    kind = kinds[0]
-    if kind == "plane":
+    if "plane" in entry:
         return _parse_plane_slide(idx, entry, resolved_ids)
-    if kind == "curve":
+    if "curve" in entry:
         return _parse_curve_slide(idx, entry, resolved_ids)
     return _parse_target_region_slide(target, idx, entry, resolved_ids)
 
@@ -1670,9 +1645,6 @@ def _resolve_relax_slides(
 ) -> list[dict[str, Any]] | None:
     if slides is None:
         return None
-    if isinstance(slides, str | bytes | bytearray) or not isinstance(slides, Sequence):
-        message = f"slides must be a sequence of constraint mappings, got {type(slides).__name__}"
-        raise TypeError(message)
     seen_ids: set[int] = set()
     return [_parse_slide_entry(geometry, target, idx, entry, seen_ids) for idx, entry in enumerate(slides)]
 
@@ -1919,7 +1891,7 @@ def surface_relax(  # noqa: PLR0913
     min_normal_dot: Annotated[float, Range(ge=-1, le=1)] = 0.2,
     ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
     region: str | None = None,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None = None,
     transport: Literal["surface", "vertex"] = "surface",
     update_rest: bool = True,
     folds: FoldPolicy | None = None,
@@ -2126,13 +2098,6 @@ def _parse_relief_group_entry(
     defaults: Mapping[str, Any],
     used_named: set[str],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    unknown = sorted(set(entry) - ReliefGroup.__annotations__.keys())
-    if unknown:
-        message = f"groups[{idx}] has unknown key(s): {unknown}"
-        raise ValueError(message)
-    if "obstacles" not in entry:
-        message = f"groups[{idx}] must contain 'obstacles'"
-        raise ValueError(message)
     group_obs = _resolve_group_obstacles(entry["obstacles"], idx, more_obstacles, used_named)
     merged = dict(defaults) | {"weight": 1.0} | {k: v for k, v in entry.items() if k != "obstacles"}
     cfg = _validate_relief_group_config(merged, f"groups[{idx}].")
@@ -2194,7 +2159,7 @@ def envelope_relief(  # noqa: PLR0913
     min_clearance_m: NonNegative | None = 0.0015,
     ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
     region: str | None = None,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None = None,
     update_rest: bool = True,
     **more_obstacles: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -2580,7 +2545,7 @@ def _solve_weights(
 @query(id="geodesic_weights")
 def geodesic_weights(
     geometry: Geometry,
-    seeds: Mapping[str, Any],
+    seeds: Mapping[str, int | str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector],
     *,
     mode: Literal["harmonic", "voronoi"] = "harmonic",
     geodesic_band_m: Positive | None = None,
@@ -2607,6 +2572,18 @@ def geodesic_weights(
     _check_handles(seeds)
     weights, warnings = _solve_weights(geometry, seeds, mode, geodesic_band_m, weld=weld)
     return {"handles": list(seeds), "ids": geometry.point["id"], "weights": weights, "warnings": warnings}
+
+
+class Handle(TypedDict, total=False):
+    """One handle of `harmonic_pose`: a `region` or point `ids`, and how it moves. Without motion it holds still."""
+
+    region: str
+    ids: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector
+    turn: Turn | EulerTurn | Sequence[Sequence[float]]
+    rotation: Sequence[float] | Turn | EulerTurn
+    matrix: Sequence[Sequence[float]]
+    pivot: Sequence[float]
+    translation: Sequence[float]
 
 
 def _pose_array(raw: Any, label: str) -> NDArray[np.float64]:
@@ -2690,11 +2667,8 @@ def _pose_handles(
     _check_handles(handles)
     items: dict[str, dict[str, Any]] = {}
     for name, spec in handles.items():
-        if not isinstance(spec, Mapping) or ("region" in spec) == ("ids" in spec):
+        if ("region" in spec) == ("ids" in spec):
             message = f"handles[{name!r}] needs exactly one of region or ids"
-            raise ValueError(message)
-        if unknown := spec.keys() - {"region", "ids", "turn", "matrix", "pivot", "translation", "rotation"}:
-            message = f"handles[{name!r}] has unknown fields {sorted(unknown)}"
             raise ValueError(message)
         if "region" in spec and not isinstance(spec["region"], str):
             message = f"handles[{name!r}].region must be a name"
@@ -2715,7 +2689,7 @@ def _pose_handles(
 @register(id="harmonic_pose", parallel=True)
 def harmonic_pose(  # noqa: PLR0913
     geometry: Geometry,
-    handles: Mapping[str, Mapping[str, Any]],
+    handles: Mapping[str, Handle | Mapping[str, Any]],
     *,
     mirror: bool = False,
     update_normals: bool = True,

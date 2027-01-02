@@ -29,6 +29,10 @@ class BindConnectionSpec(TypedDict, total=False):
     kind: Literal["stick", "pivot", "slide"]
     weight: Annotated[float | Sequence[float], UNIT]
     morphs: Sequence[str] | Mapping[str, Any]
+    support_ids: Sequence[Sequence[int]] | NDArray[np.uint64] | None
+    bary: Sequence[Sequence[float]] | NDArray[np.floating[Any]] | None
+    positions_m: Sequence[Sequence[float]] | NDArray[np.floating[Any]] | None
+    keep_offset: bool
 
 
 class BindMeetSpec(TypedDict, total=False):

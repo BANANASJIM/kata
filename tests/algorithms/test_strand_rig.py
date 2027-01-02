@@ -136,7 +136,7 @@ def test_what_cluster_chains_cannot_do_is_said_with_the_names_there_are() -> Non
         ({"a": {"strands": "tale0.L"}}, "did you mean 'tail0.L'"),
         ({"a": {"strands": "tail*"}, "b": {"strands": "tail0.L"}}, r"both move \['tail0.L'\]"),
         ({"a": {}, "b": {}}, "only one of"),
-        ({"a": {"strand": "cap"}}, "unknown keys"),
+        ({"a": {"strand": "cap"}}, "has no key 'strand'; did you mean 'strands'"),
     ):
         with pytest.raises(ValueError, match=message):
             rigged(locks, chains)

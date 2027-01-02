@@ -6,7 +6,7 @@ import fnmatch
 import itertools
 import math
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, cast
 
 import numpy as np
 
@@ -26,11 +26,18 @@ _WIDEST_HIT_M = 0.06
 # Without gravity a style hangs at rest as it was modelled, which is how hair is commonly set up.
 _STIFFNESS, _DRAG, _GRAVITY, _HIT_RADIUS_M = 1.0, 0.4, 0.0, 0.02
 _LIMIT_KINDS = frozenset({"cone", "hinge"})
-_LIMIT_KEYS = frozenset({"kind", "angle", "rotation"})
+
+
+class LimitSpec(TypedDict):
+    """How far a joint can turn from its rest, in radians: in a `cone`, or about one axis like a `hinge`."""
+
+    kind: Literal["cone", "hinge"]
+    angle: float
+    rotation: NotRequired[Sequence[float]]
+
 
 type Profile = float | Sequence[float]
 type Profiles = Profile | Mapping[str, Profile]
-type LimitSpec = Mapping[str, Any]
 type LimitProfile = LimitSpec | Sequence[LimitSpec | None] | None
 type LimitProfiles = LimitProfile | Mapping[str, LimitProfile]
 
@@ -100,9 +107,6 @@ def parse_joint_limit(raw: Any, label: str) -> dict[str, Any] | None:
     if not isinstance(raw, Mapping):
         msg = f"{label} must be a limit mapping or None, got {type(raw).__name__}"
         raise TypeError(msg)
-    if unknown := sorted(set(raw) - _LIMIT_KEYS):
-        msg = f"{label} has unknown keys {unknown}; allowed keys are {sorted(_LIMIT_KEYS)}"
-        raise ValueError(msg)
     kind = raw.get("kind")
     if not isinstance(kind, str) or kind not in _LIMIT_KINDS:
         msg = f"{label}.kind must be 'cone' or 'hinge', got {kind!r}"
@@ -148,12 +152,12 @@ def resolve_joint_limits(value: LimitProfile, count: int, label: str) -> list[di
     raise ValueError(msg)
 
 
-def _limits_for_each_chain(value: LimitProfiles | None, chains: Sequence[str]) -> dict[str, LimitProfile]:
+def _limits_for_each_chain(value: Any, chains: Sequence[str]) -> dict[str, LimitProfile]:
     if value is None:
         return dict.fromkeys(chains)
     if isinstance(value, Mapping):
         if "kind" in value and not any(k in chains for k in value):
-            return dict.fromkeys(chains, value)
+            return dict.fromkeys(chains, cast("LimitSpec", value))
         out: dict[str, LimitProfile] = dict.fromkeys(chains)
         for pattern, given in value.items():
             if not (found := fnmatch.filter(chains, pattern)):

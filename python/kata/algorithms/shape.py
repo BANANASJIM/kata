@@ -3,7 +3,7 @@
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -588,6 +588,29 @@ def _checked_rows(raw: Any, name: str, count: int, width: int, dtype: Any) -> ND
     return arr
 
 
+class OffsetAnchors(TypedDict):
+    """Where each point of an `offset` lies on a face, for when the point is gone, as `capture_offset` records it."""
+
+    face_ids: Sequence[int] | NDArray[np.uint64]
+    triangles: Sequence[int] | NDArray[np.uint32]
+    barycentric: Sequence[Sequence[float]] | NDArray[np.floating[Any]]
+    delta: NotRequired[Sequence[Sequence[float]] | NDArray[np.floating[Any]]]
+    at: NotRequired[Sequence[Sequence[float]] | NDArray[np.floating[Any]]]
+
+
+class SymmetryMap(TypedDict):
+    """The twins of the points of a mesh, as `mesh.symmetry_map` returns them."""
+
+    pairs: Sequence[tuple[int, int]] | NDArray[np.uint64]
+    midline: NotRequired[Sequence[int] | NDArray[np.uint64] | None]
+    axis: NotRequired[str]
+    center: NotRequired[float]
+    tolerance_m: NotRequired[float]
+    unmatched: NotRequired[Sequence[int] | NDArray[np.uint64]]
+    max_error_m: NotRequired[float]
+    coverage: NotRequired[float]
+
+
 def _parse_anchors(anchors: Mapping[str, Any] | None, count: int) -> _ParsedAnchors | None:
     if anchors is None:
         return None
@@ -643,7 +666,7 @@ def offset(  # noqa: PLR0913
     ids: Any,
     delta: Any,
     frame: Literal["surface", "world"] = "surface",
-    anchors: Mapping[str, Any] | None = None,
+    anchors: OffsetAnchors | Mapping[str, Any] | None = None,
     world: Any = None,
     transport: Literal["surface", "vertex"] = "vertex",
     folds: Mapping[str, float] | None = None,
@@ -825,7 +848,7 @@ def _resolve_fair_weights(  # noqa: PLR0913
     geometry: Geometry,
     ids: str | Sequence[int] | selection.Row | selection.Selector | None,
     region: str | None,
-    weights: Mapping[str, Any] | ArrayLike | None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None,
     reach_widths: float | None,
     *,
     mirror: bool,
@@ -869,7 +892,7 @@ def fair(  # noqa: PLR0913
     region: str | None = None,
     reach_widths: Positive | None = None,
     mirror: bool = False,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None = None,
     preserve_volume: UnitInterval = 0.6,
     iterations: NonNegativeInt = 1,
     boundary: Literal["fixed", "free"] = "fixed",
@@ -1015,9 +1038,6 @@ def _extract_pair_and_mid_ids(
     center_val: float,
 ) -> tuple[NDArray[np.uint64], NDArray[np.uint64] | None]:
     if isinstance(pairs, Mapping):
-        if "pairs" not in pairs:
-            message = "pairs mapping must contain 'pairs'"
-            raise ValueError(message)
         _check_pairs_plane(pairs, axis, center_val)
         pair_ids = _parse_pair_ids(pairs["pairs"])
         raw_mid = pairs.get("midline")
@@ -1171,10 +1191,10 @@ def symmetrize(  # noqa: PLR0913
     source: Literal["average", "positive", "negative"] = "average",
     blend: UnitInterval = 1.0,
     tolerance_m: Positive = 1e-4,
-    pairs: Mapping[str, Any] | ArrayLike | None = None,
+    pairs: SymmetryMap | Mapping[str, Any] | ArrayLike | None = None,
     ids: str | Sequence[int] | selection.Selector | None = None,
     region: str | None = None,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None = None,
     update_rest: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Make a mesh symmetric: both sides become the same, for positions, normals, morphs and the rest shape.
@@ -1328,7 +1348,7 @@ def capture_relief(  # noqa: PLR0913
     boundary: Literal["fixed", "free"] = "fixed",
     ids: str | Sequence[int] | selection.Selector | None = None,
     region: str | None = None,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None = None,
     frame: Literal["tangent", "normal", "world"] = "tangent",
 ) -> tuple[Data, dict[str, Any]]:
     """Save the fine detail of a surface, such as wrinkles or carving, to put it back once the shape has changed.
@@ -1503,7 +1523,7 @@ def apply_relief(  # noqa: PLR0913
     weight: Finite = 1.0,
     ids: str | Sequence[int] | selection.Selector | None = None,
     region: str | None = None,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None = None,
     scale_mode: Literal["preserve", "proportional"] = "preserve",
     anchor_from: int | str | ArrayLike | None = None,
     anchor_to: int | str | ArrayLike | None = None,

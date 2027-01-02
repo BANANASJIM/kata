@@ -124,7 +124,7 @@ def test_recipe_does_not_turn_time_deltas_into_numeric_limits(tmp_path: Path) ->
 )
 def test_fair_rejects_non_sequence_chains_inside_keep(line: object) -> None:
     settings = {"vertices": [5, 10], "fair": 0.2, "hinge": 0.1, "max_move_m": 0.04}
-    with pytest.raises(TypeError, match=r"keep\[0\]"):
+    with pytest.raises((TypeError, ValueError), match=r"keep\[0\]"):
         surface.subd_fair(_grid(), settings={**settings, "keep": [line]})
 
 

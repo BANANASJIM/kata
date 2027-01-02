@@ -566,7 +566,7 @@ def test_strips_follow_a_changed_line_and_keep_their_point_ids(tmp_path: Path) -
             r"strip lock: `across` 5 to 6 lies beside the surface, whose lines run from 0 \(-60\) to 4",
         ),
         ({"across": [1, 2], "tip": [1, -0.5]}, "strip lock: its tip at length -0.5 must lie below its root"),
-        ({"across": [1, 2], "tipp": [1, 1]}, "unknown field `tipp`, expected one of `across`, `tip`"),
+        ({"across": [1, 2], "tipp": [1, 1]}, "has no key 'tipp'; did you mean 'tip'\\? It takes across, tip"),
         ({"tip": [1, 1]}, "'lock' gives no `across`"),
     ],
 )

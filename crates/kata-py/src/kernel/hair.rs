@@ -15,7 +15,7 @@ pub(super) fn kernel_hair_cards<'py>(
     body: Option<&Part>,
     cover: Option<&Part>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: CardsSpec = from_python(spec, "spec")?;
+    let spec: CardsSpec = from_python(spec, "")?;
     let (mesh, report) = py
         .detach(|| {
             let around = Around {
@@ -38,7 +38,7 @@ pub(super) fn kernel_hair_canopy<'py>(
     body: Option<&Part>,
     cover: Option<&Part>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: CanopySpec = from_python(spec, "spec")?;
+    let spec: CanopySpec = from_python(spec, "")?;
     let seam_mesh = root_seam.map(|part| &part.0);
     let around = Around {
         body: body.map(|part| &part.0),
@@ -56,7 +56,7 @@ pub(super) fn kernel_hair_sheet<'py>(
     rails: &Part,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: SheetSpec = from_python(spec, "spec")?;
+    let spec: SheetSpec = from_python(spec, "")?;
     let (mesh, report) = py.detach(|| sheet(&rails.0, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }

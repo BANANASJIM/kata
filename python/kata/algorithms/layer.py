@@ -370,9 +370,6 @@ class _Desk:
             message = f"strokes hang on one another: {' on '.join((*chain, name))}"
             raise ValueError(message)
         spec = self.strokes[name]
-        if unknown := spec.keys() - Stroke.__annotations__.keys():
-            message = f"unknown keys {sorted(unknown)}; a stroke takes {sorted(Stroke.__annotations__)}"
-            raise ValueError(message)
         on = spec.get("on")
         base: stroke_kernel.Curve | stroke_kernel.Stroke | None = None
         if on is not None:
@@ -839,12 +836,20 @@ def layer_seat(  # noqa: PLR0913
     return geometry.replace(point={"position": positions}, corner=corner), {"pins": report}
 
 
+class FaceAnchor(TypedDict):
+    """A place on a face, by its stable ID, the triangle of its fan and the weights of the corners of that."""
+
+    face: int
+    triangle: int
+    barycentric: Sequence[float]
+
+
 @register(id="layer_transfer", point_sources=points_from("geometry"))
 def layer_transfer(  # noqa: PLR0913
     geometry: Geometry,
     driver: Geometry,
     *,
-    anchors: Sequence[Mapping[str, Any]] | None = None,
+    anchors: Sequence[FaceAnchor | Mapping[str, Any]] | None = None,
     region: str | None = None,
     keep_skin: bool = False,
     morphs: Sequence[str] | None = None,

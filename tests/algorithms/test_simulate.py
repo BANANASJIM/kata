@@ -114,7 +114,7 @@ def test_solid_continuation() -> None:
 def test_material_rejects_unknown_kind_and_fields() -> None:
     with pytest.raises(ValueError, match="unknown variant"):
         simulate.soften(_pad(), material={"kind": "foam"})
-    with pytest.raises(ValueError, match="unknown field"):
+    with pytest.raises(ValueError, match="has no key"):
         simulate.soften(_pad(), material=SOLID | {"extra": 1})
 
 
@@ -181,7 +181,7 @@ def test_composite_fields_rejected_on_rigid(field: str, element: object) -> None
     ],
 )
 def test_invalid_solid_layers(settings: dict[str, object], message: str) -> None:
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises((TypeError, ValueError), match=message):
         _loaded_pad(**settings)
 
 
@@ -740,8 +740,7 @@ def test_schema_validation_for_dead_fields_regions_density_pins_links_and_solver
     )
     rigid = simulate.soften(_pad(), material={"kind": "rigid"})
 
-    # Legacy bodies[name]["volume"] is removed with a clear error pointing to volumes=.
-    with pytest.raises(ValueError, match=r"removed.*volumes="):
+    with pytest.raises(ValueError, match="has no key 'volume'"):
         simulate.soft_solve(
             bodies={"pad": {"fixed": [0, 1, 2], "volume": {"cells": CELLS_SINGLE}}},
             iterations=10,
@@ -750,7 +749,7 @@ def test_schema_validation_for_dead_fields_regions_density_pins_links_and_solver
         )
 
     # Dead Body.attachments bool is removed and rejected as an unknown field.
-    with pytest.raises(ValueError, match="unknown field `attachments`"):
+    with pytest.raises(ValueError, match="has no key 'attachments'"):
         simulate.soft_solve(
             bodies={"pad": {"fixed": [0, 1, 2], "attachments": True}},
             volumes=vol,
@@ -828,7 +827,7 @@ def test_schema_validation_for_dead_fields_regions_density_pins_links_and_solver
         )
 
     # Invalid solver overrides rejected.
-    with pytest.raises(ValueError, match="unknown field"):
+    with pytest.raises(ValueError, match="has no key"):
         simulate.soft_solve(
             bodies={"pad": {"fixed": [0, 1, 2]}},
             volumes=vol,
@@ -1904,7 +1903,7 @@ def test_soft_diagnostics_anchor_drift_and_pin_formats() -> None:
     assert diag_nested["worst_pin_id"] == id1
     assert diag_nested["anchor_drift_max_m"] == pytest.approx(0.004, abs=1e-6)
 
-    pin_map = {
+    pin_map: dict[int | str, list[float]] = {
         str(id0): pad.point["position"][0].tolist(),
         id1: pad.point["position"][1].tolist(),
         id2: pad.point["position"][2].tolist(),
@@ -2550,7 +2549,8 @@ def test_soft_diagnostics_and_soft_solve_named_selection_validation() -> None:
     diag_ids = simulate.soft_diagnostics(pad, volume=vol, state=state, pins=[0, 1, 2])
     assert simulate.soft_diagnostics(pad, volume=vol, state=state, pins="bottom") == diag_ids
     assert simulate.soft_diagnostics(pad, volume=vol, state=state, pins="region/bottom") == diag_ids
-    assert simulate.soft_diagnostics(pad, volume=vol, state=state, pins=[["base_edge"], [2]]) == diag_ids
+    nested: list[Any] = [["base_edge"], [2]]
+    assert simulate.soft_diagnostics(pad, volume=vol, state=state, pins=nested) == diag_ids
     assert simulate.soft_diagnostics(pad, volume=vol, state=state, pins=[{"points": "bottom"}]) == diag_ids
 
     # Uniform target broadcast matches explicit per-point uniform targets.

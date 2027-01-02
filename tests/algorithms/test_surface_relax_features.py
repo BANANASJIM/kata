@@ -870,19 +870,19 @@ def test_surface_relax_slides_target_region_closed_loop_and_errors() -> None:
     # Error cases.
     with pytest.raises(ValueError, match="no edge region 'missing'"):
         deform.surface_relax(tube_src, tube_target, slides=[{"ids": mid_ids, "target_region": "missing"}])
-    with pytest.raises(ValueError, match="exactly one of 'plane', 'curve', or 'target_region'"):
+    with pytest.raises(ValueError, match="has no key 'target_region'"):
         deform.surface_relax(
             tube_src,
             tube_target,
             slides=[{"ids": mid_ids, "curve": mid_poly.tolist(), "target_region": "mid"}],
         )
-    with pytest.raises(ValueError, match="exactly one of 'plane', 'curve', or 'target_region'"):
+    with pytest.raises(ValueError, match="has no key 'target_region'"):
         deform.surface_relax(
             tube_src,
             tube_target,
             slides=[{"ids": mid_ids, "plane": [[0, 0, 0], [1, 0, 0]], "target_region": "mid"}],
         )
-    with pytest.raises(ValueError, match="inferred from 'target_region'"):
+    with pytest.raises(ValueError, match="It takes ids, curve, closed or ids, target_region"):
         deform.surface_relax(
             tube_src,
             tube_target,
