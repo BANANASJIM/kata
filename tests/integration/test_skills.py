@@ -1,5 +1,6 @@
 """The skills in `.agents/skills` work: each example runs from an empty folder, and what it saves opens again."""
 
+import itertools
 import json
 import os
 import subprocess
@@ -202,6 +203,22 @@ def test_the_slit_in_the_skill_is_open_and_clean() -> None:
     assert len(openings(ran["g"])) == 2
     hem = ran["ids"]["front"][-1, -1], ran["ids"]["back"][-1, -1]
     assert hem[0] != hem[1]
+
+
+@pytest.mark.gpu
+def test_the_steps_for_drawing_hair_run_one_after_another(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = (SKILLS / "kata-hair/references/draw.md").read_text(encoding="utf-8")
+    steps = [block.split("```")[0] for block in text.split("```python\n")[1:]]
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "path", [*sys.path])
+    made: dict[str, Any] = {}
+    exec("\n".join(steps).replace("path/to/kata", SKILLS.parents[1].as_posix()), made)  # noqa: S102
+    c = made["c"]
+    assert not c.warnings
+    assert (tmp_path / "lock.png").exists()
+    assert (tmp_path / "tied.png").exists()
+    for one, other in itertools.pairwise(made["locks"]):
+        np.testing.assert_allclose(lines.read_lock(c, "sheets", one)["B"], lines.read_lock(c, "sheets", other)["A"])
 
 
 def test_hair_covers_the_head_and_one_lock_changes_alone(tmp_path: Path) -> None:

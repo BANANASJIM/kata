@@ -1,4 +1,4 @@
-"""Hair meshes from guide curves: locks, caps that split into locks, flat pieces."""
+"""Hair meshes from guide curves: locks between three lines, locks along one line, joined pieces."""
 
 import hashlib
 import itertools
@@ -581,7 +581,7 @@ def hair_cards(  # noqa: PLR0913
     custom_closed: bool = True,
     custom_creases: Sequence[NonNegativeInt] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Make hair: turn guide curves into solid anime locks with a section shape, tips and UVs.
+    """Sweep a solid lock along each hair guide, with one section shape, forks, tips and UVs.
 
     Sweep directed-tree edge-curve `Geometry` IR into anime hair cards with manifold Y-splits and dual UV.
 
@@ -732,7 +732,7 @@ def hair_canopy(  # noqa: PLR0913
     custom_closed: bool = True,
     custom_creases: Sequence[NonNegativeInt] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Make a smooth hair cap over the head that splits into separate locks lower down, as for a bob or bangs.
+    """Join guide curves side by side into one smooth piece that splits lower down.
 
     Sweep a canopy that splits into locks at `split_u` and check it against optional `body` and `cover` surfaces.
 
@@ -915,7 +915,7 @@ def hair_sheet(  # noqa: PLR0913
     custom_closed: bool = True,
     custom_creases: Sequence[NonNegativeInt] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Make a lock or flat piece of hair between a left and a right edge curve, with or without a third for its crest.
+    """Make hair lock by lock, as bangs, a bob, a ponytail or twin tails, each from two edge curves and a crest.
 
     Loft two edge rails and an optional third crest rail for varying thickness and ridge position.
 
