@@ -582,6 +582,12 @@ def _isolated_groups(
     return isolated, of_chain
 
 
+def _held_by(geometry: Geometry, skeleton: Skeleton, joint: str) -> Geometry:
+    shape = (len(geometry.point["id"]), 1)
+    row = skin_kernel.joint_index(skeleton.names, joint)
+    return _with_skin(geometry, skeleton, np.full(shape, row, np.uint16), np.ones(shape, np.float32))
+
+
 def _chain_groups(
     geometry: Geometry, table: Mapping[str, Mapping[str, Any]], isolate_by: Literal["region", "structure"] | None
 ) -> tuple[NDArray[np.int32], list[list[int]], list[str]]:
@@ -748,7 +754,7 @@ def bind_chains(  # noqa: PLR0913
     if isinstance(chains, Data) and not table and not partial:
         elements = geometry.face if len(geometry.face.get("size", ())) else geometry.edge
         here = [name for name in selection.authored_regions(geometry, elements) if name not in strand_kernel.SIDES]
-        return bind_rigid(geometry, skeleton, joint=root_joint), {"still": here, "chains": 0, "warnings": []}
+        return _held_by(geometry, skeleton, root_joint), {"still": here, "chains": 0, "warnings": []}
     _check_joint_palette(geometry, skeleton, partial=partial)
     mask_weights, _ = selection.resolve_point_weights(
         geometry, ids=ids, region=region, weights=weights, default_all=False
@@ -1427,8 +1433,7 @@ def bind_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, region: st
         message = f"region {region!r} has no vertices"
         raise ValueError(message)
     if mask is None or mask.all():
-        shape = (len(geometry.point["id"]), 1)
-        return _with_skin(geometry, skeleton, np.full(shape, idx, np.uint16), np.ones(shape, np.float32))
+        return _held_by(geometry, skeleton, joint)
     if "skin_joint" not in geometry.point or "skin_weight" not in geometry.point:
         message = f"region {region!r} leaves {int((~mask).sum())} point(s) unbound, bind the whole geometry first"
         raise ValueError(message)

@@ -95,7 +95,7 @@ Steps of the body are now one level down, such as `rig/body/arms`. The turns are
 `whole` does this too. It puts the layers of hair into one part, `hair/all`, and hangs it on springs with the recipe `rig.strands`. Short hair and what lies on the skull stays with the head. To hang something by hand, such as a ribbon or hair of your own, give the recipe one part with named strands:
 
 ```python
-c = c.use(library.get("rig.strands"), id="ribbon/swing", prefix="ribbon/", outer={"part": "ribbon"})
+c = c.use(library.get("rig.strands"), id="ribbon/swing", prefix="ribbon", outer={"part": "ribbon"})
 ```
 
 The recipe makes a chain of joints for each bunch that hangs free, weights, balls and capsules on the body that keep it out, and springs in the slot `spring_bones`. These go into the VRM. `c.report("hair/all/swing/chains")` names the chains and the strands in each.
@@ -104,7 +104,7 @@ The recipe makes a chain of joints for each bunch that hangs free, weights, ball
 - **Hold a chain in a place of your own** by turning its joints like any other: `turns={"spring.hair.tailBase.01": {"x": -30}}`. The springs leave a chain alone that `turns` names. Turn several of its joints a little to bend it.
 - **Softer or stiffer:** `c.revise("hair/all/swing", stiffness=[1, 0.5])`, at the root and at the tip. The start is `[2, 1]`. Judge it in a slow step, a quick turn and a sudden stop: it should swing on for about half a second and not shake.
 - **Let it hang down:** springs have no weight at first, which keeps the shape you drew. If the body bends far forward, a ponytail then stands off. `gravity=0.5` lets it fall, and it also sinks a little at rest.
-- **Other bunches:** `c.revise("hair/all/swing/chains", chains={"tail": {"strands": "tail*"}, "lock*": {}})` in place of those it found. `kata.spec("rig.cluster_chains")` has all it takes.
+- **Other bunches:** `c.revise("hair/all/swing/chains", chains={"tail": {"strands": "tail*"}, "sides": {"strands": ["curl*", "stem*"], "count": 2}})` in place of those it found. `kata.spec("rig.cluster_chains")` has all it takes.
 
 ## Pose it
 

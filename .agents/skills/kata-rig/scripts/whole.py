@@ -40,9 +40,8 @@ def whole(character: kata.Character) -> kata.Character:
 
     The head goes onto the neck, and every part that has no weights yet goes along and turns with it. Another stage of
     the same head, such as the smooth skin that the hair was drawn on, is hidden. The layers of hair become one part,
-    `hair/all`, and its long locks swing. Call it again after you add a part to
-    the head or put in another head, and the new parts go along too. Make eyes that turn afterwards, on `body/skin` and
-    the skeleton that this makes.
+    `hair/all`, and its long locks swing. Call it again after you add a part to the head or put in another head, and the
+    new parts go along too. Make eyes that turn afterwards, on `body/skin` and the skeleton that this makes.
     """
     library = character.library
     if all(entry.id != "rig" for entry in character.recipe.entries):
@@ -61,7 +60,7 @@ def swing(character: kata.Character, layers: list[str], slot: str = "hair/all") 
     parts = {layer.replace("/", "_"): kata.At(layer) for layer in layers}
     character = character.apply(mesh.combine, slot, id=slot, tag_parts=False, **parts)
     hide = [(mesh.set_deliver, layer, {"id": f"{layer}/hidden", "deliver": False}) for layer in layers]
-    strands = {"id": f"{slot}/swing", "prefix": f"{slot}/", "outer": {"part": slot}}
+    strands = {"id": f"{slot}/swing", "prefix": slot, "outer": {"part": slot}}
     return character.apply_steps([*hide, (character.library.get("rig.strands"), strands)])
 
 
@@ -90,7 +89,7 @@ def _regions(part: kata.Geometry) -> set[str]:
 
 def on_head(library: kata.Library, slot: str) -> tuple[kata.Asset, dict[str, Any]]:
     """What `apply_steps` takes to put a part on the head and let it turn along."""
-    return library.get("rig.on_head"), {"id": f"{slot}/on_head", "prefix": f"{slot}/", "outer": {"part": slot}}
+    return library.get("rig.on_head"), {"id": f"{slot}/on_head", "prefix": slot, "outer": {"part": slot}}
 
 
 def loose(character: kata.Character) -> dict[str, kata.Geometry]:
