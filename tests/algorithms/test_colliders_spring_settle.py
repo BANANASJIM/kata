@@ -943,8 +943,11 @@ def test_plane_collider_and_cone_hinge_limits_settle_and_validate() -> None:
         chains={"s": ["c0", "c1", "c_leaf"]},
         stiffness_force=0.0,
         gravity_power=1.0,
-        limits={"kind": "cone", "angle": cone_rad},
+        limits={"kind": "cone", "angle": 25.0},
     )
+    wider = {"kind": "cone", "angle": [20, 40]}
+    ramp = rig.spring_bones(skel, chains={"s": ["c0", "c1", "c_leaf"]}, limits=wider)[0].value["springs"][0]["joints"]
+    assert [round(math.degrees(row["limit"]["angle"])) for row in ramp[:-1]] == [20, 40]
     # Leaf joint must not carry a limit entry per VRMC_springBone_limit 1.0.
     assert "limit" in sb_cone.value["springs"][0]["joints"][0]
     assert "limit" not in sb_cone.value["springs"][0]["joints"][-1]
@@ -964,7 +967,7 @@ def test_plane_collider_and_cone_hinge_limits_settle_and_validate() -> None:
         stiffness_force=0.0,
         gravity_power=1.0,
         gravity_dir=(0.0, -0.5, 0.8660254),
-        limits={"s": {"kind": "hinge", "angle": hinge_rad}},
+        limits={"s": {"kind": "hinge", "angle": 20.0}},
     )
     settled_hinge, rep_hinge = simulate.spring_settle(skel, spring_bones=sb_hinge, max_steps=400, tolerance_m=1e-6)
     assert rep_hinge["converged"] is True
@@ -985,9 +988,39 @@ def test_plane_collider_and_cone_hinge_limits_settle_and_validate() -> None:
         {"kind": "cone", "angle": True},
         {"kind": "cone", "angle": float("nan")},
         {"kind": "cone", "angle": -0.1},
-        {"kind": "hinge", "angle": 4.0},
+        {"kind": "hinge", "angle": 181.0},
         {"kind": "cone", "angle": 0.5, "rotation": [0, 0, 0, 0]},
         {"kind": "spherical", "angle": 0.5},
     ):
         with pytest.raises((ValueError, TypeError)):
             rig.spring_bones(skel, chains={"s": ["c0", "c1"]}, limits=bad_limit)
+
+
+def test_parts_add_their_springs_and_keep_to_their_own_colliders() -> None:
+    skeleton = rig.append_chains(chains=[[("root", [0, 1, 0]), ("a0", [0.3, 1, 0]), ("a1", [0.3, 0.7, 0])]])
+    skeleton = rig.append_chains(skeleton, parent="root", chains=[[("b0", [-0.3, 1, 0]), ("b1", [-0.3, 0.7, 0])]])
+
+    def ball(radius: float) -> dict[str, Any]:
+        shape = {"kind": "sphere", "offset": [0, 0, 0], "radius": radius}
+        return {
+            "colliders": {"root_col": {"joint": "root", "shape": shape}},
+            "collider_groups": {"default": ["root_col"]},
+        }
+
+    empty, _ = rig.spring_bones(skeleton)
+    assert list(empty.value["springs"]) == []
+    first, _ = rig.spring_bones(skeleton, chains={"a": ["a0", "a1"]}, colliders=ball(0.1), base=empty)
+    both, report = rig.spring_bones(skeleton, chains={"b": ["b0", "b1"]}, colliders=ball(0.2), base=first)
+    table = both.to_plain()
+    assert report["springs"] == 2
+    sizes = [
+        [
+            table["colliders"][name]["shape"]["radius"]
+            for group in spring["collider_groups"]
+            for name in table["collider_groups"][group]
+        ]
+        for spring in table["springs"]
+    ]
+    assert sizes == [[0.1], [0.2]]
+    same, _ = rig.spring_bones(skeleton, chains={"b": ["b0", "b1"]}, colliders=ball(0.1), base=first)
+    assert list(same.value["colliders"]) == ["root_col"]

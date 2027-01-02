@@ -7,10 +7,11 @@
 """
 
 import argparse
+import itertools
 import sys
 import warnings
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import kata
 from kata.algorithms import mesh
@@ -39,9 +40,9 @@ def whole(character: kata.Character) -> kata.Character:
     """Rig a character that holds a body, a head and what was made on that head, each as it came from its recipe.
 
     The head goes onto the neck, and every part that has no weights yet goes along and turns with it. Another stage of
-    the same head, such as the smooth skin that the hair was drawn on, is hidden. Call it again after you add a part to
-    the head or put in another head, and the new parts go along too. Make eyes that turn afterwards, on `body/skin` and
-    the skeleton that this makes.
+    the same head, such as the smooth skin that the hair was drawn on, is hidden. Several layers of hair become one
+    part, `hair/all`, and their long locks swing. Call it again after you add a part to the head or put in another head,
+    and the new parts go along too. Make eyes that turn afterwards, on `body/skin` and the skeleton that this makes.
     """
     library = character.library
     if all(entry.id != "rig" for entry in character.recipe.entries):
@@ -50,7 +51,26 @@ def whole(character: kata.Character) -> kata.Character:
     head, parts = _regions(geometry(character, "head/placed")), loose(character)
     stages = [slot for slot, part in parts.items() if head <= _regions(part)]
     hide = [(mesh.set_deliver, slot, {"id": f"{slot}/hidden", "deliver": False}) for slot in stages]
-    return character.apply_steps([*hide, *(on_head(library, slot) for slot in parts if slot not in stages)])
+    character = character.apply_steps([*hide, *(on_head(library, slot) for slot in parts if slot not in stages)])
+    hair = [slot for slot, part in parts.items() if "curve_u" in part.point]
+    return swing(character, hair) if hair else character
+
+
+def swing(character: kata.Character, layers: list[str]) -> kata.Character:
+    """Hang what is long and free in these layers of hair on springs, as one part: `hair/all`, then `hair/all.2`.
+
+    A lock that goes through several layers swings as one. The layers are hidden. One alone stays in its own slot.
+    """
+    steps: list[Any] = []
+    slot = layers[0]
+    if len(layers) > 1:
+        free = itertools.chain(["hair/all"], (f"hair/all.{k}" for k in itertools.count(2)))
+        slot = next(name for name in free if name not in character.values)
+        parts = {layer.replace("/", "_"): kata.At(layer) for layer in layers}
+        steps.append((mesh.combine, slot, {"id": slot, "tag_parts": False, **parts}))
+        steps += [(mesh.set_deliver, layer, {"id": f"{layer}/hidden", "deliver": False}) for layer in layers]
+    strands = {"id": f"{slot}/swing", "prefix": slot, "outer": {"part": slot}}
+    return character.apply_steps([*steps, (character.library.get("rig.strands"), strands)])
 
 
 def _check(character: kata.Character) -> None:
@@ -78,7 +98,7 @@ def _regions(part: kata.Geometry) -> set[str]:
 
 def on_head(library: kata.Library, slot: str) -> tuple[kata.Asset, dict[str, Any]]:
     """What `apply_steps` takes to put a part on the head and let it turn along."""
-    return library.get("rig.on_head"), {"id": f"{slot}/on_head", "prefix": f"{slot}/", "outer": {"part": slot}}
+    return library.get("rig.on_head"), {"id": f"{slot}/on_head", "prefix": slot, "outer": {"part": slot}}
 
 
 def loose(character: kata.Character) -> dict[str, kata.Geometry]:
@@ -86,9 +106,14 @@ def loose(character: kata.Character) -> dict[str, kata.Geometry]:
     return {name: part for name, part in _finished(character, {}).items() if "skin_joint" not in part.point}
 
 
-def in_pose(character: kata.Character, turns: Turns) -> dict[str, kata.Geometry]:
-    """The finished parts of a character in a pose, both arms and legs alike."""
-    parts = _finished(character, turns)
+def in_pose(
+    character: kata.Character, turns: Turns, springs: Literal["rest", "off"] | dict[str, float] = "rest"
+) -> dict[str, kata.Geometry]:
+    """The finished parts of a character in a pose. Turns of the left side alone count for both arms and legs.
+
+    `springs` is that of `kata.posed`: `{"over_s": 0.25}` shows hair and cloth in full swing, as the move ends.
+    """
+    parts = _finished(character, turns, springs)
     if left := [name for name, part in parts.items() if "skin_joint" not in part.point]:
         message = (
             f"no joint moves {', '.join(left)}: they stay where they were made. If that was on the head, call "
@@ -98,10 +123,13 @@ def in_pose(character: kata.Character, turns: Turns) -> dict[str, kata.Geometry]
     return parts
 
 
-def _finished(character: kata.Character, turns: Turns) -> dict[str, kata.Geometry]:
+def _finished(
+    character: kata.Character, turns: Turns, springs: Literal["rest", "off"] | dict[str, float] = "rest"
+) -> dict[str, kata.Geometry]:
+    alike = any(".L" in joint for joint in turns) and not any(".R" in joint for joint in turns)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", kata.StepWarning)  # of parts without weights
-        parts = kata.posed(character, turns=turns, mirror=any(".L" in joint for joint in turns))
+        parts = kata.posed(character, turns=turns, mirror=alike, springs=springs)
     return {name: part for name, part in parts.items() if isinstance(part, kata.Geometry) and len(part.face["size"])}
 
 

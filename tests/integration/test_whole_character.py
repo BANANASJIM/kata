@@ -1,17 +1,19 @@
 """`rig.character` puts a head on a body and makes both move, and `rig.on_head` takes along what sits on the head."""
 
+import json
 import warnings
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import face, mesh, rig, skin, surface
+from kata.algorithms import face, hair, mesh, rig, simulate, skin, surface
 from rig_demo import Turns
-from whole import LOOK_DOWN, LOOK_LEFT, in_pose, whole
+from whole import LOOK_DOWN, LOOK_LEFT, LOOK_UP, in_pose, whole
 
 LIBRARY = Path(__file__).parents[2] / "library"
 PAIRS = [("body.start", "hair.start_changli"), ("body.start_feixiao", "head.start_nelly")]
@@ -75,7 +77,7 @@ def test_all_that_is_on_the_head_turns_with_it_and_the_shoulders_stay(made: Made
     assert {"start/seed", "start/cage", "head/placed", "head/skin"}.isdisjoint(rest)
     assert {"start/teeth_upper", "start/tongue"} <= rest.keys()
     for turns in (LOOK_DOWN, LOOK_LEFT):
-        posed, matrix = in_pose(c, turns), turned(c, turns)
+        posed, matrix = in_pose(c, turns, springs="off"), turned(c, turns)
         for slot in rest.keys() - {"body/skin"}:
             there = places(rest[slot]) @ matrix[:3, :3].T + matrix[:3, 3]
             np.testing.assert_allclose(places(posed[slot]), there, atol=1e-5)
@@ -111,6 +113,44 @@ def test_hair_stays_as_it_lay_on_the_head(made: Made) -> None:
     for layer in ("inner", "middle", "outer", "fine"):
         there = places(alone[f"hair/{layer}"]) @ matrix.T + shift
         np.testing.assert_allclose(places(c[f"hair/{layer}"]), there, atol=1e-5)
+
+
+def strip(x: float, top: float, length: float) -> dict[str, Any]:
+    """A lock behind the head that hangs straight down."""
+    return {"points": [[x, top - length * k / 6, -0.12 - 0.02 * k / 6] for k in range(7)], "width": 0.02}
+
+
+def with_lock(c: kata.Character, slot: str, **guides: dict[str, Any]) -> kata.Character:
+    c = c.apply(hair.hair_guides, f"{slot}/lines", id=f"{slot}_lines", guides=guides)
+    return c.apply(hair.hair_cards, slot, id=slot, guides=kata.At(f"{slot}/lines"))
+
+
+def chains_of(c: kata.Character) -> list[str]:
+    table = c["spring_bones"]
+    assert isinstance(table, kata.Data)
+    return [spring["name"] for spring in table.to_plain()["springs"]]
+
+
+def test_locks_swing_whether_they_come_alone_or_later(made: Made) -> None:
+    c = whole(with_lock(made(*PAIRS[1]), "first", **{"side/left": strip(0.05, 0.12, 0.4)}))
+    assert chains_of(c) == ["side.left"]
+    c = whole(with_lock(c, "second", lock=strip(-0.05, 0.12, 0.4)))
+    assert chains_of(c) == ["side.left", "lock"]
+    c = whole(with_lock(with_lock(c, "third", tail=strip(-0.035, 0.12, 0.5)), "fourth", lock=strip(0.035, 0.12, 0.5)))
+    assert set(chains_of(c)) == {"side.left", "lock", "tail", "lock.2"}
+    shown = in_pose(c, {})
+    assert {"first", "second", "hair/all"} <= shown.keys()
+    assert {"third", "fourth"}.isdisjoint(shown)
+
+
+def test_a_braid_on_the_chest_stays_there_as_the_head_goes_down(made: Made) -> None:
+    line = [[0.075, 0.04, -0.045], [0.085, 0, -0.03], [0.08, -0.1, 0.03], [0.07, -0.2, 0.07], [0.065, -0.3, 0.1]]
+    braid = {"points": line, "width": 0.02}
+    c = whole(with_lock(made(*PAIRS[1]), "braid", braid=braid))
+    assert chains_of(c) == ["braid"]
+    parts = in_pose(c, LOOK_DOWN)
+    low = places(parts["braid"])[places(c["braid"])[:, 1].argsort()[:20]]
+    assert np.median(low[:, 2]) > 0.03, "the end does not go behind the shoulder"
 
 
 def test_a_part_that_comes_later_is_missed_and_goes_along_after_another_call(made: Made) -> None:
@@ -154,6 +194,44 @@ def test_what_cannot_be_made_whole_is_told() -> None:
     rigged = body.use(library.get("rig.body"), id="moves").use(library.get("head.start_nelly"), id="head")
     with pytest.raises(ValueError, match=r"there is a skeleton already"):
         whole(rigged)
+
+
+def test_long_hair_swings_and_stays_out_of_the_body(made: Made) -> None:
+    c = made(*PAIRS[0])
+    assert "hair/outer" not in in_pose(c, {}), "the layers are one part now"
+    still, swung = (in_pose(c, LOOK_UP, springs=how) for how in ("off", "rest"))
+    deep = [
+        -np.nanmin(skin.closest_points(parts["body/skin"], places(parts["hair/all"]))["signed_distance"])
+        for parts in (still, swung)
+    ]
+    assert deep[0] > 0.05, "a stiff ponytail goes through the back"
+    assert deep[1] < 0.015
+    rest = in_pose(c, {})
+    np.testing.assert_allclose(places(rest["hair/all"]), places(c["hair/all"]), atol=1e-4)
+    bones = c["skeleton"]
+    assert isinstance(bones, kata.Skeleton)
+    ahead = np.array(bones.joint["translation"])
+    ahead[bones.joint["parent"] < 0] += [0, 0, 1.3]
+    there = kata.Skeleton(bones.names, dict(bones.joint) | {"translation": ahead})
+    walked, _ = simulate.spring_swing(bones, there, spring_bones=c["spring_bones"], over_s=1, at_s=0.5)
+    before, after = (rig.world_matrices(held)[:, :3, 3] for held in (bones, walked))
+    far = np.linalg.norm((after - after[0]) - (before - before[0]), axis=1)
+    assert far.max() < 0.01, "a walk alone does not blow the hair back"
+    chains = c["hair/all/chains"]
+    assert isinstance(chains, kata.Data)
+    tail = next(row for name, row in chains.value.items() if "tailBase/A" in row["strands"])
+    held = in_pose(c, {tail["joints"][0]: {"x": 30}})
+    assert np.abs(places(held["hair/all"]) - places(rest["hair/all"])).max() > 0.2, "a chain stays as it is turned"
+    soft = c.revise("hair/all/swing", stiffness=[1, 0.5])
+    springs = soft["spring_bones"]
+    assert isinstance(springs, kata.Data)
+    assert springs.value["springs"][0]["joints"][0]["stiffness"] == 1
+    blob, _ = kata.export_vrm(c, meta={"name": "Whole", "authors": ["tests"]})
+    table = c["spring_bones"]
+    assert isinstance(table, kata.Data)
+    made_there = json.loads(blob[20 : 20 + int.from_bytes(blob[12:16], "little")])["extensions"]["VRMC_springBone"]
+    for key in ("springs", "colliders"):
+        assert len(made_there[key]) == len(table.value[key])
 
 
 @pytest.mark.parametrize("kind", ["vrm", "glb"])

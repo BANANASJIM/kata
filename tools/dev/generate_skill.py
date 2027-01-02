@@ -296,7 +296,7 @@ def render_skill() -> str:
         ),
         (
             "| Put a head on a body and make both move | `c.use(library.get('rig.character'), id='rig')` on a "
-            "character that holds both -> `c.use(library.get('rig.on_head'), id='hair', prefix='hair/', "
+            "character that holds both -> `c.use(library.get('rig.on_head'), id='hair', prefix='hair', "
             "outer={'part': 'hair/outer'})` for each part made on the head. `whole` in "
             "[whole.py](../kata-rig/scripts/whole.py) does all of it in one call |"
         ),
@@ -328,15 +328,15 @@ def render_skill() -> str:
             "which lock is which with `look={'names': slot}`; to change the shape later, `revise` a line |"
         ),
         (
-            "| Make strands move | join the cards with `mesh.combine` -> `rig.cluster_chains(..., chains={'tail.L': "
-            "{'strands': 'tail*.L'}, 'back': {'strands': 'back*', 'count': 5, 'start': 0.3}})` into the slots "
-            "`skeleton` and `chains`; strands it does not name stay -> "
-            "`skin.bind_chains(..., chains=kata.Live('chains'))` -> "
+            "| Make hair or ribbons swing | join the cards with `mesh.combine(tag_parts=False, ...)` -> "
+            "`c.use(library.get('rig.strands'), id='hair/swing', prefix='hair', outer={'part': 'hair/all'})` on a "
+            "character with `skeleton` and a skinned `body/skin` -> `kata.render(kata.posed(c, turns=...), camera)` "
+            "shows it at rest in a pose, and with `springs={'over_s': 0.25}` in full swing. Step by step it is "
+            "`rig.cluster_chains(..., on=body)`, or `chains={'tail.L': {'strands': 'tail*.L'}}` to choose yourself, "
+            "into the slots `skeleton` and `chains` -> `skin.bind_chains(..., chains=kata.Live('chains'))` -> "
             "`rig.fit_colliders(body, ..., clear=kata.Live('chains'))` -> `rig.spring_bones(..., strands=...)` into "
-            "the slot `spring_bones` -> `skin.strand_trial(..., head=..., body=...)` tries poses and tells what gets "
-            "into the body; read `Character.warnings` and the sides and strands in the report of the chains -> look at "
-            "`kata.render(kata.posed(c, skeleton), camera)` with the skeleton of `rig.pose_skeleton` -> "
-            "`simulate.spring_settle`, or of `simulate.spring_swing` in the middle of a quick turn |"
+            "the slot `spring_bones`. `skin.strand_trial(..., head=..., body=...)` tries poses and tells what gets "
+            "into the body |"
         ),
         (
             "| Preserve rig metadata on export | `kata.io.external.read` -> `kata.export_vrm` for `mapping`, "
