@@ -343,10 +343,10 @@ def _capture_pairs(before: Geometry, after: Geometry, match: str) -> list[tuple[
     before_ids = before.point["id"]
     before_rows = packing.rows_by_id(before_ids)
 
-    def _topology_pairs() -> list[tuple[int, int, int]]:
+    def _topology_pairs(hint: str = "") -> list[tuple[int, int, int]]:
         mismatch = _topology_mismatch(before, after)
         if mismatch is not None:
-            message = f"capture_offset (match={match!r}) requires identical topology: {mismatch}"
+            message = f"capture_offset (match={match!r}) requires identical topology: {mismatch}{hint}"
             raise ValueError(message)
         seen: set[int] = set()
         pairs: list[tuple[int, int, int]] = []
@@ -368,19 +368,16 @@ def _capture_pairs(before: Geometry, after: Geometry, match: str) -> list[tuple[
     if match == "id":
         return [(pid, before_rows[pid][0], after_rows[pid][0]) for pid in common]
 
-    # match == "auto": prefer stable ID match unless IDs do not overlap or look like stripped sequential 0..N-1 IDs
-    # on an identical-topology external mesh whose upstream `before` carries custom stable IDs.
-    if has_after_ids:
-        after_ids = after.point["id"]
-        stripped_sequential = (
-            len(after_ids) == len(before_ids)
-            and bool(np.array_equal(after_ids, np.arange(len(after_ids), dtype=np.uint64)))
-            and not bool(np.array_equal(before_ids, after_ids))
-            and _topology_mismatch(before, after) is None
-        )
-        if common and not stripped_sequential:
-            return [(pid, before_rows[pid][0], after_rows[pid][0]) for pid in common]
-    return _topology_pairs()
+    # match == "auto": match by stable ID when all IDs and topology agree (allowing reordered rows),
+    # otherwise fall back to row-for-row matching on identical topology (e.g. stripped external IDs).
+    if (
+        has_after_ids
+        and before_rows.keys() == after_rows.keys()
+        and _topology_mismatch(before, after, by_id=True) is None
+    ):
+        return [(pid, before_rows[pid][0], after_rows[pid][0]) for pid in common]
+    hint = "; pass match='id' to match shared point IDs across different topologies" if common else ""
+    return _topology_pairs(hint)
 
 
 @query(id="capture_offset")
@@ -391,9 +388,10 @@ def capture_offset(
 
     Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors.
 
-    Matches points by stable `point["id"]` when preserved (`match="id"` or `"auto"`), or falls back to
-    row-for-row matching on identical topology (`match="topology"` or `"auto"` when an external tool stripped
-    custom point IDs), rejecting mismatched topology cleanly. Returns a dict with keys `ids`, `delta`, `world`,
+    In `match="auto"` (default), requires identical topology: pairs by stable `point["id"]` when all IDs and
+    topology match (including rows in a different order), or falls back to row-for-row matching when an external tool
+    stripped custom point IDs. Use `match="topology"` to force row-for-row matching, or `match="id"` to pair
+    shared `point["id"]` values across differing topologies. Returns a dict with keys `ids`, `delta`, `world`,
     `anchors`, and `frame` that replays directly via `shape.offset(geometry, **captured)`.
 
     >>> from kata.core.value import Geometry

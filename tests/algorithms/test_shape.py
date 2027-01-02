@@ -1509,3 +1509,35 @@ def test_a_sheet_folded_onto_itself_is_told_in_full(columns: int) -> None:
     assert report["inverted"] == columns * (n - 1) * 2
     assert warnings
     assert check_folds(g, g.replace(point={"position": flat * [-1, 1, 1]}), None)[0]["inverted"] == 2 * (n - 1) ** 2
+
+
+def test_capture_offset_auto_rejects_mismatched_topology_with_overlapping_ids() -> None:
+    g5 = quad_grid(side=5, spacing=0.05)
+    g4 = quad_grid(side=4, spacing=0.05)
+    with pytest.raises(ValueError, match="identical topology"):
+        shape.capture_offset(g5, g4)
+
+    pts4 = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    quad_custom = kata.Geometry.polygons(pts4, [0, 1, 2, 3], 4, point_ids=[2, 3, 4, 5])
+    tri_default = kata.Geometry.polygons(pts4[:3], [0, 1, 2], 3)
+    with pytest.raises(ValueError, match="identical topology"):
+        shape.capture_offset(quad_custom, tri_default)
+
+    quad_seq = kata.Geometry.polygons(pts4, [0, 1, 2, 3], 4)
+    tris_rev = kata.Geometry.polygons(
+        pts4 + np.array([[0, 0, 0.1], [0, 0, 0], [0, 0, 0], [0, 0, 0]], dtype=np.float32),
+        [[0, 2, 1], [0, 3, 2]],
+        3,
+    )
+    with pytest.raises(ValueError, match="identical topology"):
+        shape.capture_offset(quad_seq, tris_rev)
+
+    # Identical topology with permuted point rows and preserved stable IDs still matches by ID.
+    perm_pts = pts4[[3, 2, 1, 0]].copy()
+    perm_pts[2, 2] = 0.05  # original row 1 (ID 3)
+    permuted = kata.Geometry.polygons(perm_pts, [3, 2, 1, 0], 4, point_ids=[5, 4, 3, 2])
+    captured = shape.capture_offset(quad_custom, permuted)
+    assert captured["ids"].tolist() == [3]
+    np.testing.assert_allclose(captured["world"][0], [0.0, 0.0, 0.05], atol=1e-6)
+
+    # Explicit match="id" still allows partial overlapping IDs across different topologies.
