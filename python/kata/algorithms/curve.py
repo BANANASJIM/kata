@@ -1,7 +1,7 @@
 """Style hair strands and other curves: braid, curl, clump, tie, smooth, resample."""
 
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypedDict
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -13,6 +13,7 @@ from kata.core.arguments import (
     AT_LEAST_ZERO,
     Finite,
     Int32,
+    Length,
     NonNegative,
     NonNegativeInt,
     Positive,
@@ -23,7 +24,10 @@ from kata.core.arguments import (
     Vec3,
 )
 from kata.core.value import Geometry
-from kata.kernels import native
+from kata.geometry import move
+from kata.kernels import curve_edit as bend
+from kata.kernels import native, sheet
+from kata.kernels.stroke.line import Array, share_along
 
 _BankAngle = Annotated[float, Range(ge=-85, le=85)]
 _Latitude = Annotated[float, Range(gt=-89, lt=89)]
@@ -68,6 +72,223 @@ def _resolve_curve_weights(
         return point_mask.astype(np.float64).tolist()
     dense, _ = selection.resolve_point_weights(curves, ids=ids, weights=weights, default_all=False)
     return None if dense is None else dense.tolist()
+
+
+class CurveEdit(TypedDict, total=False):
+    """World displacements in metres and dimensionless width and height factors along one line or strip."""
+
+    move_m: Sequence[Annotated[Sequence[Finite], Length(4)]]
+    width_scale: Annotated[float | Sequence[float], AT_LEAST_ZERO]
+    height_scale: Annotated[float | Sequence[float], AT_LEAST_ZERO]
+
+
+def _edit_names(curves: Geometry, edits: Mapping[str, CurveEdit]) -> dict[str, CurveEdit]:
+    names = set(selection.region_names(curves.edge))
+    names |= {key[:-2] for key in names if key.endswith("/T")}
+    if not edits:
+        message = "give at least one strip or line name in edits"
+        raise ValueError(message)
+    result = {}
+    for given, edit in edits.items():
+        name = selection.region_name(given, label="edits")
+        if name not in names:
+            hint = selection.did_you_mean(name, names)
+            message = f"unknown strip or line {given!r}. Use exact names. Rows and patterns are not accepted"
+            raise ValueError(message + (hint or f", e.g. {sorted(names)[:3]}"))
+        if name in result:
+            message = f"give {name!r} only once in edits"
+            raise ValueError(message)
+        unknown = edit.keys() - CurveEdit.__annotations__.keys()
+        if not edit or unknown:
+            message = f"{name!r}: got {sorted(unknown)}, give edits from {sorted(CurveEdit.__annotations__)}"
+            raise ValueError(message)
+        result[name] = edit
+    return result
+
+
+def _strip_rows(curves: Geometry) -> dict[str, NDArray[Any]]:
+    if not any(key.endswith("/T") for key in curves.edge):
+        return {}
+    names, paths = sheet.paths(curves.edge)
+    links = curves.edge["point"]
+
+    def rows(path: NDArray[Any]) -> NDArray[Any]:
+        return np.asarray(np.r_[links[path[0], 0], links[path, 1]])
+
+    return {name: np.stack([rows(paths[f"{name}/{s}"]) for s in "ABT"]) for name in names}
+
+
+def _line_rows(curves: Geometry, name: str) -> NDArray[Any]:
+    rows, closed = selection.region_edge_chain(curves, name, label="edits")
+    if closed:
+        message = f"{name!r}: choose an open line with a start and an end"
+        raise ValueError(message)
+    # Edge direction follows the drawing. Point IDs need not increase towards the tip.
+    edges = curves.edge["point"][curves.edge[f"region/{name}"]]
+    return np.asarray(rows[::-1] if rows[0] in edges[:, 1] else rows)
+
+
+def _moves(name: str, edit: CurveEdit, length: float, warnings: list[str]) -> Array:
+    moves = np.asarray(edit.get("move_m", [[0, 0, 0, 0]]), dtype=float)
+    if not len(moves) or moves[0, 0] < 0 or moves[-1, 0] > 1 or np.any(np.diff(moves[:, 0]) <= 0):
+        message = f"{name!r}: give move_m rows [fraction, dx, dy, dz] in increasing order from 0 to 1"
+        raise ValueError(message)
+    distance = np.linalg.norm(moves[:, 1:], axis=1).max()
+    if distance > length:
+        warnings.append(
+            f"{name}: move_m is in metres. A {distance:g} m shift exceeds the {length:.4g} m line. Check units"
+        )
+    return moves
+
+
+class _Drawing:
+    def __init__(self, curves: Geometry) -> None:
+        self.curves = curves
+        self.points = curves.point["position"].astype(float)
+        self.strips = _strip_rows(curves)
+        self.rails = {
+            f"{name}/{side}": line for name, rows in self.strips.items() for side, line in zip("ABT", rows, strict=True)
+        }
+        uses = np.zeros(len(self.points), dtype=int)
+        for rows in self.strips.values():
+            np.add.at(uses, rows, 1)
+        self.common = uses > 1
+        self.shifts = np.zeros_like(self.points)
+        self.profiles: dict[str, tuple[Array, Array, Array]] = {}
+        self.columns: dict[str, NDArray[Any]] = {}
+        self.shared: dict[str, int] = {}
+        self.transition: dict[str, list[dict[str, Any]]] = {}
+        self.warnings: list[str] = []
+        self.lines: dict[str, NDArray[Any]] = {}
+
+    def add(self, name: str, edit: CurveEdit) -> None:
+        if name in self.strips:
+            rows = self.strips[name]
+            line = self.points[rows[:2]].mean(axis=0)
+            count = int(self.common[rows].any(axis=0).sum())
+        else:
+            rows = self.rails[name] if name in self.rails else _line_rows(self.curves, name)
+            line = self.points[rows]
+            count = int(self.common[rows].sum()) if name in self.rails else 0
+            self.lines[name] = rows
+        u = share_along(line)
+        length = float(np.linalg.norm(np.diff(line, axis=0), axis=1).sum())
+        marks = _moves(name, edit, length, self.warnings)
+        fork = name in self.lines and name not in self.rails and self.common[rows].any()
+        shift = bend.motion(marks, u, fork=fork)
+        width = bend.scale("width_scale", edit.get("width_scale", 1), u)
+        height = bend.scale("height_scale", edit.get("height_scale", 1), u)
+        if count:
+            self.shared[name] = count
+            if count == len(u):
+                self.warnings.append(
+                    f"{name} shares every section and stayed put. Name a shared edge to move both neighbours"
+                )
+                return
+            radius = 0.0
+            if name in self.strips:
+                a, b = self.points[rows[:2, count - 1]]
+                radius = float(np.linalg.norm(b - a) / 2)
+            distance = max(np.linalg.norm(shift[count - 1]), radius * abs(width[count - 1]))
+            weight = bend.release(u, count, length, radius, distance)
+            shift, width, height = shift * weight[:, None], width * weight, height * weight
+            self.transition[name] = [
+                {
+                    "u": float(u[i]),
+                    "move_m": shift[i].tolist(),
+                    "width_scale": float(1 + width[i]),
+                    "height_scale": float(1 + height[i]),
+                }
+                for i in np.flatnonzero((weight > 0) & (weight < 1))
+            ]
+        if name in self.strips:
+            self.profiles[name] = shift, width[:, None], height[:, None]
+            return
+        self.shifts[rows] += shift
+        for key, column, factor in (("width_scale", "curve_width", width), ("height_scale", "curve_thickness", height)):
+            if key not in edit:
+                continue
+            if column not in self.curves.point or name in self.rails or self.common[rows].any():
+                message = f"{name!r} has no independent {column}. Scale the whole strip or use move_m"
+                raise ValueError(message)
+            if column not in self.columns:
+                self.columns[column] = self.curves.point[column].copy()
+            self.columns[column][rows] *= 1 + factor
+
+    def finish(self) -> tuple[Geometry, dict[str, Any]]:
+        offsets = self.curves.point.get("curve_uncut_offset")
+        for name, rows in self.strips.items():
+            if name not in self.profiles and not self.shifts[rows].any():
+                continue
+            shift, extra = bend.reshape(
+                self.points[rows],
+                self.shifts[rows],
+                self.common[rows],
+                self.profiles.get(name),
+                None if offsets is None else offsets[rows],
+            )
+            self.shifts[rows] = shift
+            if extra is not None:
+                if "curve_uncut_offset" not in self.columns:
+                    self.columns["curve_uncut_offset"] = self.curves.point["curve_uncut_offset"].copy()
+                self.columns["curve_uncut_offset"][rows] += extra
+        moved, report = move.by_deltas(self.curves, self.shifts, "vertex")
+        result = moved.replace(point=self.columns)
+        changed = (result.point["position"] != self.points).any(axis=1)
+        for column in self.columns:
+            diff = result.point[column] != self.curves.point[column]
+            changed |= diff.reshape(len(changed), -1).any(axis=1)
+        return result, {
+            **report,
+            "changed": [name for name, rows in self.strips.items() if changed[rows].any()],
+            "changed_lines": sorted(name for name, rows in (self.lines | self.rails).items() if changed[rows].any()),
+            "shared": self.shared,
+            "transition": self.transition,
+            "warnings": self.warnings,
+        }
+
+
+@register(id="curve_edit", point_sources=points_from("curves"))
+def curve_edit(curves: Geometry, *, edits: Mapping[str, CurveEdit]) -> tuple[Geometry, dict[str, Any]]:
+    """Move the tip of one hair lock, widen or narrow a ribbon or pleat, or bend a named line.
+
+    Use a strip name like `back/3` for its edges A and B and crest T together. The length is
+    measured down the middle between the edges. The cross sections turn with the bend.
+    Move one rim (`back/3/A` or `back/3/B`) and its crest follows at the same fraction of
+    the width. Name `back/3/T` to move just the crest. A single open line takes its name
+    from `edge["region/<name>"]`.
+
+    For a strip or rim, shared sections stay fixed. Just past the fork the edit eases in,
+    usually over 15% of the length, longer for a large move on a wide strip. Beyond that
+    it applies in full. Name a shared edge (`back/edge/3`) to move both neighbours. Its
+    shift fades along both free rims all the way to their tips.
+
+    The report lists affected strips in `changed`, lines in `changed_lines` and fixed
+    section counts in `shared`. For each edit, `transition` gives the fraction `u`, actual
+    `move_m` (XYZ) and scale factors at each sample receiving a partial change.
+
+    Each `move_m` row is [fraction of length, dx, dy, dz] in world axes, in metres. Fractions
+    increase from root (0) to tip (1). Shifts interpolate smoothly and hold beyond the first
+    and last marks. One row shifts the whole line. `width_scale` and `height_scale` take one factor
+    or a smooth profile at equal fractions of length. Width keeps the crest's share between
+    the edges. Height scales its rise. On a centre line these scale `curve_width` and
+    `curve_thickness`. All edits use the input drawing and overlapping shifts add.
+
+    In a recipe, write back to the lines slot with `curves=kata.At("lines")` and give the
+    loft `kata.Live("lines")`. Changing the sampling recomputes the edit at the new points.
+
+    >>> from kata.algorithms import hair
+    >>> ribbon = hair.hair_guides(guides={"bow": {"points": [[0, 0, 0], [0, 0.1, 0]], "width": 0.02}})
+    >>> edit = {"move_m": [[0.5, 0, 0, 0], [1, 0.008, 0, 0]], "width_scale": [1, 0.5]}
+    >>> bent, report = curve_edit(ribbon, edits={"bow": edit})
+    >>> round(float(bent.point["curve_width"][-1]), 3)
+    0.01
+    """
+    named = _edit_names(curves, edits)
+    drawing = _Drawing(curves)
+    for name in sorted(named):
+        drawing.add(name, named[name])
+    return drawing.finish()
 
 
 @query(id="curl_noise_3d")

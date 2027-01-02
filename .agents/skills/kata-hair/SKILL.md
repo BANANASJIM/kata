@@ -26,7 +26,7 @@ Build all hair from locks: the layer next to the head, the fringe, a ponytail, a
 
 ## Draw your own
 
-Open the style and change it lock by lock, or draw on a head of your own. Import [lines.py](scripts/lines.py) for both. `turned_up` in [hair_demo.py](scripts/hair_demo.py) changes a lock, and [draw.md](references/draw.md#one-lock) makes one from nothing.
+Open the style and change it lock by lock, or draw on a head of your own. Use [lines.py](scripts/lines.py) to draw. `turned_up` in [hair_demo.py](scripts/hair_demo.py) changes a lock, and [draw.md](references/draw.md#one-lock) makes one from nothing.
 
 - **To draw**, read [draw.md](references/draw.md). It opens a head, draws a lock on it, and combs hair back to a tie.
 - **To review**, read [review.md](references/review.md). Someone who did not draw it should do this, with the pictures first and the explanations later.
@@ -34,25 +34,27 @@ Open the style and change it lock by lock, or draw on a head of your own. Import
 
 ## Change one lock
 
-For a [fitted row](references/draw.md#read-a-drawing-from-finished-strips), use `finish_lock` to move or narrow one strip in a removable step. For a drawn layer, use `revise_lock` as below.
+Use `curve.curve_edit` on the lines of a drawn layer, a row or a [fitted strip](references/draw.md#read-a-drawing-from-finished-strips).
+This widens the middle by 15%, narrows the last quarter to 70% and moves the tip 20 mm left and 6 mm up.
 
 ```python
-import sys
-from pathlib import Path
-
-KATA = Path("path/to/kata")
-sys.path.append(str(KATA / ".agents/skills/kata-hair/scripts"))
 import kata
-from lines import read_lock, revise_lock, shift
+from kata.algorithms import curve
 
-library = kata.Library(KATA / "library")
+library = kata.Library("library")  # from the root of the clone
 c = kata.Character(library).use(library.get("hair.start_changli"), id="style")
-lock = read_lock(c, "outer", "heart")  # A and B are the edges, T is the crest, in mm
-a, b, t = shift((lock["A"], lock["B"], lock["T"]), [(0.5, 0, 0, 0), (1, 20, 6, 0)])  # the tip 20 mm to the left
-c = revise_lock(c, "outer", "heart", A=a, B=b, T=t)
+slot = "rails/outer"
+edit = {"move_m": [[0.5, 0, 0, 0], [1, 0.020, 0.006, 0]], "width_scale": [1, 1, 1.15, 0.7, 0.7]}
+c = c.apply(curve.curve_edit, slot, id="sweep", curves=kata.At(slot), edits={"heart": edit})
 ```
 
-All other locks stay as they are. Locks in a row [share their edges](references/draw.md#large-parts-locks-that-share-an-edge): there, one edge is changed once for both neighbours. The layers are `inner`, `middle`, `outer` and `fine`. A wrong name is answered with the nearest right ones.
+- For a layer (`inner`, `middle`, `outer`, `fine`) edit `rails/<layer>` and inspect `hair/<layer>`. The loft reads the latest lines with `kata.Live(slot)`. To find lock names, list `[k[7:-2] for k in c[slot].edge if k.startswith("region/") and k.endswith("/T")]`.
+- Each move gives a fraction of length (root 0, tip 1) and XYZ in **metres**. +X is the character's left, +Y up, +Z forward. The first and last shifts extend to the ends. To hold the root, start with a zero shift. To move the whole lock, give one row.
+- `width_scale` and `height_scale` are factors, one number or a list at equal fractions of length. Use `"width_scale": 0.8` to narrow by 20%. Keep `width` in metres for drawing new guides. Start a large tip bend around halfway so the lock has room to turn.
+- To move just a rim, name `heart/A` or `heart/B`. The crest follows. Name `heart/T` to move the crest alone. See [how to close a gap](references/draw.md#close-a-long-gap).
+- On a [shared row](references/draw.md#large-parts-locks-that-share-an-edge), a strip or rim stays fixed up to the fork. The change eases in just past the fork, then applies in full. A shared edge name moves both neighbours and the shift fades towards both tips.
+- Inspect `c.report("sweep")` for `changed` strips, `changed_lines`, counts of fixed sections in `shared` and `warnings`. In `transition`, check how far each sample moved and the scale it received while easing in.
+- Adjust with `c = c.revise("sweep", edits={"heart": edit})` or undo with `c = c.remove("sweep")`. To redraw the lock from scratch, change its original guides.
 
 ## Where the method comes from
 

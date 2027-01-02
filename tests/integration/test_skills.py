@@ -21,7 +21,7 @@ import lines
 import part_fit
 import take_ref
 from common import BASE, geometry
-from kata.algorithms import hair, mesh, skin, source, surface
+from kata.algorithms import curve, hair, mesh, skin, source, surface
 
 SKILLS = Path(__file__).parents[2] / ".agents" / "skills"
 
@@ -246,13 +246,19 @@ def test_hair_covers_the_head_and_one_lock_changes_alone(tmp_path: Path) -> None
     faces = before.corner["point"][np.repeat(before.face["region/heart/T"], before.face["size"])]
     assert len(moved)
     assert np.isin(moved, faces).all()
-    crest = lines.read_lock(swept, "outer", "heart")["T"]
-    loop = {side: np.add(line, [0, 2, 0]) for side, line in lines.read_lock(c, "fine", "crownLoop").items()}
-    lifted = lines.revise_lock(swept, "fine", "crownLoop", **loop)
-    np.testing.assert_array_equal(lines.read_lock(lifted, "outer", "heart")["T"], crest)
+    lifted = swept.apply(
+        curve.curve_edit,
+        "rails/fine",
+        id="lift",
+        curves=kata.At("rails/fine"),
+        edits={"crownLoop": {"move_m": [[0, 0, 0.002, 0]]}},
+    )
+    assert np.any(geometry(lifted, "hair/fine").point["position"] != worn["fine"].point["position"])
     kata.save(lifted, tmp_path / "lifted.kata", cache="none")
     again = kata.open(tmp_path / "lifted.kata", kata.Library(BASE))
-    np.testing.assert_allclose(lines.read_lock(again, "outer", "heart")["T"], crest)
+    np.testing.assert_array_equal(geometry(again, "hair/outer").point["position"], after.point["position"])
+    restored = again.remove("sweep")
+    np.testing.assert_array_equal(geometry(restored, "hair/outer").point["position"], before.point["position"])
 
 
 def test_a_lock_of_your_own_lies_on_the_scalp() -> None:
@@ -263,15 +269,16 @@ def test_a_lock_of_your_own_lies_on_the_scalp() -> None:
     above = skin.closest_points(head, np.vstack(lock[:2]) / 1000)["signed_distance"] * 1000
     assert above.min() > 1
     c = lines.apply_layer(kata.Character(kata.Library(BASE)), "rim", {"rim": lock})
-    np.testing.assert_allclose(lines.read_lock(c, "rim", "rim")["A"], lock[0])
+    rails = geometry(c, "rails/rim")
+    narrowed, _ = curve.curve_edit(rails, edits={"rim": {"width_scale": 0.5}})
+    i = len(lock[0]) // 2
+    np.testing.assert_allclose(narrowed.point["position"][i] * 1000, (3 * lock[0][i] + lock[1][i]) / 4, atol=1e-5)
 
 
 def test_a_wrong_name_is_answered_with_the_right_ones() -> None:
     c = hair_demo.opened()
-    with pytest.raises(ValueError, match=r"No layer 'otter'\. There are outer"):
-        lines.read_lock(c, "otter", "heart")
-    with pytest.raises(ValueError, match=r"No lock in outer 'hart'\. There are heart"):
-        lines.read_lock(c, "outer", "hart")
+    with pytest.raises(ValueError, match="did you mean 'heart'"):
+        curve.curve_edit(geometry(c, "rails/outer"), edits={"hart": {"width_scale": 0.5}})
     model = {
         "part/skin": head_demo.someone_else(kata.Library(BASE)),
         "joints": {"hand.L": [0, 0, 0], "index1.L": [0, 1, 0]},
@@ -296,10 +303,9 @@ def test_narrow_a_fitted_strip_with_an_off_centre_crest(tmp_path: Path) -> None:
     row = {"start": [[0, 0.2, 0]], "through": [[[0, 0.1, 0]]], "end": [[0, 0, 0]], "count": 1, "profiles": [profile]}
     c = c.apply(surface.surface_trace_guides, "lines", id="trace", surface=kata.Live("skin"), rows={"fan": row})
     with pytest.raises(ValueError, match="fan/0"):
-        lines.finish_lock(c, "lines", "fan/8", "miss")
+        curve.curve_edit(geometry(c, "lines"), edits={"fan/8": {"width_scale": 0.8}})
     for width in (0.8, 0.6):
-        result = lines.finish_lock(c, "lines", "fan/0", "narrow", width=[1, width, width])
-        g = geometry(result, "lines")
+        g, _ = curve.curve_edit(geometry(c, "lines"), edits={"fan/0": {"width_scale": [1, width, width]}})
         hair.hair_sheet(g, pairs="named")
         edges = g.edge["point"][g.edge["region/fan/0/T"]]
         crest = g.point["position"][edges[len(edges) // 2, 0]]
