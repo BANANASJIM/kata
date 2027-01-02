@@ -51,7 +51,7 @@ def combine_pair(
 
     ctx = mesh_combine.CombineContext(list(names), tables, [], remap_skin_joints, synthesize_normals)
     point_ids = np.concatenate([mesh.point["id"] for mesh in tables])
-    face_ids = [mesh.face["id"] for mesh in tables]
+    face_ids = [mesh.face.get("id", np.empty(0, dtype=np.uint64)) for mesh in tables]
     offsets = [0, len(tables[0].point["position"])]
     discrete = mesh_combine.compute_discrete_id_offsets(tables)
     point, differing, joints, _ = mesh_combine.combine_points(ctx, point_ids, weld, discrete_offsets=discrete)

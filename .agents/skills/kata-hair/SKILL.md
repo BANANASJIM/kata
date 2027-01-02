@@ -54,7 +54,34 @@ c = c.apply(curve.curve_edit, slot, id="sweep", curves=kata.At(slot), edits={"he
 - To move just a rim, name `heart/A` or `heart/B`. The crest follows. Name `heart/T` to move the crest alone. See [how to close a gap](references/draw.md#close-a-long-gap).
 - On a [shared row](references/draw.md#large-parts-locks-that-share-an-edge), a strip or rim stays fixed up to the fork. The change eases in just past the fork, then applies in full. A shared edge name moves both neighbours and the shift fades towards both tips.
 - Inspect `c.report("sweep")` for `changed` strips, `changed_lines`, counts of fixed sections in `shared` and `warnings`. In `transition`, check how far each sample moved and the scale it received while easing in.
-- Adjust with `c = c.revise("sweep", edits={"heart": edit})` or undo with `c = c.remove("sweep")`. To redraw the lock from scratch, change its original guides.
+- Adjust with `c = c.revise("sweep", edits={"heart": edit})` or undo with `c = c.remove("sweep")`.
+
+## Take out or redraw a lock
+
+The same tool takes locks out of a layer and puts drawn ones in, as one step. The loft never sees what was taken out. This removes two locks of the fringe and lays a new one in place of `heart`. It first prints where the old one begins and ends. Run it from the root of the clone, too:
+
+```python
+import sys
+
+sys.path.append(".agents/skills/kata-hair/scripts")
+from kata.algorithms import hair
+from lines import lock_guides, stroke
+
+edges = c[slot].edge["point"][c[slot].edge["region/heart/T"]]  # from root to tip
+print(c[slot].point["position"][[edges[0, 0], edges[-1, 1]]] * 1000)  # the crest, in millimetres
+path = [(-6, 161, 29), (-4, 148, 58), (0, 124, 77), (8, 100, 78), (18, 76, 68)]  # millimetres, from root to tip
+lock = stroke(path, width=17, height=5, out=(0, 0.3, 1), bias=[-0.2, 0.1, 0.2])
+c = c.apply(hair.hair_guides, "drawn/heart", id="draw_heart", guides=lock_guides({"heart": lock}))
+gone = {"hook": None, "petal": None}
+c = c.apply(curve.curve_edit, slot, id="fringe", curves=kata.At(slot), edits=gone, new=kata.Live("drawn/heart"))
+```
+
+- None takes a lock out. For a long list write `edits=dict.fromkeys(names)`. Name the lock, not one of its three lines. Without `new` nothing is added, and without `edits` nothing else changes.
+- A lock in `new` with the name of an old one takes its place. With another name it is added. `new` takes the lines of any tool, also of `surface_trace_guides`.
+- All other locks keep their names and places. Look for thin locks that lay along the old one: they may now hang free. In a [shared row](references/draw.md#large-parts-locks-that-share-an-edge) the neighbours keep the edge.
+- Later edits of `heart` move the new lock. An edit of `hook` after this step is an error. To change the new lock, revise `draw_heart`. To bring all three old locks back, call `c.remove("fringe")`. Later edits of `heart` then act on the old lock, so remove those as well.
+- Loft with `pairs="named"`, as `apply_layer` and this style do. A list of pairs still asks for the locks that are gone.
+- Check `removed`, `replaced` and `added` in `c.report("fringe")`. A wrong name in `new` shows up as `added`. Keep the result with `kata.save(c, "mine.kata", cache="none")`.
 
 ## Where the method comes from
 

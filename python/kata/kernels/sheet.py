@@ -11,9 +11,12 @@ from kata.kernels.stroke.line import profile, unit
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from collections.abc import Set as AbstractSet
 
 
 type Array = np.ndarray[Any, Any]
+
+_SHARED = 2
 
 
 def _sequence(key: str) -> tuple[str, int, str]:
@@ -69,6 +72,53 @@ def strip_rows(edge: Mapping[str, Array]) -> dict[str, Array]:
         return np.asarray(np.r_[links[path[0], 0], links[path, 1]])
 
     return {name: np.stack([rows(marks[f"{name}/{s}"]) for s in "ABT"]) for name in names}
+
+
+def _one_line(links: Array) -> bool:
+    return len(np.unique(links[:, 0])) == len(links) and len(np.unique(links)) == len(links) + 1
+
+
+def _up_to_the_root(links: Array, parent: Mapping[int, int], edges: Array) -> set[int]:
+    found = set(edges.tolist())
+    for i in edges.tolist():
+        above = parent.get(int(links[i, 0]))
+        while above is not None and above not in found:
+            found.add(above)
+            above = parent.get(int(links[above, 0]))
+    return found
+
+
+def without(edge: Mapping[str, Array], names: AbstractSet[str]) -> tuple[Array, set[str]]:
+    """Which edges stay when these strips and lines are taken out, and the region names that go with them.
+
+    Strips that stay keep their paths up to the root. So does any other line, unless it lies on the strips that go.
+    Checks no strip as a whole, so that one that does not loft can still be taken out.
+    """
+    links = edge["point"]
+    marks = {key.removeprefix("region/"): np.flatnonzero(a) for key, a in edge.items() if key.startswith("region/")}
+    strip_of = {f"{key[:-2]}/{s}": key[:-2] for key in marks if key.endswith("/T") for s in "ABT"}
+    parent = {int(v): i for i, v in enumerate(links[:, 1])}
+    rails = {key: _up_to_the_root(links, parent, marks[key]) for key in marks.keys() & strip_of.keys()}
+    lines = {key: set(edges.tolist()) for key, edges in marks.items() if key not in rails}
+    for name in names & marks.keys():
+        users = {strip_of[key] for key, rail in rails.items() if key == name or lines.get(name, set()) & rail}
+        if left := sorted(users - names):
+            message = f"{name!r} is part of {', '.join(left)}. Take out or redraw a strip as a whole, by its own name"
+            raise ValueError(message)
+    gone = {key for key in marks if strip_of.get(key, key) in names}
+    stay = [rail for key, rail in rails.items() if key not in gone]
+    strips = set().union(*(rail for key, rail in rails.items() if key in gone))
+    lost = strips.union(*(line for key, line in lines.items() if key in gone)).difference(*stay)
+    for key, line in lines.items():
+        if line and line <= strips:
+            # The name of a shared edge means nothing once fewer than two strips share it.
+            if sum(line <= rail for rail in stay) < _SHARED:
+                gone.add(key)
+        elif key not in gone and _one_line(links[sorted(line)]):
+            lost -= line
+    out = np.ones(len(links), dtype=bool)
+    out[sorted(lost)] = False
+    return out, gone
 
 
 def expand(

@@ -52,9 +52,9 @@ kata.sheet({"lock": worn}, {"front": (0, 0), "turn": (40, 5), "side": (90, 0)}).
 - The root begins 3 mm inside the head. A fringe lies 5 to 6 mm off the forehead: nearer, its underside cuts into the skin, and much farther, it looks like a visor from the side.
 - One number for `width` or `height` narrows by itself at both ends. A list is spread evenly along the lock, and then the ends are up to you.
 - `bias` moves the crest to one edge, and `roll` turns the lock slowly. Without both, all locks look like leaves of one plant.
-- `emerge(lock, 0.15)` keeps a lock thin until it comes out from under its neighbour. To move part of a finished lock, [edit its lines](../SKILL.md#change-one-lock). `Scalp.clear` lifts what lies in the head.
+- `emerge(lock, 0.15)` keeps a lock thin until it comes out from under its neighbour. To move part of a finished lock, [edit its lines](../SKILL.md#change-one-lock). To take it out or draw it again, [name it](../SKILL.md#take-out-or-redraw-a-lock). `Scalp.clear` lifts what lies in the head.
 
-If Kata says that a section twists or a crest is outside the rims, it names a pair and a station. The pair is the number in `sorted(locks)`. Two points are usually too close to each other, or the path turns back near the root.
+If Kata says that a section twists or a crest is outside the rims, it names the lock and a station. Two points are usually too close to each other, or the path turns back near the root.
 
 ## Large parts: locks that share an edge
 

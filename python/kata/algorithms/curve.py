@@ -24,9 +24,11 @@ from kata.core.arguments import (
     Vec3,
 )
 from kata.core.value import Geometry
-from kata.geometry import move
+from kata.geometry import move, transfer
 from kata.kernels import curve_edit as bend
 from kata.kernels import native, sheet
+from kata.kernels.mesh import assemble
+from kata.kernels.mesh import weld as mesh_weld
 from kata.kernels.stroke.line import Array, share_along
 
 _BankAngle = Annotated[float, Range(ge=-85, le=85)]
@@ -82,28 +84,75 @@ class CurveEdit(TypedDict, total=False):
     height_scale: Annotated[float | Sequence[float], AT_LEAST_ZERO]
 
 
-def _edit_names(curves: Geometry, edits: Mapping[str, CurveEdit]) -> dict[str, CurveEdit]:
-    names = set(selection.region_names(curves.edge))
-    names |= {key[:-2] for key in names if key.endswith("/T")}
-    if not edits:
-        message = "give at least one strip or line name in edits"
+def _names(curves: Geometry) -> set[str]:
+    names = set(selection.authored_regions(curves, curves.edge))
+    return names | {key[:-2] for key in names if key.endswith("/T")}
+
+
+def _whole(names: set[str]) -> set[str]:
+    """A strip stands for its three lines."""
+    return {name for name in names if not (name[-2:] in {"/A", "/B", "/T"} and name[:-2] in names)}
+
+
+def _edit_names(
+    curves: Geometry, edits: Mapping[str, CurveEdit | None], new: Geometry | None
+) -> dict[str, CurveEdit | None]:
+    names = _names(curves)
+    redrawn = set() if new is None else _names(new)
+    if not edits and not redrawn:
+        message = "give at least one strip or line name in edits, or named lines in new"
         raise ValueError(message)
-    result = {}
+    result: dict[str, CurveEdit | None] = {}
     for given, edit in edits.items():
         name = selection.region_name(given, label="edits")
+        if name in redrawn and edit is not None:
+            message = f"{name!r} is in new as well. Draw it in its final shape there, or edit it in a later step"
+            raise ValueError(message)
         if name not in names:
-            hint = selection.did_you_mean(name, names)
-            message = f"unknown strip or line {given!r}. Use exact names. Rows and patterns are not accepted"
-            raise ValueError(message + (hint or f", e.g. {sorted(names)[:3]}"))
+            hint = selection.did_you_mean(name, names) or f". There are {', '.join(sorted(_whole(names))[:5])}"
+            message = f"no strip or line {given!r} here. An earlier step may have taken it out. Use exact names{hint}"
+            raise ValueError(message)
         if name in result:
             message = f"give {name!r} only once in edits"
             raise ValueError(message)
-        unknown = edit.keys() - CurveEdit.__annotations__.keys()
-        if not edit or unknown:
-            message = f"{name!r}: got {sorted(unknown)}, give edits from {sorted(CurveEdit.__annotations__)}"
+        if edit is not None and (not edit or edit.keys() - CurveEdit.__annotations__.keys()):
+            unknown = sorted(edit.keys() - CurveEdit.__annotations__.keys())
+            message = f"{name!r}: got {unknown}, give edits from {sorted(CurveEdit.__annotations__)}, or None"
             raise ValueError(message)
         result[name] = edit
     return result
+
+
+def _without(curves: Geometry, names: set[str]) -> Geometry:
+    if packing.has_faces(curves):
+        message = "only lines without faces can be taken out or redrawn. On a mesh use mesh.extract_faces"
+        raise ValueError(message)
+    authored = selection.authored_regions(curves, curves.edge)
+    links = curves.edge["point"]
+    stay, gone = sheet.without({"point": links, **{f"region/{k}": curves.edge[f"region/{k}"] for k in authored}}, names)
+    points = np.ones(len(curves.point["id"]), dtype=bool)
+    points[links[~stay]] = False
+    points[links[stay]] = True
+    edge = {key: column[stay] for key, column in curves.edge.items() if key.removeprefix("region/") not in gone}
+    edge["point"] = (np.cumsum(points) - 1)[links[stay]]
+    return Geometry(
+        point={key: column[points] for key, column in curves.point.items()},
+        corner=curves.corner,
+        face=curves.face,
+        edge=edge,
+        whole=curves.whole,
+    )
+
+
+def _joined(curves: Geometry, new: Geometry, warnings: list[str]) -> Geometry:
+    """The new lines after the old ones, which keep their rows and IDs."""
+    sizes = [len(g.point["id"]) for g in (curves, new)]
+    apart = mesh_weld.weld_loops(sizes, [([], [])], [[]])
+    tables, notes = assemble.combine_pair(
+        ("curves", "new"), [transfer.tables(curves), transfer.tables(new)], apart, packing.remap_skin_joints
+    )
+    warnings.extend(notes)
+    return Geometry(**tables)
 
 
 def _line_rows(curves: Geometry, name: str) -> NDArray[Any]:
@@ -236,9 +285,22 @@ class _Drawing:
         }
 
 
-@register(id="curve_edit", point_sources=points_from("curves"))
-def curve_edit(curves: Geometry, *, edits: Mapping[str, CurveEdit]) -> tuple[Geometry, dict[str, Any]]:
-    """Move the tip of one hair lock, widen or narrow a ribbon or pleat, or bend a named line.
+def _edit_sources(
+    arguments: Mapping[str, Any], report: Mapping[str, Any], output_rows: PointRows
+) -> dict[str, set[int]]:
+    kept = report["points"][0]
+    found = {"curves": {point for row, point in output_rows.items() if row < kept}}
+    if arguments.get("new") is not None:
+        ids = arguments["new"].point["id"]
+        found["new"] = {int(ids[row - kept]) for row in output_rows if row >= kept}
+    return found
+
+
+@register(id="curve_edit", point_sources=_edit_sources)
+def curve_edit(
+    curves: Geometry, *, edits: Mapping[str, CurveEdit | None] | None = None, new: Geometry | None = None
+) -> tuple[Geometry, dict[str, Any]]:
+    """Move, narrow, take out or redraw single strips and lines by name: hair locks, skirt pleats, ribbons.
 
     Use a strip name like `back/3` for its edges A and B and crest T together. The length is
     measured down the middle between the edges. The cross sections turn with the bend.
@@ -262,6 +324,12 @@ def curve_edit(curves: Geometry, *, edits: Mapping[str, CurveEdit]) -> tuple[Geo
     the edges. Height scales its rise. On a centre line these scale `curve_width` and
     `curve_thickness`. All edits use the input drawing and overlapping shifts add.
 
+    `edits={"back/3": None}` takes a strip or line out, even one that does not loft. Lines in `new`, a drawing by
+    `hair.hair_guides` or another tool, join this one. A strip or line there with the name of an old one
+    takes its place, and later edits of that name act on it. All others keep their names, points and IDs. A shared
+    edge stays with the neighbour. Its own name goes once fewer than two strips use it. The report lists `removed`,
+    `replaced` and `added` names.
+
     In a recipe, write back to the lines slot with `curves=kata.At("lines")` and give the
     loft `kata.Live("lines")`. Changing the sampling recomputes the edit at the new points.
 
@@ -271,12 +339,36 @@ def curve_edit(curves: Geometry, *, edits: Mapping[str, CurveEdit]) -> tuple[Geo
     >>> bent, report = curve_edit(ribbon, edits={"bow": edit})
     >>> round(float(bent.point["curve_width"][-1]), 3)
     0.01
+    >>> tail = hair.hair_guides(guides={"tail": {"points": [[0, 0, 0], [0, -0.1, 0]], "width": 0.02}})
+    >>> both, report = curve_edit(ribbon, new=tail)
+    >>> left, _ = curve_edit(both, edits={"bow": None})
+    >>> report["added"], "region/bow" in left.edge
+    (['tail'], False)
     """
-    named = _edit_names(curves, edits)
-    drawing = _Drawing(curves)
-    for name in sorted(named):
-        drawing.add(name, named[name])
-    return drawing.finish()
+    named = _edit_names(curves, edits or {}, new)
+    redrawn = set() if new is None else _whole(_names(new))
+    replaced = _names(curves) & redrawn
+    gone = {name for name, edit in named.items() if edit is None} | replaced
+    result = _without(curves, gone) if gone else curves
+    if new is None and not len(result.edge["point"]):
+        message = "this takes out every line. Keep one, or give lines in new"
+        raise ValueError(message)
+    report: dict[str, Any] = {"changed": [], "changed_lines": [], "shared": {}, "transition": {}, "warnings": []}
+    if moves := {name: edit for name, edit in sorted(named.items()) if edit is not None}:
+        drawing = _Drawing(result)
+        for name, edit in moves.items():
+            drawing.add(name, edit)
+        result, report = drawing.finish()
+    kept = len(result.point["id"])
+    if new is not None:
+        result = _joined(result, new, report["warnings"])
+    return result, {
+        **report,
+        "removed": sorted(gone - replaced),
+        "replaced": sorted(replaced),
+        "added": sorted(redrawn - replaced),
+        "points": [kept, len(result.point["id"]) - kept],
+    }
 
 
 @query(id="curl_noise_3d")
