@@ -24,7 +24,7 @@ flowchart TB
   KER["kata/kernels"] --> PY["crates/kata-py"] --> RS["Rust crates and C++ solvers"]
 ```
 
-Small modules that import no other part of Kata, such as errors and the material schema, are left out.
+Small modules that import no other part of Kata, such as errors, the material schema and `kata/system.py`, are left out.
 
 | Place | Its one job |
 | --- | --- |
@@ -36,16 +36,18 @@ Small modules that import no other part of Kata, such as errors and the material
 | `kata/view/`, `kata/inspect.py` | Pictures of values. Orbit cameras and visual comparison. |
 | `kata/sheets/` | Several models from several views in one picture, with the step cache for what was drawn before. |
 | `kata/search.py` | Finds tools for `kata.spec(search=...)` by their names, the first line of their docstrings and the passages below it. Words that mean the same, and what Kata leaves out, are in `assets/search_words.json`. |
+| `kata/system.py`, `crates/kata-system` | All that knows the operating system: where the cache and temporary files go, how a program is started and stopped, what programs and libraries are called. One for Python, one for Rust. |
 | `kata/record.py`, `board/` | Writing down what happens, and a separate viewer. They share only the files described in [the protocol](../protocol/README.md), and `board/` does not import Kata. |
 
 Rust crates depend only on lower ones as well. From the bottom up:
 
-1. The data model, the GPU device, image codecs, and physics types that name no solver.
-2. `kata-lib`, which wraps mature geometry and format libraries. Beside it are the renderer, and one crate for each outside solver: Stark, libuipc, geometry-central and Dem Bones.
-3. `kata-kernel`: numeric algorithms shared by several domains, built on `kata-lib`.
-4. Connections between surfaces, and simulation. Only `kata-simulate` chooses a soft-body solver.
-5. Domain crates (anatomy, face, hair, garment, rig), `kata-annotate`, which finds the joints, parts and landmarks of a loaded model, export and recording. They do not depend on each other.
-6. `kata-py`, which only exposes `kernel_*` functions and a few containers.
+1. `kata-system`, the operating system.
+2. The data model, the GPU device, image codecs, and physics types that name no solver.
+3. `kata-lib`, which wraps mature geometry and format libraries. Beside it are the renderer, and one crate for each outside solver: Stark, libuipc, geometry-central and Dem Bones.
+4. `kata-kernel`: numeric algorithms shared by several domains, built on `kata-lib`.
+5. Connections between surfaces, and simulation. Only `kata-simulate` chooses a soft-body solver.
+6. Domain crates (anatomy, face, hair, garment, rig), `kata-annotate`, which finds the joints, parts and landmarks of a loaded model, export and recording. They do not depend on each other.
+7. `kata-py`, which only exposes `kernel_*` functions and a few containers.
 
 The `description` in each `Cargo.toml` says what that crate is for.
 
@@ -65,6 +67,7 @@ First look for what exists: `kata.spec(search="...")` for steps and queries, the
 | A mature Rust or C++ library | `kata-lib` or an adapter crate, listed in `ADAPTER_ALLOWLIST` |
 | Numeric Rust code | The lowest crate whose job covers it. Code that two domain crates need goes below both. |
 | A native function | A `kernel_*` binding in `crates/kata-py/src/kernel/`, its signature in `python/kata/_kata.pyi`, and a wrapper in `kata/kernels/native/` |
+| Anything that differs between Linux, Windows and macOS, starts a program, or finds a folder of the user or the system | `kata/system.py` or `crates/kata-system`. Use a mature library for it there, before a branch for each system. |
 | A threshold, size, color or default | The data file that owns it, under `assets/` or beside its component |
 | A look for one body part, such as an eye or hair | A shader or a material, not a branch in `kata/view/` or `kata-view` |
 | A component or crate | Its folder, plus an entry in `ALLOWED` or `LAYERS` |
@@ -86,6 +89,8 @@ A single `Range` applies to every number in a parameter, including sequence item
 | **An algorithm knows only values and parameters**: no recipe, character, `Library` or other algorithm, no environment variable, no hidden settings. | It can be called and tested alone, and its fingerprint covers all it depends on. A hidden input gives stale results. | Test for imports, review for hidden inputs |
 | **A kernel knows no Kata type.** | Replacing a library then changes its adapter and nothing above it. | Test |
 | **One library has one adapter.** | Two connections to the same library drift apart. | Tests, for the libraries they list |
+| **The core does not know the operating system.** No `sys.platform`, `cfg(windows)`, `XDG_*`, `/tmp` or started program outside the two homes above. | Supporting another system then changes one place, and a recipe gives the same character on each. | Test |
+| **A solver is optional.** Without Stark (`--no-default-features`), Kata builds, imports and does all but simulate. A step that needs a solver says which are missing and what to do. Where Stark is asked for and does not compile, the build fails. | Stark compiles on fewer systems than the rest of Kata. A build that left it out by itself would look like a bug in the recipe. | Test for the message, `pixi run clippy` for the build |
 | **Orchestration is Python.** Rust and C++ do numeric work, rendering, and reading and writing file formats. | Built-in algorithms and an agent's own are then really the same thing, and an agent can read both. | Review |
 | **One table says how attributes behave.** An edit never lists columns by hand. | A hand-written list silently drops or damages the next column someone adds. | `test_attribute_table.py` runs each edit in its `EDITS` over the whole table. An edit missing there is not checked, so add yours. |
 | **One recompute rule and one registry.** No second mechanism for making one part follow another, for preview, or for the steps of one kind of part. | Two mechanisms disagree, and every later feature has to handle both. | Review |

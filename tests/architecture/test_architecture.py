@@ -62,6 +62,7 @@ ALLOWED = {
         "core.recipe",
         "core.store",
         "kernels",
+        "system",
     },
     "view": {"core.events", "core.value", "core.packing", "core.selection", "kernels"},
     "inspect": {"core.value", "view"},
@@ -77,7 +78,8 @@ ALLOWED = {
         "kernels",
     },
     "geometry": {"core.standard", "core.value", "core.packing", "core.selection", "kernels"},
-    "kernels": {"_kata"},
+    "kernels": {"_kata", "system"},
+    "system": set(),
 }
 ORCHESTRATION = ["core.events", "core.recipe", "core.evaluate", "core.receipt", "core.character", "core.store"]
 DOMAIN_WORDS = ["bone", "muscle", "skin", "eye", "hair", "cloth", "garment", "face", "head", "body", "joint"]
@@ -113,7 +115,7 @@ def _module_imports(tree: ast.Module, package: str) -> set[str]:
 @cache
 def _file_imports(file: Path) -> set[str]:
     package = ".".join(file.parent.relative_to(ROOT.parent).parts)
-    return _module_imports(ast.parse(file.read_text()), package)
+    return _module_imports(ast.parse(file.read_text(encoding="utf-8")), package)
 
 
 def _imports(file: Path) -> set[str]:
@@ -174,7 +176,7 @@ def test_shared_geometry_code_needs_a_geometry_a_kernel_and_two_algorithm_files(
 def test_algorithm_files_hold_no_copies_of_a_function() -> None:
     homes: dict[str, str] = {}
     for file in _algorithm_files():
-        for node in ast.parse(file.read_text()).body:
+        for node in ast.parse(file.read_text(encoding="utf-8")).body:
             if isinstance(node, ast.FunctionDef):
                 body = ast.dump(ast.Module([node.args, *node.body], []))  # type: ignore[list-item]
                 here = f"{file.name}:{node.name}"
@@ -187,7 +189,7 @@ def test_algorithm_files_hold_no_copies_of_a_function() -> None:
 @pytest.mark.parametrize("component", ORCHESTRATION)
 def test_orchestration_names_no_algorithm_and_no_domain(component: str) -> None:
     for file in _files(component):
-        source = file.read_text()
+        source = file.read_text(encoding="utf-8")
         tree = ast.parse(source)
         words = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
         words |= {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
@@ -224,11 +226,15 @@ def test_the_shader_abi_names_no_domain() -> None:
     shaders = [*(repo / "assets" / "shading").glob("*.wgsl"), *(repo / "crates" / "kata-view" / "src").glob("*.wgsl")]
     assert {"abi.wgsl", "hybrid.wgsl", "host.wgsl", "color.wgsl"} <= {file.name for file in shaders}
     for file in shaders:
-        words = {part for word in re.findall(r"[A-Za-z_]+", file.read_text().lower()) for part in word.split("_")}
+        words = {
+            part
+            for word in re.findall(r"[A-Za-z_]+", file.read_text(encoding="utf-8").lower())
+            for part in word.split("_")
+        }
         assert not words & domain, file.name
 
 
-_RUST_CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+_RUST_CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:all\s*\(\s*)?test\b[^\]]*\]")
 
 
 def _skip_rust_string(source: str, start: int) -> int | None:
@@ -355,7 +361,7 @@ def test_view_config_and_sources_name_no_domain() -> None:
 
 
 def test_every_built_in_algorithm_module_is_imported() -> None:
-    init = ast.parse((ROOT / "algorithms" / "__init__.py").read_text())
+    init = ast.parse((ROOT / "algorithms" / "__init__.py").read_text(encoding="utf-8"))
     imported = {
         alias.name
         for node in ast.walk(init)
@@ -394,7 +400,7 @@ def _algorithm_imports(tree: ast.Module) -> set[str]:
 
 def test_built_in_algorithm_files_do_not_import_each_other() -> None:
     for file in _algorithm_files():
-        assert not _algorithm_imports(ast.parse(file.read_text())), file.name
+        assert not _algorithm_imports(ast.parse(file.read_text(encoding="utf-8"))), file.name
 
 
 @pytest.mark.parametrize(
@@ -510,7 +516,7 @@ def _sibling_calls(tree: ast.Module) -> list[tuple[int, str]]:
 
 def test_built_in_algorithms_do_not_call_decorated_siblings() -> None:
     for file in _files("algorithms"):
-        calls = _sibling_calls(ast.parse(file.read_text()))
+        calls = _sibling_calls(ast.parse(file.read_text(encoding="utf-8")))
         assert not calls, (file.name, calls)
 
 
@@ -598,7 +604,7 @@ def test_python_bindings_do_not_depend_on_kata_ops() -> None:
     files = sorted((crates / "kata-py" / "src").rglob("*.rs"))
     assert files
     for file in files:
-        assert "kata_ops" not in file.read_text(), file.name
+        assert "kata_ops" not in file.read_text(encoding="utf-8"), file.name
 
 
 def test_kernel_import_owners() -> None:
@@ -639,17 +645,19 @@ def test_native_import_refuses_stale_extension(monkeypatch: pytest.MonkeyPatch, 
 
 def test_kata_py_four_way_name_parity() -> None:
     registry = ROOT.parents[1] / "crates" / "kata-py" / "src" / "kernel" / "mod.rs"
-    registrations = re.findall(r"attach!\s*\((.*?)\)", _strip_rust_comments(registry.read_text()), re.DOTALL)
+    registrations = re.findall(
+        r"attach!\s*\((.*?)\)", _strip_rust_comments(registry.read_text(encoding="utf-8")), re.DOTALL
+    )
     rust = set(re.findall(r"::\s*(kernel_\w+)\b", " ".join(registrations)))
     stubs = {
         node.name
-        for node in ast.parse((ROOT / "_kata.pyi").read_text()).body
+        for node in ast.parse((ROOT / "_kata.pyi").read_text(encoding="utf-8")).body
         if isinstance(node, ast.FunctionDef) and node.name.startswith("kernel_")
     }
     wrappers = {
         node.attr
         for file in _files("kernels.native")
-        for node in ast.walk(ast.parse(file.read_text()))
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8")))
         if isinstance(node, ast.Attribute)
         and isinstance(node.value, ast.Name)
         and node.value.id in {"native", "_kata"}
