@@ -25,8 +25,7 @@ def load(file: str | Path | Model) -> Model:
     parts: dict[str, Any] = {k: g for k, g in values.items() if k.startswith("part/")}
     x = np.concatenate([g.point["position"] for g in parts.values()])
     if np.ptp(x[:, 2]) > np.ptp(x[:, 1]):
-        turn = [[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]]
-        values |= {k: shape.transform(g, matrix=turn) for k, g in parts.items()}
+        values |= {k: shape.transform(g, turn={"x": -90}) for k, g in parts.items()}
     return values
 
 

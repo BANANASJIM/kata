@@ -1816,3 +1816,9 @@ def test_usd_faces_outside_material_subsets_stay_unassigned_or_take_the_mesh_mat
     UsdShade.MaterialBindingAPI.Apply(sheet).Bind(UsdShade.Material(material_b))
     stage.Save()
     assert materials() == ["material/a", "material/b"]
+
+
+def test_export_usd_accepts_explicit_spring_bones_like_export_dispatch() -> None:
+    tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    _, report = kata.export_usd({"part/tri": tri}, spring_bones={"springs": []})
+    assert any("spring_bones" in loss for loss in report["losses"])

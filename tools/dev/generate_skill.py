@@ -160,6 +160,7 @@ def render_skill() -> str:
         'kata.spec(search="stop the skirt clipping the legs")  # the tools that do it, best first',
         'kata.spec("subd_fit", search="keep both sides the same")  # the parts of one long docstring about something',
         'kata.spec("clearance")  # one tool in full: parameters, ranges, docstring; also "Character.apply"',
+        'kata.spec("Rotation")  # inspect a type alias or TypedDict schema and which tools use it',
         "kata.spec()  # every module, what it is about and its tools",
         'kata.spec(module="shading")  # one module; input_type="Skeleton" lists what takes that type',
         'kata.spec("api")  # top-level functions, types, and Character signatures',
@@ -174,6 +175,29 @@ def render_skill() -> str:
             "[clothes](../kata-garment/SKILL.md), [hair](../kata-hair/SKILL.md). To make a body move, see "
             "[rigging and posing](../kata-rig/SKILL.md). "
             "[Comparing with a reference](references/compare.md) tells how to judge the result."
+        ),
+        "",
+        "## Replay a strip from two rails",
+        "",
+        (
+            "Fit only the edges, ridges and turns that define the shape. Spans between curves are straight. "
+            "Use `surface.surface_loft` for smooth interpolation across them. Do not fit a curve to every row "
+            "or column of an existing mesh."
+        ),
+        "",
+        "```python",
+        "from kata.algorithms import mesh, surface",
+        "",
+        'a = surface.curve_fit([[0, 0, 0], [1, 0, 0]], "left")',
+        'b = surface.curve_fit([[0, 1, 0], [1, 1, 0]], "right")',
+        'strip, report = mesh.sheets({"strip": {"rails": [a["curve"], b["curve"]], "count": 16}})',
+        "```",
+        "",
+        (
+            "Use `sections` for cross sections. Their curves must all be open or all closed. Closed sections "
+            "close the seam automatically. Rails must be open and run in the same direction. Unequal arc "
+            "lengths can misalign landmarks. Change `count` to vary density along the curves. Rebuild fixed "
+            "grids such as `states` and UVs at the new density."
         ),
         "",
         "## Common Chains",
@@ -303,7 +327,8 @@ def render_skill() -> str:
         (
             "| Preserve rig metadata on export | `kata.io.external.read` -> `kata.export_vrm` for `mapping`, "
             "`drivers`, `spring_bones` and `first_person`, or `kata.export_glb` for `spring_bones`. "
-            "Use `kata.export_usd(values, drivers=driver)` for the full result of `rig.fit_pose_driver`. |"
+            "Use `kata.export_usd(values, path='body.usdc')` to keep `drivers` and every `pose_driver` slot from "
+            "`rig.fit_pose_driver` alongside the skeleton. |"
         ),
         (
             "| VRM camera visibility | `kata.export_vrm(values, meta=meta, first_person={slot: 'thirdPersonOnly'})` "

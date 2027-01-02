@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import mesh, sculpt, shape, simulate, source
+from kata.algorithms import mesh, rig, sculpt, shape, simulate, skin, source, topology
 from kata.core import packing, selection
 from kata.core.value import Geometry
 from kata.geometry.folds import check_folds
@@ -20,6 +21,8 @@ from tests.core import toy
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from kata.core.arguments import EulerTurn, Turn
 
 
 def test_fair_is_registered_in_catalog() -> None:
@@ -163,7 +166,7 @@ def test_fair_missing_ids_warning_and_noop_cases() -> None:
 
 def test_fair_invalid_arguments_raise(tmp_path: Path) -> None:
     grid = tri_grid(side=3, spacing=0.1)
-    with pytest.raises(ValueError, match="not both"):
+    with pytest.raises(ValueError, match="at most one"):
         shape.fair(grid, radius_m=0.1, ids=[10], weights=[1.0] * 9)
     with pytest.raises(ValueError, match="radius_m"):
         shape.fair(grid, radius_m=-0.1)
@@ -393,8 +396,6 @@ def test_fair_uniform_validation_and_recipe_roundtrip(tmp_path: Path) -> None:
     quads = quad_grid(side=5, spacing=0.1)
     with pytest.raises(ValueError, match="mode"):
         shape.fair(quads, mode="bicubic")
-    with pytest.raises(ValueError, match="radius_m"):
-        shape.fair(quads)
     with pytest.raises(ValueError, match="radius_m"):
         shape.fair(quads, mode="uniform", radius_m=0.1)
     with pytest.raises(ValueError, match="relax"):
@@ -1069,6 +1070,107 @@ def test_transform_rotates_tangents_flips_handedness_and_rejects_bad_inputs() ->
         shape.offset(tri, ids=[True], delta=[[0.0, 0.0, 0.1]])
 
 
+def _tagged_sheet() -> kata.Geometry:
+    places = [[x, y, 0] for y in range(3) for x in range(3)]
+    g = kata.Geometry.polygons(places, [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]], 4)
+    g, _ = mesh.tag_region(g, "low", line=[0, 1, 2])
+    g, _ = mesh.tag_region(g, "corner", faces=[0])
+    marked: kata.Geometry = mesh.set_landmarks(g, points={"inside": [0.25, 1.5, 0]})[0]
+    return marked
+
+
+@pytest.mark.parametrize(
+    ("pivot", "held"),
+    [
+        (None, [0, 0, 0]),
+        ([2.0, 1.0, 5.0], [2, 1, 5]),
+        ([0, 1, 0], [0, 1, 0]),
+        ({"union": [0, 1, 2]}, [1, 0, 0]),
+        ("*", [1, 1, 0]),
+        ("low", [1, 0, 0]),
+        ("corner", [0.5, 0.5, 0]),
+        ("inside", [0.25, 1.5, 0]),
+        ({"intersect": ["low", "corner"]}, [0.5, 0, 0]),
+    ],
+)
+def test_a_turn_and_a_scale_leave_the_pivot_where_it_is(
+    pivot: str | list[float] | selection.Selector | None, held: list[float]
+) -> None:
+    g = _tagged_sheet()
+    moved = shape.transform(g, turn={"z": 90}, scale=2, pivot=pivot)
+    x, y, z = (g.point["position"] - held).T
+    np.testing.assert_allclose(moved.point["position"] - held, np.stack([-2 * y, 2 * x, 2 * z], axis=1), atol=1e-6)
+
+
+def test_a_mesh_is_scaled_then_turned_then_moved() -> None:
+    g = _tagged_sheet()
+    at = g.point["position"].astype(float)
+    parts = shape.transform(shape.transform(shape.transform(g, scale=[1, 2, 3]), turn={"x": 90}), move_m=[0, 0.5, 0])
+    whole = shape.transform(g, move_m=[0, 0.5, 0], turn={"x": 90}, scale=[1, 2, 3])
+    np.testing.assert_allclose(whole.point["position"], parts.point["position"], atol=1e-6)
+    np.testing.assert_allclose(whole.point["position"][:, 2], 2 * at[:, 1], atol=1e-6)
+    np.testing.assert_allclose(whole.point["position"][:, 1], 0.5, atol=1e-6)
+
+
+def test_a_name_of_a_line_and_of_faces_says_what_to_write_instead() -> None:
+    part, _ = mesh.tag_region(_tagged_sheet(), "low", faces=[3])
+    with pytest.raises(ValueError, match="both a line") as told:
+        shape.transform(part, scale=2, pivot="low")
+    (line, faces) = re.findall(r"(\{.*?\}) *(?:\.|$)", str(told.value))
+    names = {"topology": topology, "mesh": mesh, "part": part}
+    for written, held in ((line, [1, 0, 0]), (faces, [1.5, 1.5, 0])):
+        pivot = eval(written, names)  # noqa: S307
+        out = shape.transform(part, scale=2, pivot=pivot).point["position"]
+        np.testing.assert_allclose(out, 2 * part.point["position"] - held, atol=1e-6)
+
+
+def test_the_center_of_a_mesh_without_points_is_refused() -> None:
+    with pytest.raises(ValueError, match="has no points"):
+        shape.transform(Geometry(point={"id": [], "position": np.empty((0, 3))}), scale=2, pivot="*")
+
+
+@pytest.mark.parametrize(
+    "turn", [{"x": 20, "y": -50, "z": 70}, {"axis": [1, 2, -1], "degrees": 40}, {"axis": "y", "degrees": 33}]
+)
+def test_a_mesh_turns_as_a_joint_does(turn: Turn | EulerTurn) -> None:
+    g = _tagged_sheet()
+    at = [0.2, 0.3, 0.4]
+    skeleton = rig.append_chains(chains=[[("hinge", at), ("tip", [1, 0, 0])]])
+    bound = skin.bind_rigid(g, skeleton, joint="hinge")
+    posed = skin.pose_skin(bound, rig.pose_skeleton(skeleton, turns={"hinge": turn}))
+    turned = shape.transform(g, turn=turn, pivot=at)
+    np.testing.assert_allclose(turned.point["position"], posed.point["position"], atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("given", "error", "match"),
+    [
+        ({}, ValueError, "give a matrix, or one or more of move_m, turn and scale"),
+        ({"matrix": np.eye(4), "scale": 2}, ValueError, "give a matrix, or one or more"),
+        ({"move_m": [1, 0, 0], "pivot": "*"}, ValueError, "pivot goes with turn or scale"),
+        ({"matrix": np.eye(4), "pivot": "*"}, ValueError, "pivot goes with turn or scale"),
+        ({"turn": {"yaw": 3}}, ValueError, "turn is"),
+        ({"turn": 90}, ValueError, "turn is"),
+        ({"scale": 0}, ValueError, "scale"),
+        ({"scale": [1, 2]}, ValueError, "3 components"),
+        ({"move_m": [1, 2]}, ValueError, "3 components"),
+        ({"scale": 2, "pivot": "lwo"}, ValueError, "pivot: no line, landmark, or face region 'lwo'.*low"),
+        ({"scale": -1}, ValueError, "above 0, got -1.*mesh.mirror"),
+        ({"scale": [1, -1, 1]}, ValueError, "above 0.*mesh.mirror"),
+        (
+            {"scale": 2, "pivot": [1, 2, 5]},
+            ValueError,
+            r"\[1\.0, 2\.0, 5\.0\] for the place.*\{\"union\": \[1, 2, 5\]\}",
+        ),
+        ({"scale": 2, "pivot": [1, 2, 5, 6]}, ValueError, r"\{\"union\": \[12, 15\]\} for point IDs"),
+        ({"scale": 2, "pivot": [1, 2]}, ValueError, r"pivot takes a place \[x, y, z\]"),
+    ],
+)
+def test_transform_says_what_it_takes(given: dict[str, Any], error: type[Exception], match: str) -> None:
+    with pytest.raises(error, match=match):
+        shape.transform(_tagged_sheet(), **given)
+
+
 def test_transform_place_and_offset_update_all_registered_normals_and_tangents() -> None:
     tri = kata.Geometry.polygons(
         [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
@@ -1405,3 +1507,220 @@ def test_a_sheet_folded_onto_itself_is_told_in_full(columns: int) -> None:
     assert report["inverted"] == columns * (n - 1) * 2
     assert warnings
     assert check_folds(g, g.replace(point={"position": flat * [-1, 1, 1]}), None)[0]["inverted"] == 2 * (n - 1) ** 2
+
+
+def test_capture_offset_auto_rejects_mismatched_topology_with_overlapping_ids() -> None:
+    g5 = quad_grid(side=5, spacing=0.05)
+    g4 = quad_grid(side=4, spacing=0.05)
+    with pytest.raises(ValueError, match=r"identical topology.*only if after preserved before's point IDs"):
+        shape.capture_offset(g5, g4)
+
+    pts4 = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    quad_custom = kata.Geometry.polygons(pts4, [0, 1, 2, 3], 4, point_ids=[2, 3, 4, 5])
+    tri_default = kata.Geometry.polygons(pts4[:3], [0, 1, 2], 3)
+    with pytest.raises(ValueError, match="identical topology"):
+        shape.capture_offset(quad_custom, tri_default)
+
+    quad_seq = kata.Geometry.polygons(pts4, [0, 1, 2, 3], 4)
+    tris_rev = kata.Geometry.polygons(
+        pts4 + np.array([[0, 0, 0.1], [0, 0, 0], [0, 0, 0], [0, 0, 0]], dtype=np.float32),
+        [[0, 2, 1], [0, 3, 2]],
+        3,
+    )
+    with pytest.raises(ValueError, match="identical topology"):
+        shape.capture_offset(quad_seq, tris_rev)
+
+    # Identical topology with permuted point rows and preserved stable IDs still matches by ID.
+    perm_pts = pts4[[3, 2, 1, 0]].copy()
+    perm_pts[2, 2] = 0.05  # original row 1 (ID 3)
+    permuted = kata.Geometry.polygons(perm_pts, [3, 2, 1, 0], 4, point_ids=[5, 4, 3, 2])
+    captured = shape.capture_offset(quad_custom, permuted)
+    assert captured["ids"].tolist() == [3]
+    np.testing.assert_allclose(captured["world"][0], [0.0, 0.0, 0.05], atol=1e-6)
+
+    # Explicit match="id" still allows partial overlapping IDs across different topologies.
+    assert shape.capture_offset(quad_custom, tri_default, match="id")["ids"].tolist() == [2]
+
+    # Curves compare edge topology (by ID when checking ID-based matching): stripped sequential IDs fall back to rows.
+    curve_pts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 1.0, 0.0]], dtype=np.float32)
+    edges = np.array([[0, 1], [1, 2], [2, 3]], dtype=np.uint32)
+    before_curve = kata.Geometry(
+        point={"id": np.array([3, 2, 1, 0], dtype=np.uint64), "position": curve_pts},
+        edge={"point": edges},
+    )
+    lifted = curve_pts.copy()
+    lifted[0, 2] = 0.5
+    after_stripped = kata.Geometry(
+        point={"id": np.array([0, 1, 2, 3], dtype=np.uint64), "position": lifted},
+        edge={"point": edges},
+    )
+    cap_curve = shape.capture_offset(before_curve, after_stripped)
+    assert cap_curve["ids"].tolist() == [3]
+    np.testing.assert_allclose(cap_curve["world"], [[0.0, 0.0, 0.5]], atol=1e-6)
+
+    # Curve with genuinely permuted rows and preserved stable IDs matches by ID.
+    perm_curve_pts = curve_pts[::-1].copy()
+    perm_curve_pts[3, 2] = 0.5  # ID 3
+    after_perm_curve = kata.Geometry(
+        point={"id": np.array([0, 1, 2, 3], dtype=np.uint64), "position": perm_curve_pts},
+        edge={"point": np.array([[3, 2], [2, 1], [1, 0]], dtype=np.uint32)},
+    )
+    cap_perm_curve = shape.capture_offset(before_curve, after_perm_curve)
+    assert cap_perm_curve["ids"].tolist() == [3]
+    np.testing.assert_allclose(cap_perm_curve["world"], [[0.0, 0.0, 0.5]], atol=1e-6)
+
+    # Curves with different edges raise in auto mode.
+    diff_edges = kata.Geometry(
+        point={"id": np.array([3, 2, 1, 0], dtype=np.uint64), "position": lifted},
+        edge={"point": np.array([[3, 1], [1, 0]], dtype=np.uint32)},
+    )
+    with pytest.raises(ValueError, match="edge count differs"):
+        shape.capture_offset(before_curve, diff_edges)
+
+    # Pure point clouds with the same ID set in a different order are ambiguous in auto mode.
+    pc_before = kata.Geometry(
+        point={"id": np.array([2, 0, 1], dtype=np.uint64), "position": np.eye(3, dtype=np.float32)}
+    )
+    pc_reordered = kata.Geometry(
+        point={
+            "id": np.array([0, 1, 2], dtype=np.uint64),
+            "position": np.eye(3, dtype=np.float32) + np.array([[0, 0, 0.5], [0, 0, 0], [0, 0, 0]], dtype=np.float32),
+        }
+    )
+    with pytest.raises(ValueError, match=r"point clouds.*match='id'.*match='topology'"):
+        shape.capture_offset(pc_before, pc_reordered)
+    pc_same_order = pc_before.replace(
+        point={
+            "position": pc_before.point["position"] + np.array([[0, 0, 0.5], [0, 0, 0], [0, 0, 0]], dtype=np.float32)
+        }
+    )
+    assert shape.capture_offset(pc_before, pc_same_order)["ids"].tolist() == [2]
+
+
+def test_symmetrize_warns_when_points_are_unmatched() -> None:
+    pts = np.array([[x, y, 0.0] for y in (0.0, 0.1, 0.2) for x in (-0.1, 0.0, 0.1)], dtype=np.float32)
+    quads = [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]]
+    patch = kata.Geometry.polygons(pts, quads, 4)
+
+    asym_pos = pts.copy()
+    asym_pos[2, 2] += 0.001
+    asym = patch.replace(point={"position": asym_pos})
+    _, asym_rep = shape.symmetrize(asym)
+    assert asym_rep["unmatched"] == 2
+    assert asym_rep["moved"] == 0
+    assert any("unmatched" in w and "tolerance_m" in w for w in asym_rep["warnings"])
+
+    # Masking to matched vertices does not warn even though whole-mesh unmatched stays 2.
+    _, masked_ok = shape.symmetrize(asym, ids=[3, 5])
+    assert masked_ok["unmatched"] == 2
+    assert masked_ok["warnings"] == []
+
+    # Masking over a mix of matched and unmatched vertices counts only selected unmatched vertices.
+    _, masked_warn = shape.symmetrize(asym, ids=[2, 3, 5])
+    assert masked_warn["unmatched"] == 2
+    assert any("1 of 3 selected point(s)" in w for w in masked_warn["warnings"])
+
+    # Zero blend is an explicit no-op and emits no warning.
+    _, blend0 = shape.symmetrize(asym, blend=0.0)
+    assert blend0["unmatched"] == 2
+    assert blend0["warnings"] == []
+
+    off_origin = patch.replace(point={"position": pts + np.array([0.35, 0.0, 0.0], dtype=np.float32)})
+    _, off_rep = shape.symmetrize(off_origin)
+    assert off_rep["unmatched"] == 9
+    assert off_rep["moved"] == 0
+    assert any("unmatched" in w and "center" in w for w in off_rep["warnings"])
+
+    # Empty symmetry_map (e.g. off-center mesh with default center=0) advises setting center in mesh.symmetry_map.
+    _, map_rep = shape.symmetrize(off_origin, pairs=mesh.symmetry_map(off_origin))
+    assert map_rep["unmatched"] == 9
+    assert any("center" in w and "symmetry_map" in w for w in map_rep["warnings"])
+
+
+def test_transform_rejects_singular_matrices_with_or_without_normals() -> None:
+    tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    tri_pt_n = tri.replace(point={"normal": np.tile([0, 0, 1], (3, 1)).astype(np.float32)})
+    tri_c_n = tri.replace(corner={"normal": np.tile([0, 0, 1], (3, 1)).astype(np.float32)})
+    for bad in (np.zeros((4, 4)), np.diag([1.0, 1.0, 0.0, 1.0])):
+        for geom in (tri, tri_pt_n, tri_c_n):
+            with pytest.raises(ValueError, match="singular"):
+                shape.transform(geom, matrix=bad)
+
+    # Small uniform scale remains invertible and valid.
+    tiny = shape.transform(tri_pt_n, matrix=np.diag([1e-6, 1e-6, 1e-6, 1.0]))
+    np.testing.assert_allclose(tiny.point["position"][1], [1e-6, 0.0, 0.0], atol=1e-12)
+
+
+def test_place_validates_result_arrays_and_documents_data_arrays() -> None:
+    tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    with pytest.raises(ValueError, match=r"result\.arrays.*'id'.*Data\.value"):
+        shape.place(tri, kata.Data({"id": [0], "position": [[0, 0, 1]]}))
+    with pytest.raises(ValueError, match=r"result\.arrays.*'position'"):
+        shape.place(tri, kata.Data({}, arrays={"id": [0]}))
+    with pytest.raises(ValueError, match=r"result\.arrays\['position'\] must have shape \(1, 3\)"):
+        shape.place(tri, kata.Data({}, arrays={"id": [0], "position": [[0, 0, 1], [1, 0, 0]]}))
+    with pytest.raises(TypeError, match=r"result\.arrays\['position'\].*real numeric dtype.*bool"):
+        shape.place(tri, kata.Data({}, arrays={"id": [0], "position": np.array([[True, False, True]])}))
+    with pytest.raises(TypeError, match=r"result\.arrays\['position'\].*real numeric dtype") as str_err:
+        shape.place(tri, kata.Data({}, arrays={"id": [0], "position": np.array([["a", "b", "c"]])}))
+    assert "not bool" not in str(str_err.value)
+    with pytest.raises(TypeError, match=r"result\.arrays\['id'\]"):
+        shape.place(tri, kata.Data({}, arrays={"id": [], "position": []}))
+    assert "arrays" in kata.spec("place")["doc"]
+    assert ">>>" in kata.spec("place")["doc"]
+
+
+def test_fair_defaults_radius_and_accepts_region() -> None:
+    base = quad_grid(side=5, spacing=0.1)
+    pos = base.point["position"].copy()
+    pos[12, 2] = 0.05
+    fmask = np.zeros(len(base.face["size"]), dtype=bool)
+    fmask[5] = True  # quad touching vertex 12
+    fmask_r = fmask[::-1].copy()
+    bumped = base.replace(
+        point={"position": pos},
+        face={"region/center": fmask, "region/patch.L": fmask, "region/patch.R": fmask_r},
+    )
+
+    # All-default cotangent fair succeeds using 1.5 * mean_edge_length.
+    out, rep = shape.fair(bumped)
+    assert rep["moved"] > 0
+    assert out.point["position"][12, 2] < 0.05
+
+    # region= selects a face region directly, matching the selector equivalent.
+    out_reg, rep_reg = shape.fair(bumped, radius_m=0.1, region="center", preserve_volume=0.0)
+    out_sel, _ = shape.fair(bumped, radius_m=0.1, ids={"union": ["center"]}, preserve_volume=0.0)
+    assert rep_reg["moved"] > 0
+    np.testing.assert_array_equal(out_reg.point["position"], out_sel.point["position"])
+
+    # region= also works with reach_widths and mirror.
+    out_reach, rep_reach = shape.fair(bumped, mode="uniform", region="center", reach_widths=1.0, preserve_volume=0.0)
+    assert rep_reach["moved"] >= rep_reg["moved"]
+    assert out_reach.point["position"][12, 2] < 0.05
+    _, rep_mirror = shape.fair(bumped, mode="uniform", region="patch.L", mirror=True, preserve_volume=0.0)
+    assert rep_mirror["active"] > rep_reg["active"]
+
+    # Curves, point clouds, and collapsed faces warn instead of silently no-oping when default radius_m is 0.
+    curve = kata.Geometry(
+        point={
+            "id": np.arange(4, dtype=np.uint64),
+            "position": np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 1, 0]], dtype=np.float32),
+        },
+        edge={"point": np.array([[0, 1], [1, 2], [2, 3]], dtype=np.uint32)},
+    )
+    _, rep_curve = shape.fair(curve)
+    assert rep_curve["moved"] == 0
+    assert any("no faces" in w for w in rep_curve["warnings"])
+
+    pc = kata.Geometry(point={"id": np.arange(3, dtype=np.uint64), "position": np.eye(3, dtype=np.float32)})
+    _, rep_pc = shape.fair(pc)
+    assert rep_pc["moved"] == 0
+    assert any("no faces" in w for w in rep_pc["warnings"])
+
+    collapsed = kata.Geometry.polygons([[0, 0, 0], [0, 0, 0], [0, 0, 0]], [0, 1, 2])
+    _, rep_col = shape.fair(collapsed)
+    assert rep_col["moved"] == 0
+    assert any("radius_m" in w for w in rep_col["warnings"])
+
+    with pytest.raises(ValueError, match="at most one"):
+        shape.fair(bumped, radius_m=0.1, ids=[12], region="center")
