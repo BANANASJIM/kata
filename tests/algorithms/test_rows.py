@@ -226,3 +226,27 @@ def test_detached_drawn_row_keeps_a_long_taper_and_turns_only_on_request() -> No
     assert widths[-3] < 0.1 * widths.max()
     assert widths[-1] == 0
     assert not np.array_equal(paths(tip_turn_deg=30)[0], a)
+
+
+@pytest.mark.parametrize(("count", "overlap"), [(8, False), (9, True)])
+def test_read_both_sides_of_a_parting(count: int, *, overlap: bool) -> None:
+    head = _ball().replace(
+        point={"position": (_ball().point["position"] * [0.75, 0.95, 0.95] + [0, 0.115, -0.03]).astype(np.float32)}
+    )
+    row: dict[str, Any] = {
+        "start": [[0, 0.212, 0.008], [0, 0.214, -0.04], [0, 0.202, -0.078]],
+        "through": [[[0.086, 0.115, 0.044], [0.104, 0.116, -0.037], [0.07, 0.112, -0.107], [0, 0.105, -0.14]]],
+        "end": [[0.075, 0.043, 0.041], [0.093, 0.008, -0.03], [0.048, 0.021, -0.085], [0, 0.035, -0.104]],
+        "count": count,
+    }
+    if overlap:
+        row.update(over="next", width_overlap=1.3)
+    rails, _ = surface.surface_trace_guides(head, rows={"part.L": row}, mirror=True)
+    original, _ = hair.hair_sheet(rails, pairs="named")
+    for samples in [12, 20, 30]:
+        _, read = surface.extract_strands(original, surface=head, root_direction=(0, 1, 0), samples=samples)
+        rebuilt, _ = surface.surface_trace_guides(head, rows=read["rows"])
+        _, loft = hair.hair_sheet(rebuilt, pairs="named")
+        assert loft["pairs"] == 2 * count
+        if not overlap:
+            assert read["joined"]

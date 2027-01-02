@@ -6,6 +6,7 @@ https://github.com/YILING0013/three-line-hair (MIT, © 2026 three-line-hair cont
 
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from copy import deepcopy
 from itertools import combinations_with_replacement
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ import numpy as np
 from numpy.typing import ArrayLike as Places
 
 import kata
-from kata.algorithms import hair, mesh, shape
+from kata.algorithms import hair, mesh, shape, surface
 from kata.core.recipe import Use
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "kata" / "scripts"))
@@ -159,6 +160,61 @@ def shift(lock: Lock, moves: Places, weights: tuple[float, float, float] = (1, 1
     marks, *columns = np.asarray(moves, float).T
     delta = np.column_stack([np.interp(arc / arc[-1], marks, col) for col in columns])
     return a + weights[0] * delta, b + weights[1] * delta, t + weights[2] * delta
+
+
+def close_slits(  # noqa: PLR0913
+    reference: kata.Geometry,
+    skin: kata.Geometry,
+    read: dict[str, Any],
+    *,
+    pitch_m: float = 0.0015,
+    step_m: float = 0.007,
+    reach_m: float = 0.09,
+) -> dict[str, Any]:
+    """Try local inner locks. Return editable rows and the openings seen on the final loft."""
+
+    def inspect(inner: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        draft = {**read, "rows": {**read["rows"], **inner}, "inner": list(inner)}
+        guides, _ = surface.surface_trace_guides(skin, rows=draft["rows"], step_m=step_m)
+        locks, loft = hair.hair_sheet(guides, pairs="named")
+        fit = surface.coverage_raycast(
+            skin, locks, reference=reference, read=draft, loft=loft, max_distance_m=reach_m, view_pitch_m=pitch_m
+        )["fit"]
+        return draft, fit
+
+    def lower(rows: dict[str, Any], shifts: dict[str, Any]) -> None:
+        for key, offset in shifts.items():
+            group, index = key.rsplit("/", 1)
+            row = rows[group]
+            for line in [row["start"], *row["through"], row["end"]]:
+                line[int(index)] = (np.asarray(line[int(index)]) + offset).tolist()
+
+    draft, fit = inspect({})
+    lowered = fit["lower_hidden"]
+    if lowered:
+        read = {**read, "rows": deepcopy(read["rows"])}
+        lower(read["rows"], lowered)
+        draft, fit = inspect({})
+    candidates = fit["inner_rows"]
+    if candidates:
+        _, probe = inspect(candidates)
+        if probe["inset_m"]:
+            lower(candidates, probe["inset_m"])
+            _, probe = inspect(candidates)
+        kept = {
+            key: candidates[key]
+            for name in probe["useful_inner"]
+            if name not in probe["inset_m"] and (key := name.rsplit("/", 1)[0]) in candidates
+        }
+        if kept:
+            draft, fit = inspect(kept)
+    return {
+        **draft,
+        "lowered": lowered,
+        "openings": fit["openings"],
+        "exposed_roots": fit["exposed_roots"],
+        "blocked": fit["blocked"],
+    }
 
 
 def finish_lock(  # noqa: PLR0913

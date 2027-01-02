@@ -8,7 +8,7 @@ import pytest
 
 from kata import Geometry
 from kata.algorithms import hair, surface
-from kata.kernels import measure_rows, row_coverage
+from kata.kernels import measure_rows
 
 
 def _pleats() -> Geometry:
@@ -126,47 +126,38 @@ def test_quad_lanes_traced_from_a_triangle_fan_reach_the_open_root(*, split_tip:
     assert not np.array_equal(row["end"][0], [0, 0, 0])
 
 
-@pytest.mark.parametrize("underlay", [False, True])
-def test_widen_only_an_interior_gap_covered_in_the_original(*, underlay: bool) -> None:
-    def sheet(x: float, width: float, z: float) -> list[list[float]]:
-        return [[x + dx * width, y, z] for y in (0, 1) for dx in (-0.5, 0.5)]
+def test_final_loft_views_discriminate_bare_skin_and_a_view_through_a_hole() -> None:
+    def layer(x0: float, x1: float, z: float) -> list[list[float]]:
+        return [[x0, 0, z], [x1, 0, z], [x1, 0.06, z], [x0, 0.06, z]]
 
-    centers = [-0.52, 0.52, 2.0]
-    if underlay:
-        centers.append(0)
-    z = [0.0] * 3 + ([-0.3] if underlay else [])
-    faces = np.vstack([4 * i + np.array([[0, 1, 2], [2, 1, 3]]) for i in range(len(centers))])
-    points = np.vstack([sheet(x, 1.04 if i < 2 else 1.0, z[i]) for i, x in enumerate(centers)])
-    owner = np.repeat(np.arange(len(centers)), 2)
-    row: dict[str, Any] = {
-        "start": [[x, 0, z[i]] for i, x in enumerate(centers)],
-        "through": [],
-        "end": [[x, 1, z[i]] for i, x in enumerate(centers)],
-        "profiles": [{"across": [[1, 0, 0]] * 2, "width_m": [1.0, 1.0]} for _ in centers],
-        "split_u": [0.0] * (len(centers) - 1),
+    tri = [[0, 1, 2], [0, 2, 3]]
+    faces = [*tri, [4, 5, 6], [4, 6, 7]]
+    support = Geometry.polygons(layer(-0.04, 0.04, 0), tri)
+    ref = Geometry.polygons(layer(-0.04, 0, 0.02) + layer(0, 0.04, 0.02), faces)
+    actual = Geometry.polygons(layer(-0.04, -0.003, 0.02) + layer(0.003, 0.04, 0.02), faces).replace(
+        face={"curve_index": np.array([0, 0, 1, 1], dtype=np.int32)}
+    )
+    read = {
+        "inner_to_outer": {},
+        "sources": {"pair": [0, 1]},
+        "peak_width_m": {"0": 0.04, "1": 0.04},
+        "max_deviation_m": 0.025,
+        "max_deviation": 0.25,
+        "unresolved": {},
     }
+    loft = {"names": ["pair/0", "pair/1"], "exposed_roots": []}
 
-    def patch(limit: float) -> dict[str, Any]:
-        return row_coverage.close_gaps(
-            (points, faces),
-            owner,
-            {"r": row},
-            {"r": list(range(len(centers)))},
-            origin=np.array([0, 0, -1]),
-            overlap=limit,
+    def gaps(original: Geometry) -> list[dict[str, Any]]:
+        return list(
+            surface.coverage_raycast(support, actual, reference=original, read=read, loft=loft, view_pitch_m=0.001)[
+                "fit"
+            ]["openings"]
         )
 
-    dry = patch(1.0)
-    assert dry["open_gaps"] == {"r/0": [0], "r/1": [0]}
-    assert dry["widened"] == {}
-    repaired = patch(1.1)
-    assert set(repaired["widened"]) == {"r/0", "r/1"}
-    assert repaired["open_gaps"] == {}
-    for i in (0, 1):
-        change = repaired["widened"][f"r/{i}"]
-        assert 1 < change["width_overlap"] <= 1.1
-        assert row["profiles"][i]["width_m"] == pytest.approx(np.asarray(change["added_m"]) + 1)
-    assert row["profiles"][2]["width_m"] == [1.0, 1.0]
+    openings = gaps(ref)
+    assert openings[0]["pair"] == loft["names"]
+    assert any(v["bare"] for v in openings)
+    assert not gaps(actual)
 
 
 def test_rejects_a_broad_fold_before_lofting_and_names_the_piece() -> None:
@@ -220,6 +211,8 @@ def test_a_local_error_keeps_the_strip_and_names_its_interval() -> None:
     _, read = surface.extract_strands(original, root_direction=(0, 1, 0), max_deviation_m=0.002)
     assert read["rows"]
     assert read["repairs"]
+    peaks = [v["intervals"][0]["maximum_m"] for v in read["repairs"].values()]
+    assert peaks == sorted(peaks, reverse=True)
     for name, repair in read["repairs"].items():
         row, i = name.rsplit("/", 1)
         assert repair["source"] == read["sources"][row][int(i)]

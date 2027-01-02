@@ -3627,7 +3627,7 @@ def extract_strands(  # noqa: PLR0913
     row_spacing_m: Positive | None = None,
     max_deviation: Positive = 0.25,
     max_deviation_m: Positive = 0.025,
-    width_overlap: Annotated[float, Range(ge=1)] = 1.12,
+    tuck_m: NonNegative = 0.003,
     root_direction: Vec3 | None = None,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """Get hair curves from an existing hair mesh: the center line of each strand, to rebuild or restyle it.
@@ -3649,10 +3649,10 @@ def extract_strands(  # noqa: PLR0913
     the local tolerance and the peak also exceeds the absolute limit. See `deviation` for both.
 
     The drawing under `curves` carries curve_width, curve_thickness and curve_normal at each station.
-    The rows give transverse lines and section profiles. At narrow openings over a lower layer or
-    bare support the reader widens affected stations up to `width_overlap` times their measured width.
-    Use 1 to measure only. `widened` gives added metres per station. `open_gaps` names intervals still
-    exposed in the rim test. Check the final loft separately with `coverage_raycast`.
+    The rows give transverse lines and section profiles. The report lists `joined` rims sharing
+    an original border, `tucked` lower rims and `crossed` roots. `tuck_m` sets the local underlap.
+    Set it to zero for shared borders alone. Inspect the finished loft using `coverage_raycast`.
+    Repairs are listed in descending order of maximum error, both by strip and within a strip.
     """
     xyz = geometry.point["position"]
     support = surface.point["position"] if surface is not None else xyz
@@ -3670,7 +3670,7 @@ def extract_strands(  # noqa: PLR0913
         direction=np.array(root_direction) if root_direction is not None else None,
         persistence=persistence_ratio,
         spacing=row_spacing_m,
-        overlap=width_overlap,
+        tuck=tuck_m,
         max_deviation=max_deviation,
         max_deviation_m=max_deviation_m,
     )
@@ -3751,6 +3751,7 @@ def coverage_raycast(  # noqa: PLR0913
     read: Mapping[str, Any] | None = None,
     loft: Mapping[str, Any] | None = None,
     max_distance_m: NonNegative = 0.05,
+    view_pitch_m: Positive | None = None,
 ) -> dict[str, Any]:
     """Check whether hair or clothes cover the skin: find a bald spot on the scalp or skin that shows through a gap.
 
@@ -3763,6 +3764,11 @@ def coverage_raycast(  # noqa: PLR0913
     oblique views. A fold or a change in visibility at a silhouette can also change the ray order.
     `over_limit` lists original piece numbers above tolerance on the loft. `repairs` retains the
     reader's named intervals for editing. `unresolved` retains the missing or ambiguous input pieces.
+
+    With `view_pitch_m`, compare the source and the loft from outside, checking visibility against
+    the support too. `openings` groups missed samples by strip pair and viewing direction, including
+    views through an empty head. `inner_rows` suggests removable strips to loft below those openings.
+    Pass the added row names in `read["inner"]` when checking the new loft for `useful_inner` paths.
 
     For skin that shows where hair or cloth should hide it, such as a bald spot on a scalp.
     Pure read-only diagnostic returning `total_count`, `covered_count`, `uncovered_count`, `uncovered_ratio`,
@@ -3800,7 +3806,7 @@ def coverage_raycast(  # noqa: PLR0913
         sample_vertices=sample_vertices,
         max_distance_m=max_distance_m,
     )
-    if reference is not None or read is not None or loft is not None:
+    if reference is not None or read is not None or loft is not None or view_pitch_m is not None:
         if reference is None or read is None or loft is None or not isinstance(cover_parts, Geometry):
             message = "For a row audit give one mesh, reference, read and loft"
             raise ValueError(message)
@@ -3815,5 +3821,6 @@ def coverage_raycast(  # noqa: PLR0913
             read=read,
             loft=loft,
             limit=max_distance_m,
+            pitch=view_pitch_m,
         )
     return report

@@ -199,8 +199,13 @@ For long strips, add `row_spacing_m=0.04` when reading to get more stations.
 Use `read["repairs"]` to find a strip, the affected interval from root to tip, its maximum
 error in metres and whether a rim folds back. A large local error keeps the strip editable.
 Only poor fits without a usable strip layout are omitted. `topology` identifies pieces
-read by tracing paired triangles and those needing geometric sections. `widened` records added width
-per station. Set `width_overlap=1` to leave widths alone. `open_gaps` lists exposed intervals.
+read by tracing paired triangles and those needing geometric sections.
+
+Check `joined`, `tucked` and `crossed` for measured contacts. Use `tuck_m` for the distance under
+an overlapping strip. For a head with gaps, call `close_slits(reference, skin, read)` from `lines`
+before tracing. Its `rows` include individual inner locks listed in `inner`. Review `openings` from
+the reported angles on the finished loft and inspect the inner rows on their own. Keep intentional
+openings. An inner lock is a separate row that you can remove before replaying the trace.
 
 Before editing, compare the finished loft against the source with
 `surface.coverage_raycast(skin, locks, reference=reference, read=read, loft=loft_report)["fit"]`.
