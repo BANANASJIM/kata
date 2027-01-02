@@ -4164,3 +4164,17 @@ def test_extract_faces_plane_concave_ngons_uv_seams_trace_and_errors(tmp_path: P
         mesh.extract_faces(arch, plane={"origin": [0, 0, 0], "normal": [0, 0, 0]})
     with pytest.raises(ValueError, match="unexpected key"):
         mesh.extract_faces(arch, plane={"origin": [0, 0, 0], "normal": [0, 1, 0], "point": [0, 0, 0]})  # type: ignore[typeddict-unknown-key]
+
+
+def test_boundary_loops_splits_bowtie_vertices() -> None:
+    pts = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]]
+    bowtie = kata.Geometry.polygons(pts, [[0, 1, 2], [0, 3, 4]], point_ids=[10, 20, 30, 40, 50])
+    loops = [loop.tolist() for loop in mesh.boundary_loops(bowtie)]
+    assert loops == [[10, 20, 30], [10, 40, 50]]
+
+    # 3-face non-manifold edge is still rejected rather than mispaired.
+    nonmanifold = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1]],
+        [[0, 1, 2], [1, 0, 3], [0, 1, 4]],
+    )
+    assert mesh.boundary_loops(nonmanifold) == []

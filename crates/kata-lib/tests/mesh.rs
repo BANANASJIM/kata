@@ -56,10 +56,27 @@ fn boundaries_ignore_triangle_order_and_recover_inconsistent_winding() {
 }
 
 #[test]
-fn boundaries_reject_branches_and_open_chains() {
+fn boundaries_split_bowtie_vertices_and_reject_nonmanifold_edges() {
     let points = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., -1., 0.], [2., 1., 0.]];
-    // Two rims share a vertex. Neither is a simple boundary component.
-    assert_eq!(boundary_loops(&points, &[[0, 1, 2], [0, 3, 4]]), Vec::<Vec<u32>>::new());
+    // Two rims meet at a bow-tie vertex; each manifold fan yields its own loop.
+    assert_eq!(
+        boundary_loops(&points, &[[0, 1, 2], [0, 3, 4]]),
+        vec![vec![0, 1, 2], vec![0, 3, 4]]
+    );
+    // Multi-face bow-tie fan with a UV-seam duplicate at the shared vertex.
+    let uv_points = [
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [1., 1., 0.],
+        [0., 1., 0.],
+        [0., 0., 0.],
+        [-1., 0., 0.],
+        [0., -1., 0.],
+    ];
+    assert_eq!(
+        boundary_loops(&uv_points, &[[0, 1, 2], [0, 2, 3], [4, 5, 6]]),
+        vec![vec![0, 1, 2, 3], vec![0, 5, 6]]
+    );
     // Three surfaces meet along the same edge.
     assert_eq!(
         boundary_loops(&points, &[[0, 1, 2], [1, 0, 3], [0, 1, 4]]),

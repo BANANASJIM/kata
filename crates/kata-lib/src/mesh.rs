@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     f64::consts::TAU,
 };
 
@@ -172,46 +172,143 @@ pub fn joined_borders(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<u32> {
     first.into_iter().map(|i| leader[i as usize]).collect()
 }
 
-/// Simple cycles of singly incident edges after welding. Follow the winding
-/// at the first vertex when possible, but never rely on consistent winding
-/// to reach the other end of an edge.
+fn canonical_loop(mut chain: Vec<u32>, boundary_dir: &BTreeMap<(u32, u32), [u32; 2]>) -> Vec<u32> {
+    let min_pos = chain.iter().enumerate().min_by_key(|&(_, &v)| v).map_or(0, |(i, _)| i);
+    chain.rotate_left(min_pos);
+    let start = chain[0];
+    let pref = |nbr: u32| -> (bool, u32) {
+        let dir = boundary_dir[&edge_key(start, nbr)];
+        (dir[0] != start, nbr)
+    };
+    if pref(chain[chain.len() - 1]) < pref(chain[1]) {
+        chain[1..].reverse();
+    }
+    chain
+}
+
+fn decompose_simple_loops(
+    cycle: &[(u32, (u32, u32))],
+    boundary_dir: &BTreeMap<(u32, u32), [u32; 2]>,
+    out: &mut Vec<Vec<u32>>,
+) {
+    let mut stack: Vec<u32> = Vec::with_capacity(cycle.len());
+    let mut pos: HashMap<u32, usize> = HashMap::new();
+    for &(v, _) in cycle {
+        if let Some(&idx) = pos.get(&v) {
+            let simple: Vec<u32> = stack.drain(idx..).collect();
+            for &u in &simple {
+                pos.remove(&u);
+            }
+            if simple.len() >= 3 {
+                out.push(canonical_loop(simple, boundary_dir));
+            }
+        }
+        pos.insert(v, stack.len());
+        stack.push(v);
+    }
+    if stack.len() >= 3 {
+        out.push(canonical_loop(stack, boundary_dir));
+    }
+}
+
+fn boundary_fan_pairs(
+    valid_faces: &[[u32; 3]],
+    edge_faces: &HashMap<(u32, u32), Vec<usize>>,
+    boundary_face: &HashMap<(u32, u32), usize>,
+) -> HashMap<(u32, (u32, u32)), (u32, u32)> {
+    let mut pairs = HashMap::new();
+    for (&start_key, &start_face) in boundary_face {
+        for v in <[u32; 2]>::from(start_key) {
+            let mut cur_face = start_face;
+            let mut cur_other = if start_key.0 == v { start_key.1 } else { start_key.0 };
+            for _ in 0..valid_faces.len() {
+                let Some(next_other) = valid_faces[cur_face].into_iter().find(|&x| x != v && x != cur_other) else {
+                    break;
+                };
+                let next_key = edge_key(v, next_other);
+                if next_key == start_key {
+                    break;
+                }
+                let inc = &edge_faces[&next_key];
+                if inc.len() == 1 {
+                    pairs.insert((v, start_key), next_key);
+                    break;
+                }
+                if inc.len() != 2 {
+                    break;
+                }
+                cur_face = if inc[0] == cur_face { inc[1] } else { inc[0] };
+                cur_other = next_other;
+            }
+        }
+    }
+    pairs
+}
+
+/// Simple cycles of singly incident edges after welding.
+///
+/// Follows the winding at the first vertex when possible without relying on consistent winding across faces, and pairs
+/// boundary edges across each incident manifold triangle fan at bow-tie vertices.
 #[must_use]
 pub fn boundary_loops(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<Vec<u32>> {
     let first = position_remap(positions);
-    let mut edges = HashMap::new();
+    let mut edge_faces: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    let mut valid_faces: Vec<[u32; 3]> = Vec::new();
     for face in faces {
         let [a, b, c] = face.map(|v| first[v as usize]);
         if a == b || b == c || c == a {
             continue;
         }
+        let fi = valid_faces.len();
+        valid_faces.push([a, b, c]);
         for [u, v] in [[a, b], [b, c], [c, a]] {
-            edges
-                .entry([u.min(v), u.max(v)])
-                .and_modify(|edge| *edge = None)
-                .or_insert(Some([u, v]));
+            edge_faces.entry(edge_key(u, v)).or_default().push(fi);
         }
     }
-    let mut neighbors: BTreeMap<u32, Vec<(bool, u32)>> = BTreeMap::new();
-    for [a, b] in edges.into_values().flatten() {
-        neighbors.entry(a).or_default().push((false, b));
-        neighbors.entry(b).or_default().push((true, a));
+    let mut boundary_dir: BTreeMap<(u32, u32), [u32; 2]> = BTreeMap::new();
+    let mut boundary_face: HashMap<(u32, u32), usize> = HashMap::new();
+    for (fi, &[a, b, c]) in valid_faces.iter().enumerate() {
+        for [u, v] in [[a, b], [b, c], [c, a]] {
+            let key = edge_key(u, v);
+            if edge_faces[&key].len() == 1 {
+                boundary_dir.insert(key, [u, v]);
+                boundary_face.insert(key, fi);
+            }
+        }
     }
+    let pairs = boundary_fan_pairs(&valid_faces, &edge_faces, &boundary_face);
+    let mut visited: HashSet<(u32, u32)> = HashSet::new();
     let mut loops = Vec::new();
-    while let Some((start, adjacent)) = neighbors.pop_first() {
-        let &[a, b] = adjacent.as_slice() else { continue };
-        let mut chain = vec![start];
-        let mut next = a.min(b).1;
-        while next != start {
-            let Some(adjacent) = neighbors.remove(&next) else { break };
-            let &[(_, u), (_, v)] = adjacent.as_slice() else { break };
-            let previous = chain[chain.len() - 1];
-            chain.push(next);
-            next = if u == previous { v } else { u };
+    for (&start_key, &[dir_u, dir_v]) in &boundary_dir {
+        if visited.contains(&start_key) {
+            continue;
         }
-        if next == start && chain.len() >= 3 {
-            loops.push(chain);
+        let mut cycle = Vec::new();
+        let mut cur_key = start_key;
+        let (mut from, mut to) = (dir_u, dir_v);
+        let mut closed = false;
+        while visited.insert(cur_key) {
+            cycle.push((from, cur_key));
+            let Some(&next_key) = pairs.get(&(to, cur_key)) else {
+                break;
+            };
+            if next_key == start_key {
+                closed = to == dir_u;
+                break;
+            }
+            if visited.contains(&next_key) {
+                break;
+            }
+            let next_to = if next_key.0 == to { next_key.1 } else { next_key.0 };
+            from = to;
+            to = next_to;
+            cur_key = next_key;
+        }
+        if closed {
+            decompose_simple_loops(&cycle, &boundary_dir, &mut loops);
         }
     }
+    loops.sort();
     loops
 }
 
