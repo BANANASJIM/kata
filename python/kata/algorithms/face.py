@@ -263,7 +263,7 @@ def brow_rig(
 
     Mark `brow.L.inner`, `brow.L.mid`, `brow.L.outer` and their right counterparts, or name open edge
     regions `brow.L` and `brow.R`. Alternatively give `brows={"rest": line}` from the inner end to the tail
-    in metres. Points are [x, y] in front view or [x, y, z]. The left line mirrors across X. Use
+    in metres. Points are [x, y] in front view or [x, y, z]. The left line mirrors across the face's X center. Use
     `rest.L` or `rest.R` for one side. Pass the report's `brows` and `design` back to edit them.
     The face remembers supplied curves and preserves sculpted changes to its morphs on rebuild.
 
