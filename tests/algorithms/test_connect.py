@@ -332,6 +332,16 @@ def test_follow_rigid_group_attr_and_uniform_scale() -> None:
         connect.bind(driven, host=host, policy={"mode": "soft", "scale_mode": "uniform"})
 
 
+@pytest.mark.parametrize("mode", ["rigid", "rigid_per_shell"])
+def test_a_part_that_grows_with_its_support_also_stands_off_it_farther(mode: str) -> None:
+    square = Geometry.polygons([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]], [0, 1, 2, 3], 4)
+    tassel = Geometry.polygons([[1, 1, 0.1], [1.2, 1, 3], [1, 1.2, 5]], [0, 1, 2])
+    binding = connect.bind(tassel, host=square, policy={"mode": mode, "scale_mode": "uniform"})
+    larger = square.replace(point={"position": square.point["position"] * 1.5 + [0, 1, 2]})
+    moved, _ = connect.follow(tassel, binding, host=larger)
+    np.testing.assert_allclose(moved.point["position"], tassel.point["position"] * 1.5 + [0, 1, 2], atol=1e-5)
+
+
 def test_follow_rigid_per_shell_slide_preserves_distinct_shell_gaps() -> None:
     host = Geometry.polygons(
         [

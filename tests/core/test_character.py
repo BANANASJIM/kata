@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import typing
+from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -256,6 +257,23 @@ def test_algorithm_caches_signature_and_type_hints(tmp_path: Path, monkeypatch: 
         c.step(alg, "M", id=f"s{idx}", delta=idx)
     assert sig_calls == 1
     assert hint_calls == 2  # with and without the ranges
+
+
+def test_apply_steps_takes_shared_recipes_beside_steps(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    base = lib.add("base", toy.points(1, 11), kind="geometry", **toy.ABOUT)
+    c = kata.Character(lib).apply_steps([(load, slot, {"id": slot, "value": base}) for slot in ("M", "N")])
+    push = c.apply(toy.shift, "M", id="push", delta=1).recipe
+    push = replace(push, entries=push.entries[-1:])
+    shared = c.share("push", push, outer={"M": {}}, **toy.ABOUT)
+    one_by_one = c.use(shared, id="a", outer={"M": "M"}).use(shared, id="b", outer={"M": "N"})
+    together = c.apply_steps([(shared, {"id": "a", "outer": {"M": "M"}}), (shared, {"id": "b", "outer": {"M": "N"}})])
+    assert together.recipe == one_by_one.recipe
+    after = c.apply_steps([(shared, {"id": "a", "outer": {"M": "M"}}), (toy.scale, "M", {"factor": 2.0})])
+    moved, doubled = one_by_one["M"], after["M"]
+    assert isinstance(moved, Geometry)
+    assert isinstance(doubled, Geometry)
+    np.testing.assert_array_equal(doubled.point["position"], moved.point["position"] * 2)
 
 
 def test_recipe_extend_and_character_apply_steps(tmp_path: Path) -> None:

@@ -18,7 +18,7 @@ def positions(character: kata.Character, slot: str) -> np.ndarray:
     return np.asarray(cage.point["position"], float)
 
 
-@pytest.mark.parametrize("name", [name for name in RECIPES if name != "rig.body"])  # that one is for a body
+@pytest.mark.parametrize("name", [name for name in RECIPES if not name.startswith("rig.")])  # those go on a body
 def test_a_base_model_is_rebuilt_from_this_library_alone(name: str) -> None:
     library = kata.Library(LIBRARY)
     character = kata.Character(library, cache=False).use(library.get(name), id="start")
