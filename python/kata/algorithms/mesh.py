@@ -298,10 +298,14 @@ def locate(
 def intersecting_faces(
     a: Geometry, b: Geometry | None = None, *, touch: Finite | None = None
 ) -> dict[str, NDArray[np.uint64]]:
-    """Find where a mesh passes through itself or through another one: pairs of face IDs, each pair once.
+    """Check a mesh for self-intersections, or whether it passes through another: pairs of face IDs, each pair once.
 
     `crossing` has the pairs that reach more than `touch` metres into each other, and `touching` the others. Give the
-    IDs to `locate` to learn which place of the model they are and to see it.
+    IDs to `locate` to learn which place of the model they are and to see it. For many parts at once there is
+    `intersecting_pairs`.
+
+    To learn which self-intersections an edit introduced, `topology.cage_topology(after, start=before)` has them under
+    `changes`. For two meshes compare the pairs of before and after: faces keep their IDs.
 
     >>> from kata.core.value import Geometry
     >>> a = Geometry.polygons([[0, 0, 0], [2, 0, -1], [2, 0, 1]], [0, 1, 2], face_ids=[7])
@@ -717,45 +721,6 @@ def stitch_seam(  # noqa: PLR0913
     report["vertices"] = [count + len(part.point["id"]), len(raw["welded_tables"]["point"]["id"])]
     report["welded_rows"] = [[count + int(p), int(h)] for h, p in zip(rows_h, rows_p, strict=True)]
     return {"geometry": Geometry(**raw["welded_tables"])}, report
-
-
-@query(id="intersecting_faces_diff")
-def intersecting_faces_diff(
-    before_a: Geometry,
-    after_a: Geometry,
-    before_b: Geometry | None = None,
-    after_b: Geometry | None = None,
-    *,
-    touch: Finite | None = None,
-) -> dict[str, Any]:
-    """Tell which self-intersections or other crossings of a mesh an edit added and which it removed.
-
-    Takes the pairs of `intersecting_faces` on both and partitions `crossing` and `touching` into `introduced`,
-    `resolved`, and `inherited`.
-
-    >>> from kata.core.value import Geometry
-    >>> base = Geometry.polygons(
-    ...     [[-1, 0, -1], [1, 0, -1], [0, 0, 1], [-1, 1, -1], [1, 1, -1], [0, 1, 1]],
-    ...     [0, 1, 2, 3, 4, 5],
-    ...     face_ids=[10, 20],
-    ... )
-    >>> moved = Geometry.polygons(
-    ...     [[-1, 0, -1], [1, 0, -1], [0, 0, 1], [0, -1, 0], [0, 1, 0], [0, 0, 0.5]],
-    ...     [0, 1, 2, 3, 4, 5],
-    ...     face_ids=[10, 20],
-    ... )
-    >>> diff = intersecting_faces_diff(base, moved)
-    >>> diff["crossing"]["introduced"], diff["introduced_face_ids"]
-    ([[10, 20]], {'a': [10, 20]})
-    """
-    if (before_b is None) != (after_b is None):
-        message = "before_b and after_b must both be provided or both be None"
-        raise ValueError(message)
-    return mesh_queries.diff_face_pairs(
-        inspection.intersections(before_a, before_b, touch=touch),
-        inspection.intersections(after_a, after_b, touch=touch),
-        self_mode=before_b is None,
-    )
 
 
 def _cap_holes_sources(

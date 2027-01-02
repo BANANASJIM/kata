@@ -208,7 +208,7 @@ def render_skill() -> str:
             "lines for `surface.surface_panels(**drawing)` with one anchor per shared point. |"
         ),
         (
-            "| Move a soft boundary | Use `c.apply(simulate.soft_state, 'start', wall=kata.Live('wall/rest'))`, "
+            "| Move a soft boundary | Say where it begins with `start={'wall': kata.Live('wall/rest')}`, and use "
             "`simulate.oriented_hinges(sheet, bending_nm=0.001, body=...)` for signed folds, and "
             "`targets={'geometry': 'wall', 'points': 'rim'}` on a pin group. Read the moving wall in "
             "`simulate.soft_solve`. Check its residual and pass crossing IDs to `mesh.locate`. |"

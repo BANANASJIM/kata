@@ -247,6 +247,10 @@ def test_crossing_on_a_disconnected_piece_does_not_block_a_clean_join() -> None:
     assert report["welded_points"] == 8
 
 
+def _crossings(g: Geometry) -> set[tuple[int, ...]]:
+    return set(map(tuple, mesh.intersecting_faces(g, touch=0)["crossing"].tolist()))
+
+
 def _cuff(sx: float, sz: float) -> tuple[Geometry, Geometry]:
     host = _elliptical_tube(8, [0, 0.1, 0.2])
     host = host.replace(point={"position": host.point["position"] * [sx, 1, sz]})
@@ -288,9 +292,7 @@ def test_clean_cuff_and_inherited_self_crossings_survive_blending() -> None:
     xyz[:8, [0, 2]] *= 1.041
     crossed = part.replace(point={"position": xyz})
     result, _ = mesh.stitch_seam(host, crossed, align="rigid", mode="keep_split")
-    diff = mesh.intersecting_faces_diff(crossed, result["part"], touch=0)["crossing"]
-    assert diff["inherited"]
-    assert not diff["introduced"]
+    assert set() < _crossings(result["part"]) <= _crossings(crossed)
 
     xyz = part.point["position"].copy()
     xyz[:8, [0, 2]] *= 1.037
@@ -309,9 +311,7 @@ def test_blending_ignores_existing_crossings_in_disconnected_geometry() -> None:
     assert len(mesh.intersecting_faces(other, touch=0)["crossing"])
     combined, _ = mesh.combine(part=part, other=other, order=["part", "other"])
     result, _ = mesh.stitch_seam(host, combined, part_loop=combined.point["id"][:8], align="rigid", mode="keep_split")
-    diff = mesh.intersecting_faces_diff(combined, result["part"], touch=0)["crossing"]
-    assert diff["inherited"]
-    assert not diff["introduced"]
+    assert set() < _crossings(result["part"]) <= _crossings(combined)
 
 
 def test_crossing_with_a_separate_component_is_not_a_self_crossing_of_the_cuff() -> None:

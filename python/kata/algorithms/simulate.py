@@ -33,6 +33,11 @@ _XYZ_COLS = 3
 _MAX_DIRECT_BLAME = 16
 _MAX_INDIRECT_BLAME = 8
 _BLAME_PAIR_BUDGET = 1_000_000
+_READ_A_SLOT = ". In a recipe, read a slot with kata.Live or kata.At"
+
+# One value, or one for each body by name.
+type SoftStart = Data | Mapping[str, Data | Geometry]
+type SoftVolumes = Data | Mapping[str, Data]
 
 
 @register(id="soften")
@@ -109,26 +114,27 @@ def _geometry_points(geometry: Geometry, label: str) -> tuple[NDArray[np.uint64]
     return ids, positions
 
 
-def _state_arrays(state: Data, name: str, metadata: Any, prefix: str = "") -> dict[str, NDArray[Any]]:
+def _result_columns(result: Data, name: str) -> tuple[dict[str, NDArray[Any]], str | None]:
+    """The arrays of an earlier result of one body, and the digest of the rest shape it was solved from."""
+    metadata = result.value
     if not isinstance(metadata, Mapping) or not {"body", "rest_digest"} <= metadata.keys():
-        msg = f"state {name!r} must be a Geometry or a soft_solve result Data with body and rest_digest"
+        msg = f"start {name!r} must be a Geometry or a soft_solve result Data with body and rest_digest"
         raise TypeError(msg)
     if metadata["rest_digest"] is not None and not isinstance(metadata["rest_digest"], str):
-        msg = f"state {name!r} rest_digest must be a string or None"
+        msg = f"start {name!r} rest_digest must be a string or None"
         raise TypeError(msg)
     if metadata["body"] != name:
-        msg = f"state {name!r} belongs to body {metadata['body']!r}"
+        msg = f"start {name!r} belongs to body {metadata['body']!r}"
         raise ValueError(msg)
-    arrays = {}
     for key in ("position", "interior"):
-        if f"{prefix}{key}" not in state.arrays:
-            msg = f"state {name!r} is missing the {key} array"
+        if key not in result.arrays:
+            msg = f"start {name!r} is missing the {key} array"
             raise ValueError(msg)
-        arrays[key] = state.arrays[f"{prefix}{key}"]
+    arrays = {key: result.arrays[key] for key in ("position", "interior")}
     count = None
-    if f"{prefix}id" in state.arrays:
-        label = f"state {name!r} point IDs"
-        ids = checked_int_array(state.arrays[f"{prefix}id"], np.dtype(np.uint64), name=label)
+    if "id" in result.arrays:
+        label = f"start {name!r} point IDs"
+        ids = checked_int_array(result.arrays["id"], np.dtype(np.uint64), name=label)
         if ids.ndim != 1:
             msg = f"{label} must be one-dimensional"
             raise ValueError(msg)
@@ -136,68 +142,18 @@ def _state_arrays(state: Data, name: str, metadata: Any, prefix: str = "") -> di
         count = len(ids)
     _check_positions(arrays["position"], f"{name}/position", count)
     _check_positions(arrays["interior"], f"{name}/interior")
-    return arrays
+    return arrays, metadata["rest_digest"]
 
 
-@register(id="soft_state")
-def soft_state(**states: Data | Geometry) -> Data:
-    """Continue a simulation from an earlier result, or start it from the current shape.
-
-    Bundle solve results or current geometry positions into one `start` for a later solve.
-
-    Use each body's solve name. A geometry supplies surface points only, in the same stable ID
-    order as the target. Use a solve result for a volume with interior nodes. For moving obstacles
-    read the initial geometry here and the target geometry in `soft_solve`.
-
-    >>> from kata.core.value import Geometry
-    >>> sheet = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
-    >>> soft_state(wall=sheet).arrays["wall/position"].shape
-    (3, 3)
-    """
-    bodies: dict[str, Any] = {}
-    arrays: dict[str, Any] = {}
-    for name, state in states.items():
-        if isinstance(state, Geometry):
-            ids, positions = _geometry_points(state, f"state {name!r}")
-            columns = {"id": ids, "position": positions, "interior": np.empty((0, 3), dtype=np.float64)}
-            digest = native.soft_rest_digest(_body(state)) if "rest" in state.point else None
-            bodies[name] = {"body": name, "rest_digest": digest}
-        elif isinstance(state, Data):
-            columns = _state_arrays(state, name, state.value)
-            bodies[name] = state.value
-        else:
-            msg = f"state {name!r} must be a Geometry or a soft_solve result Data"
-            raise TypeError(msg)
-        arrays.update({f"{name}/{key}": column for key, column in columns.items()})
-    return Data(value={"bodies": bodies}, arrays=arrays)
-
-
-@register(id="soft_volumes")
-def soft_volumes(**volumes: Data) -> Data:
-    """Pass the tetrahedra of several solid soft bodies into one `soft_solve`.
-
-    Bundle named `Volume` `Data` values into one `volumes` input for `soft_solve`.
-
-    Pass each solid body's volume (`tet_mesh`, `tet_volume`, or `tet_update`) under its body name.
-
-    >>> from kata.core.value import Data
-    >>> vol = Data(
-    ...     value={"kind": "volume", "surface_count": 4, "interior_count": 0, "cell_count": 1},
-    ...     arrays={"cells": [[0, 1, 2, 3]]},
-    ... )
-    >>> sorted(soft_volumes(pad=vol).arrays)
-    ['pad/cells']
-    """
-    bodies: dict[str, Any] = {}
-    arrays: dict[str, Any] = {}
-    for name, vol in volumes.items():
-        if not isinstance(vol, Data) or not isinstance(vol.value, Mapping) or vol.value.get("kind") != "volume":
-            msg = f"volume {name!r} must be a Volume Data (kind='volume')"
-            raise TypeError(msg)
-        bodies[name] = dict(vol.value)
-        for key, arr in vol.arrays.items():
-            arrays[f"{name}/{key}"] = arr
-    return Data(value={"kind": "volume_bundle", "bodies": bodies}, arrays=arrays)
+def _start_columns(state: Data | Geometry, name: str) -> tuple[dict[str, NDArray[Any]], str | None]:
+    if isinstance(state, Data):
+        return _result_columns(state, name)
+    if isinstance(state, Geometry):
+        ids, positions = _geometry_points(state, f"start {name!r}")
+        columns = {"id": ids, "position": positions, "interior": np.empty((0, 3), dtype=np.float64)}
+        return columns, native.soft_rest_digest(_body(state)) if "rest" in state.point else None
+    msg = f"start {name!r} must be a Geometry or a soft_solve result Data, got {type(state).__name__}{_READ_A_SLOT}"
+    raise TypeError(msg)
 
 
 def _validate_body_group_overrides(
@@ -533,28 +489,16 @@ def soft_bindings(
     return Data(value={"attachments": attachments}), report
 
 
-def _start_bodies(start: Data) -> Mapping[str, Any]:
-    if not isinstance(start, Data) or not isinstance(start.value, Mapping):
-        msg = "start must be one solve result or a bundle made with soft_state"
-        raise TypeError(msg)
-    if "bodies" in start.value:
-        bodies = start.value["bodies"]
-        if not isinstance(bodies, Mapping):
-            msg = "start['bodies'] must map body names to solve results"
+def _start_payload(start: SoftStart, meshes: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    if isinstance(start, Data):
+        name = start.value.get("body") if isinstance(start.value, Mapping) else None
+        if not isinstance(name, str):
+            msg = "start must be a soft_solve result Data, or map body names to results or geometries"
             raise TypeError(msg)
-        return bodies
-    name = start.value.get("body")
-    if not isinstance(name, str):
-        msg = "start must name a body or be a bundle made with soft_state"
-        raise TypeError(msg)
-    return {name: start.value}
-
-
-def _start_payload(start: Data, meshes: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+        start = {name: start}
     payload = {}
-    for name, metadata in _start_bodies(start).items():
-        prefix = f"{name}/" if "bodies" in start.value else ""
-        columns = _state_arrays(start, name, metadata, prefix)
+    for name, state in start.items():
+        columns, rest_digest = _start_columns(state, name)
         if name in meshes:
             expected = meshes[name]["point_ids"]
             if len(columns["position"]) != len(expected):
@@ -566,7 +510,7 @@ def _start_payload(start: Data, meshes: Mapping[str, Mapping[str, Any]]) -> dict
         payload[name] = {
             "positions_m": columns["position"],
             "interior_m": columns["interior"],
-            "rest_digest": metadata["rest_digest"],
+            "rest_digest": rest_digest,
         }
     return payload
 
@@ -582,36 +526,27 @@ def _bindings_payload(bindings: Data) -> list[dict[str, Any]]:
     return list(bindings.value["attachments"])
 
 
-def _unpack_volume_bundle(volumes: Data, parts: Mapping[str, Geometry]) -> dict[str, Data]:
-    if not isinstance(volumes, Data):
-        msg = "volumes must be a Volume Data or a bundle made with soft_volumes"
-        raise TypeError(msg)
-    meta = volumes.value
-    if not isinstance(meta, Mapping):
-        msg = "volumes must be a Volume Data (kind='volume') or a soft_volumes bundle (kind='volume_bundle')"
-        raise TypeError(msg)
-    kind = meta.get("kind")
-    if kind == "volume_bundle":
-        out: dict[str, Data] = {}
-        for name, body_meta in meta["bodies"].items():
-            prefix = f"{name}/"
-            body_arrays = {
-                key.removeprefix(prefix): arr for key, arr in volumes.arrays.items() if key.startswith(prefix)
-            }
-            out[name] = Data(value=body_meta, arrays=body_arrays)
-        return out
-    if kind == "volume":
+def _volumes_by_body(volumes: SoftVolumes, parts: Mapping[str, Geometry]) -> Mapping[str, Data]:
+    if isinstance(volumes, Data):
         solid_names = [name for name, part in parts.items() if part.whole.get("soft", {}).get("kind") == "solid"]
         if len(solid_names) != 1:
-            msg = "unbundled volume requires exactly one solid body in parts; bundle multiple volumes with soft_volumes"
+            msg = f"give the volumes by name, as volumes={{name: volume}}, as the solid bodies are {solid_names}"
             raise ValueError(msg)
-        return {solid_names[0]: volumes}
-    msg = "volumes must be a Volume Data (kind='volume') or a soft_volumes bundle (kind='volume_bundle')"
-    raise ValueError(msg)
+        volumes = {solid_names[0]: volumes}
+    for name, vol in volumes.items():
+        if not isinstance(vol, Data):
+            msg = f"volume {name!r} must be a Data, got {type(vol).__name__}{_READ_A_SLOT}"
+            raise TypeError(msg)
+        if not isinstance(vol.value, Mapping) or vol.value.get("kind") != "volume":
+            msg = f"volume {name!r} must be made with tet_mesh, tet_volume or tet_update (kind='volume')"
+            raise TypeError(msg)
+    return volumes
 
 
-def _volumes_payload(volumes: Data, parts: Mapping[str, Geometry]) -> tuple[dict[str, dict[str, Any]], list[str]]:
-    vol_map = _unpack_volume_bundle(volumes, parts)
+def _volumes_payload(
+    volumes: SoftVolumes, parts: Mapping[str, Geometry]
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    vol_map = _volumes_by_body(volumes, parts)
     payload: dict[str, dict[str, Any]] = {}
     warnings: list[str] = []
     for name, vol_data in vol_map.items():
@@ -641,7 +576,7 @@ def _check_body_volumes(bodies: Mapping[str, Any]) -> None:
         if isinstance(cfg, Mapping) and "volume" in cfg:
             msg = (
                 f"bodies[{name!r}]['volume'] is removed; pass solid volumes via volumes= "
-                "(tet_mesh, tet_volume, or soft_volumes)"
+                "(from tet_mesh, tet_volume or tet_update)"
             )
             raise ValueError(msg)
 
@@ -1018,9 +953,9 @@ def soft_solve(  # noqa: PLR0913
     backend: Literal["auto", "uipc", "stark"] = "auto",
     continuation_steps: _SolverCount | Literal["auto"] = "auto",
     threads: _SolverCount | None = None,
-    start: Data | None = None,
+    start: SoftStart | None = None,
     bindings: Data | None = None,
-    volumes: Data | None = None,
+    volumes: SoftVolumes | None = None,
     **parts: Geometry,
 ) -> tuple[dict[str, Data], dict[str, Any]]:
     """Simulate cloth, flesh and cords: drape a garment by the `gravity` you give, let soft parts press and rest.
@@ -1032,8 +967,10 @@ def soft_solve(  # noqa: PLR0913
     the weight of their fabric already, as `loads_n`.
 
     Each part passed via `**parts` has its material `kind` (`solid` with `mu_pa`/`kappa_pa`, `membrane` with
-    `tension_n_m`/`area_n_m`, or `rigid`) and `rest` set by `soften`. Solid bodies take their tetrahedral mesh via
-    `volumes` (one `Volume` `Data` when `parts` has one solid, or a `soft_volumes` bundle for multiple solids).
+    `tension_n_m`/`area_n_m`, or `rigid`) and `rest` set by `soften`.
+
+    A solid body needs its tetrahedra (tets): pass the volume from `tet_mesh`, `tet_volume` or `tet_update` into the
+    solver as `volumes=flesh`, or for several solids by name, as `volumes={"thigh": thigh_tets, "calf": calf_tets}`.
 
     Pass a mapping or the body `Data` from `garment_prepare_soft` for each name. In a recipe use
     `bodies={"cloth": kata.Live("cloth_cfg"), "wall": {"thickness_m": 0.001}}` to keep the loads and rest
@@ -1091,8 +1028,12 @@ def soft_solve(  # noqa: PLR0913
     - `links: [{"bodies": [body_a, body_b], "a": NodeRef, "b": NodeRef, "rest_m": float, "stiffness_n_m": float,
       "tension_only": bool}]`: cross-body or same-body 1D springs/cables (pass `bodies=[name, name]` for same-body
       1D cables addressed by stable point IDs or `{"interior": idx}`).
-    - `start: Data` (from a prior solve or `soft_state`),
-      `backend: "auto" | "uipc" | "stark" = "auto"` (explicit solver backend preference; enters the step
+    - `start` continues a simulation from an earlier result, or begins it at another shape than the one given: the
+      result of one body, as `start=first["film"]`, or one for each, as `start={"film": first["film"], "wall": wall}`.
+      A `Geometry` gives the places of its surface points, in the order of the same stable IDs. Use it for an obstacle
+      that moves: where it begins goes here, where it ends into `parts`. A volume with interior nodes needs a result.
+      In a recipe write `start={"wall": kata.Live("wall/rest")}`, and the same for `volumes`.
+    - `backend: "auto" | "uipc" | "stark" = "auto"` (explicit solver backend preference; enters the step
       fingerprint and solver report), `continuation_steps="auto"` estimates a ramp from boundary
       displacement and rotation. Stark bisects failed motion steps. A positive integer fixes the step count.
       `threads: int`, and optional `solver` overrides (`near_m`, `min_gap_m`, `attempts`, `halvings`, `timeout_s`,

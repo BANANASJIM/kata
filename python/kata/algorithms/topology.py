@@ -300,12 +300,11 @@ def _audit_layer(geometry: Geometry, start: Geometry | None) -> dict[str, Any]:
     pairs = inspection.intersections(geometry)
     report.update({key: hits.tolist() for key, hits in pairs.items()})
     if start is not None:
-        diff = mesh_queries.diff_face_pairs(inspection.intersections(start), pairs, self_mode=True)
+        diff = mesh_queries.diff_face_pairs(inspection.intersections(start), pairs)
         before = set(native.cage_topology(_arrays(start))["nonconvex_face_ids"])
         after = set(report["nonconvex_face_ids"])
         report["changes"] = {
-            "crossing": diff["crossing"],
-            "touching": diff["touching"],
+            **diff,
             "nonconvex_face_ids": {
                 "introduced": sorted(after - before),
                 "inherited": sorted(after & before),

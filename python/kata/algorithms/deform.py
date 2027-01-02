@@ -1366,8 +1366,8 @@ def resolve_clearance(  # noqa: PLR0913
     `penetrating_after` counts active vertices. A coarse face can still cut through an obstacle with all
     vertices clear. `crossing_pairs_after` counts crossing polygon pairs across the full output, per obstacle
     and summed. `self_crossing_pairs_before`, `self_crossing_pairs_after` and `self_crossing_pairs_introduced`
-    distinguish existing crossings from new pairs. Locate them with `mesh.intersecting_faces` or
-    `mesh.intersecting_faces_diff` using `touch=0`. Pass `folds["faces"]["rest"]` or the corresponding morph
+    distinguish existing crossings from new pairs. `topology.cage_topology(after, start=before)` lists them under
+    `changes`. Pass `folds["faces"]["rest"]` or the corresponding morph
     entry to `mesh.locate`. Polygon IDs repeat once per affected triangle in the order of `folds["kinds"]`.
     For inverted or collapsed triangles, try a longer falloff or a smaller shift.
     See also: `surface.clearance`, `deform.surface_conform`, `surface.surface_settle`.

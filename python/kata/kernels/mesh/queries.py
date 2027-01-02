@@ -170,24 +170,7 @@ def _diff_pairs(old: NDArray[np.uint64], new: NDArray[np.uint64]) -> dict[str, l
 
 
 def diff_face_pairs(
-    before: Mapping[str, NDArray[np.uint64]],
-    after: Mapping[str, NDArray[np.uint64]],
-    *,
-    self_mode: bool,
-) -> dict[str, Any]:
+    before: Mapping[str, NDArray[np.uint64]], after: Mapping[str, NDArray[np.uint64]]
+) -> dict[str, dict[str, list[list[int]]]]:
     """Partition before/after crossing and touching face-ID pairs into introduced, resolved, and inherited."""
-    crossing = _diff_pairs(before["crossing"], after["crossing"])
-    touching = _diff_pairs(before["touching"], after["touching"])
-    introduced_pairs = crossing["introduced"] + touching["introduced"]
-    if self_mode:
-        introduced_ids: dict[str, list[int]] = {"a": sorted({fid for pair in introduced_pairs for fid in pair})}
-    else:
-        introduced_ids = {
-            "a": sorted({pair[0] for pair in introduced_pairs}),
-            "b": sorted({pair[1] for pair in introduced_pairs}),
-        }
-    return {
-        "crossing": crossing,
-        "touching": touching,
-        "introduced_face_ids": introduced_ids,
-    }
+    return {kind: _diff_pairs(before[kind], after[kind]) for kind in ("crossing", "touching")}
