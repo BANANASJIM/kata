@@ -147,3 +147,59 @@ def test_off_surface_depth_and_mistakes_name_the_fix() -> None:
             surface.surface_trace_guides(_base(), rows={"band": dict(row, **edit)})
     with pytest.raises(ValueError, match="mirror"):
         surface.surface_trace_guides(_base(), roots=[[0, 0, 0]], mirror=True)
+
+
+def _ball() -> kata.Geometry:
+    around = np.linspace(0, 2 * np.pi, 48, endpoint=False)
+    down = np.linspace(0.02, np.pi - 0.02, 33)
+    faces = [
+        [i * 48 + j, i * 48 + 48 + j, i * 48 + 48 + (j + 1) % 48, i * 48 + (j + 1) % 48]
+        for i in range(32)
+        for j in range(48)
+    ]
+    return kata.Geometry.polygons(np.concatenate([_ring(t, around) for t in down]), faces, 4)
+
+
+def _ring(down: float, around: np.ndarray[Any, Any], radius: float = 0.1) -> np.ndarray[Any, Any]:
+    flat = np.sin(down) * np.stack([np.sin(around), np.cos(around)], 1)
+    return radius * np.column_stack([flat[:, 0], np.full(len(around), np.cos(down)), flat[:, 1]])
+
+
+_ROUND = np.linspace(0, 2 * np.pi, 65)
+
+
+def test_overlap_round_a_ball_stays_as_thick_with_more_strips() -> None:
+    """Each strip has one low and one high rim, 2 mm apart, for the first as for the last."""
+    for count in (8, 16, 48):
+        row = {
+            "start": _ring(0.5, _ROUND),
+            "end": _ring(1.7, _ROUND),
+            "count": count,
+            "over": "next",
+            "width_overlap": 1.3,
+            "lift_profile": [0],
+        }
+        lines, _ = surface.surface_trace_guides(_ball(), rows={"hem": row}, clearance_m=0.002)
+        high = np.array(
+            [[np.linalg.norm(_path(lines, f"hem/{i}/{s}"), axis=1).max() for s in "AB"] for i in range(count)]
+        )
+        np.testing.assert_allclose(high, high[:1].repeat(count, 0), atol=1e-5)
+        assert np.ptp(high) == pytest.approx(0.002, abs=2e-4)
+
+
+@pytest.mark.parametrize("detach", [0.3, 0.7])
+def test_a_ring_runs_into_one_point_off_the_surface(detach: float) -> None:
+    row = {"start": _ring(1.5, _ROUND), "end": [0, 0.06, -0.13], "count": 12, "detach_u": detach}
+    lines, _ = surface.surface_trace_guides(_ball(), rows={"tied": row})
+    hair_mesh, report = hair.hair_sheet(lines, pairs="named")
+    assert report["pairs"] == len(report["seams"]) == 12
+    assert report["seams"]["tied/edge/0"]["paths"] == ["tied/11/B", "tied/0/A"]
+    assert np.linalg.norm(hair_mesh.point["position"] - [0, 0.06, -0.13], axis=1).min() < 1e-4
+
+
+def test_an_end_beyond_the_surface_names_the_strip_the_distance_and_the_way_out() -> None:
+    row = {"start": _ring(0.5, _ROUND[:20]), "end": _ring(1.7, _ROUND[:20], radius=0.13), "count": 5}
+    _, report = surface.surface_trace_guides(_ball(), rows={"row": row})
+    far = [w for w in report["warnings"] if "off the support" in w]
+    assert [w.split(":")[0] for w in far] == [f"row/{i}" for i in range(5)]
+    assert all("30." in w and "detach_u" in w and "through" in w for w in far)

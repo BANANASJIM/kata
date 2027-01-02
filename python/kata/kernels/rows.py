@@ -27,6 +27,8 @@ _MIN_INTERVALS = 16
 _DEFAULT_RELEASE = strands.CONFIG["taper"]["full_share"]
 _MAX_SLOPE = 0.3
 _TURN = 0.25
+# Two strips back to back have no way round.
+_OPEN_ONLY = 2
 
 
 def order(rows: Mapping[str, Any]) -> dict[str, int]:
@@ -205,10 +207,11 @@ def layout(
             widths = _sample(row.get("widths", 1.0), row["count"])
             cuts = np.r_[0, np.cumsum(widths)] / widths.sum()
             lines, out, u, report = _paths(mesh, spec, row, obstacles, cuts)
-            for index, miss in enumerate(report.get("beyond", [])):
+            beyond = report.get("beyond", np.zeros(row["count"] + 1))
+            for index, miss in enumerate(np.maximum(beyond[:-1], beyond[1:])):
                 if miss > spec["clearance_m"]:
                     tree.warnings.append(
-                        f"{name}/{min(index, row['count'] - 1)}: end is {miss * 1000:.2f} mm off the support. "
+                        f"{name}/{index}: end is {miss * 1000:.2f} mm off the support. "
                         "Give detach_u for a free run or through for the path"
                     )
             for issue in ("stuck", "through"):
@@ -281,7 +284,9 @@ def _row(  # noqa: PLR0913
     overlap = row.get("width_overlap", 1.0)
     default = 0.0 if overlap != 1 or row.get("over") else _DEFAULT_RELEASE
     stop = _sample(row.get("split_u", default), max(1, n - 1))
-    split = np.r_[stop[0], stop, stop[-1]]
+    # Round a closed hem the last strip shares its edge with the first.
+    closed = n > _OPEN_ONLY and np.allclose(lines[0], lines[-1])
+    split = np.r_[stop[0], stop, stop[0] if closed else stop[-1]]
     span = np.linalg.norm(np.diff(lines, axis=0), axis=2)
     centre = (cuts[1:] + cuts[:-1]) / 2
     taper = row.get("taper_from", _DEFAULT_RELEASE)
@@ -317,10 +322,10 @@ def _row(  # noqa: PLR0913
         width = np.linalg.norm(b - a, axis=1)
         t = mid + _facing(a, b, direction) * np.minimum(h, _MAX_SLOPE * width)[:, None]
         for side, j, path in (("A", i, a), ("B", i + 1, b)):
-            count = int(np.searchsorted(u, split[j], side="right")) if 0 < j < n else 0
+            count = int(np.searchsorted(u, split[j], side="right")) if closed or 0 < j < n else 0
             if default == 0 and split[j] == 1:
                 count = 0
-            tree.add(f"{key}/{side}", path, f"{name}/edge/{j}", count, uncut=uncut[j - i])
+            tree.add(f"{key}/{side}", path, f"{name}/edge/{j % n if closed else j}", count, uncut=uncut[j - i])
         tree.add(f"{key}/T", t, uncut=uncut_crest)
         tree.misses[key] = float(np.linalg.norm(mid[-1] - tip))
 

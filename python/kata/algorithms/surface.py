@@ -3062,7 +3062,8 @@ def _carry_root_attributes(traced: Geometry, roots: Geometry) -> Geometry:
 
 _POSITIONS_DIM = 2
 _XYZ = 3
-Boundary = str | Sequence[float] | Sequence[Sequence[float]] | CurveSpec
+_ORDERS = ("next", "previous")
+Boundary = str | Sequence[float] | Sequence[Sequence[float]] | NDArray[Any] | CurveSpec
 
 
 class RowSpec(TypedDict, total=False):
@@ -3114,7 +3115,7 @@ def _resolve_rows(surface: Geometry, rows: Mapping[str, RowSpec], *, mirror: boo
             message = f"{name}: unknown row fields {sorted(unknown)}. See kata.spec('RowSpec')"
             raise ValueError(message)
         over = row.get("over")
-        if isinstance(over, str) and over not in {"next", "previous"}:
+        if over is not None and (not isinstance(over, Sequence) or (isinstance(over, str) and over not in _ORDERS)):
             message = f"{name}.over needs 'next', 'previous' or pairs [above, below], got {over!r}"
             raise ValueError(message)
         if "through" in row and len(row["through"]) > 1 and all(np.asarray(x).shape == (_XYZ,) for x in row["through"]):
@@ -3164,7 +3165,8 @@ def surface_trace_guides(  # noqa: PLR0913
     Follow the same direction on both lines. `widths` are positive ratios across the row. `split_u` tells
     where neighbours part, one fraction or one per internal edge. At 1 they stay together to the end.
     Pass `tip="blunt_cap"` to keep the full width there. `back/edge/3` names the shared part of
-    `back/2/B` and `back/3/A`. All numbering begins at zero. `crest_m` gives a height or a profile along
+    `back/2/B` and `back/3/A`. Round a closed ring the last strip meets the first at `back/edge/0`. All numbering
+    begins at zero. `crest_m` gives a height or a profile along
     each crest. Otherwise the relief varies across the row with the boundary spacing.
     `lift_profile` sets the distance from the surface. With `detach_u`, paths leave the surface towards
     the end. `smooth_radius_m` fairs the support before tracing, to ignore detail such as eye sockets.
