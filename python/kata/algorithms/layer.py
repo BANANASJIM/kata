@@ -188,8 +188,19 @@ class _Desk:
         mirror_center: float | None = None,
     ) -> None:
         self.driver, self.strokes, self.spacing = driver, strokes, spacing_m
+        if mirror_center is not None and not mirror:
+            message = "mirror_center requires mirror=True"
+            raise ValueError(message)
         raw_cam = camera.to_plain() if isinstance(camera, Data) else camera
-        self.basis = camera_kernel.view_frame(raw_cam).basis
+        frame = camera_kernel.view_frame(raw_cam)
+        if frame.eye is not None:
+            message = (
+                "layer_strip uses orthographic view projection and does not accept a perspective camera; "
+                "pass an orthographic camera such as orbit_camera(..., height_m=...), [yaw, pitch], or [x, y, z], "
+                "or pass 3D world [x, y, z] points"
+            )
+            raise ValueError(message)
+        self.basis = frame.basis
         self.identity_rot = bool(np.array_equal(self.basis, np.eye(3)))
         raw_points = np.asarray(driver.point["position"], dtype=float)
         view_points = raw_points if self.identity_rot else raw_points @ self.basis.T
@@ -213,8 +224,11 @@ class _Desk:
             if name.startswith(packing.MORPH)
         }
         hinge = self._to_local_vec(np.asarray(driver.point.get("hinge", np.zeros_like(raw_points)), dtype=float))
-        pairs, mixes = _parse_co_active(co_active)
-        arc_pairs = _parse_arcs(arcs)
+        self.explicit_co_active = co_active is not None or arcs is not None
+        eff_co_active = driver.whole.get("co_active") if co_active is None else co_active
+        eff_arcs = driver.whole.get("arcs") if arcs is None else arcs
+        pairs, mixes = _parse_co_active(eff_co_active)
+        arc_pairs = _parse_arcs(eff_arcs)
         shading = None
         if "shading_normal" in driver.corner:
             corners = packing.fan(np.arange(len(driver.corner["point"])), driver.face["size"])
@@ -495,22 +509,30 @@ def _crossing_warnings(crossings: Mapping[str, Mapping[str, int]]) -> list[str]:
     return found
 
 
-def _unknown_co_active_warning(desk: _Desk, drawn: Mapping[str, _Line]) -> list[str]:
+def _co_active_warnings(desk: _Desk, drawn: Mapping[str, _Line]) -> list[str]:
+    available = set(desk.surface.states) | {state for one in drawn.values() for state in one.states if state}
     referenced = {
         *(name for pair in desk.surface.co_active for name in pair),
         *(name for mix in desk.surface.co_mixes for name, _ in mix),
         *(name for pair in desk.surface.arc_pairs for name in pair),
     }
-    if not referenced:
-        return []
-    available = set(desk.surface.states) | {state for one in drawn.values() for state in one.states if state}
-    if missing := sorted(referenced - available):
-        message = (
-            f"co_active/arcs references morphs {missing} not present on the driver or strokes; "
-            f"known morphs: {sorted(available)}"
+    found: list[str] = []
+    if referenced:
+        if missing := sorted(referenced - available):
+            found.append(
+                f"co_active/arcs references morphs {missing} not present on the driver or strokes; "
+                f"known morphs: {sorted(available)}"
+            )
+    elif (
+        not desk.explicit_co_active
+        and len(available) >= _MIN_MIX_TERMS
+        and any(not desk.on_skin(spec) or bool(spec.get("poses")) for spec in desk.strokes.values())
+    ):
+        found.append(
+            "driver has multiple morphs without a co_active/arcs table (pass co_active/arcs or store them in "
+            "driver.whole); combined morph states were not checked (pass co_active=[] to silence)"
         )
-        return [message]
-    return []
+    return found
 
 
 def _warnings(
@@ -529,9 +551,10 @@ def _warnings(
                 f"stroke {name!r} lies under the skin, up to {1000 * deep:.1f} mm deep, and does not show. Move its "
                 "points forward, or give [x, y] and it lies on the skin"
             )
-        if isinstance(one, stroke_kernel.Cut) and one.pieces > _PIECES:
+        if isinstance(one, stroke_kernel.Cut) and (one.pieces > _PIECES or one.broken_at_fold):
+            cause = "across an occluded fold or overhang" if one.broken_at_fold else "as around a fold or an ear"
             found.append(
-                f"stroke {name!r} broke into {one.pieces} separate pieces, as around a fold or an ear; check a picture "
+                f"stroke {name!r} broke into {one.pieces} separate pieces, {cause}; check a picture "
                 "or split it into strokes"
             )
         if desk.on_skin(desk.strokes[name]) and one.landed < _LANDED:
@@ -564,7 +587,7 @@ def _warnings(
                 f"alone in them. The surface takes {desk.known()}"
             )
     found.extend(_crossing_warnings(crossings))
-    found.extend(_unknown_co_active_warning(desk, drawn))
+    found.extend(_co_active_warnings(desk, drawn))
     return found
 
 
@@ -711,17 +734,21 @@ def layer_strip(  # noqa: PLR0913
     - `uv`: `[u0, v0, u1, v1]`, its place in an image, all of it unless given. `u` runs along the stroke and `v` across
       it. On a thick one `v` goes over the front to 0.5 and back behind it to 1.
 
-    `camera` sets the view plane for `[u, v]` coordinates, occlusion, and mirroring (`None` for front `+Z`, or
-    `[yaw, pitch]` degrees, camera-from direction `[x, y, z]` such as `[0, 0, -1]` for back, `orbit_camera(...)`, or
-    `picture.camera`).
+    `camera` sets the orthographic view plane for `[u, v]` coordinates, occlusion, and mirroring (`None` for front
+    `+Z`, or `[yaw, pitch]` degrees, camera-from direction `[x, y, z]` such as `[0, 0, -1]` for back, orthographic
+    `orbit_camera(..., height_m=...)`, or an orthographic `picture.camera`). Perspective cameras are rejected; use
+    3D `[x, y, z]` points (such as from `picture.points_at`) instead.
 
     `co_active` lists morph combinations to clear and audit together under sliding (with `poses`) and hanging (with
     `on`) strokes. Each entry is either a sequence of 2 or more morph names at weight 1.0 (e.g. `["a", "b"]` or
     `["a", "b", "c"]`) or a `{morph: weight}` mapping (e.g.
     `{"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0, "brow.angry": 1.0}`). `arcs` lists `[linear, arc]` morph pairs whose
-    quadratic path `w * linear + 4*w*(1-w) * arc` is cleared and audited for `w in [0, 1]`. By default only single
-    morphs are checked; no morph names are special-cased. Unknown morph names in `co_active` or `arcs` are reported in
-    `report["warnings"]`.
+    quadratic path `w * linear + 4*w*(1-w) * arc` is cleared and audited for `w in [0, 1]`. When omitted (`None`),
+    `layer_strip` reads `driver.whole["co_active"]` and `driver.whole["arcs"]` if present (populated automatically by
+    `face.eye_rig`, `face.brow_rig`, `face.mouth_rig`, and `expression.expression_bind`). No morph names are
+    special-cased in `layer_strip`; if a multi-morph driver carries no table and strokes use `on` or `poses`, a
+    warning is emitted unless `co_active=[]` is passed explicitly. Unknown morph names in `co_active` or `arcs` are
+    reported in `report["warnings"]`.
 
     Of two strokes on the surface that cross, the later one lies on top. Give a part drawn over another a larger
     `lift_m`.
@@ -732,16 +759,17 @@ def layer_strip(  # noqa: PLR0913
     `report["driver_overlaps"]` reports stroke-triangle crossings inherited from pre-existing overlapping triangles on
     the driver surface (such as closed lips), separate from real stroke folds.
     `report["stroke_crossings"]` reports any pair of strokes and state or mix with residual inter-stroke crossings.
-    `report["co_active_checked"]` is True when `co_active` or `arcs` was provided.
+    `report["co_active_checked"]` is True when any `co_active` or `arcs` entries (from arguments or `driver.whole`)
+    were checked.
 
     Makeup with an edge is a stroke; what fades out is painted with `texture.paint`.
 
     `mirror` draws both sides across `mirror_center` (defaulting to `0` when the mesh straddles `0` in the view,
-    otherwise the mesh's horizontal centre in the view), working whether authored on the positive or negative side and
-    mapping `.L`/`.R` curve names symmetrically. The part has a region for each name up to its first dot, so `lash.1`
-    and `lash.2` are both `lash`, and `lash.L`, `lash.R` when mirrored. Its morphs have the names of the driver's, so
-    the same expressions move both. `report["expressions"]` has those the driver does not know, for
-    `expression_mix(binds=...)`.
+    otherwise the mesh's horizontal centre in the view; passing `mirror_center` with `mirror=False` raises
+    `ValueError`), working whether authored on the positive or negative side and mapping `.L`/`.R` curve names
+    symmetrically. The part has a region for each name up to its first dot, so `lash.1` and `lash.2` are both `lash`,
+    and `lash.L`, `lash.R` when mirrored. Its morphs have the names of the driver's, so the same expressions move both.
+    `report["expressions"]` has those the driver does not know, for `expression_mix(binds=...)`.
 
     See also: `eye_rig`, `mesh.sheets`, `layer_transfer`.
 
@@ -793,7 +821,7 @@ def layer_strip(  # noqa: PLR0913
         "self_folds": folds,
         "driver_overlaps": driver_overlaps,
         "stroke_crossings": crossings,
-        "co_active_checked": co_active is not None or arcs is not None,
+        "co_active_checked": bool(desk.surface.co_active or desk.surface.co_mixes or desk.surface.arc_pairs),
         "expressions": {
             pose: {"morphs": [{"morph": morph, "weight": 1.0} for morph in sorted(morphs)]}
             for pose, morphs in sorted(fresh.items())

@@ -11,6 +11,7 @@ from kata import Data, Geometry, orbit_camera
 from kata.algorithms import face, mesh, rig, shape
 from kata.algorithms.layer import _Desk, _draw, layer_seat, layer_strip, layer_transfer
 from kata.core import packing
+from kata.geometry.co_active import with_protocol_co_active
 from kata.kernels import native
 from kata.kernels.stroke.band import Band, OnSkin
 from kata.kernels.stroke.check import self_folds, stroke_crossings
@@ -292,7 +293,7 @@ def test_what_would_go_unseen_is_told() -> None:
     assert report["landed"]["beside"] == 0
     # A pose the driver has no morph for is either new or a slip, so it is named.
     posed = {"lash": {**LASH["lash"], "poses": {"twist": LASH["lash"]["points"]}}}
-    _, report = layer_strip(driver, strokes=posed, mirror=True)
+    _, report = layer_strip(driver, strokes=posed, mirror=True, co_active=[])
     (warning,) = report["warnings"]
     assert "['twist']" in warning
     assert "['lift', 'turn']" in warning
@@ -428,15 +429,17 @@ def test_a_pose_that_stands_far_off_or_is_a_slip_is_told() -> None:
     far = driver.replace(point={"morph/eye.blink": driver.point["morph/eye.blink"] * [1, 1, 5]})
     brow: dict[str, Any] = {"points": [[-0.02, 0.026], [0.02, 0.026]], "width": 0.003}
     poses = {"brow.low": [[-0.02, 0.008], [0.02, 0.008]]}
-    _, report = layer_strip(far, strokes={"brow": {**brow, "poses": poses}})
+    _, report = layer_strip(far, strokes={"brow": {**brow, "poses": poses}}, co_active=[])
     (warning,) = report["warnings"]
     assert "off the skin in 'brow.low'" in warning
     # What the skin does for another brow is no reason to stand off: only one of them is on.
-    strip, _ = layer_strip(driver, strokes={"brow": {**brow, "poses": poses}})
+    strip, _ = layer_strip(driver, strokes={"brow": {**brow, "poses": poses}}, co_active=[])
     frown = np.clip(1 - driver.point["position"][:, 1:2] / 0.026, 0, 1) * [0.0, 0.0, 0.02]
-    same, _ = layer_strip(driver.replace(point={"morph/brow.frown": frown}), strokes={"brow": {**brow, "poses": poses}})
+    same, _ = layer_strip(
+        driver.replace(point={"morph/brow.frown": frown}), strokes={"brow": {**brow, "poses": poses}}, co_active=[]
+    )
     np.testing.assert_allclose(same.point["morph/brow.low"], strip.point["morph/brow.low"], atol=1e-6)
-    _, report = layer_strip(driver, strokes={"brow": {**brow, "poses": {"eye.blnk": brow["points"]}}})
+    _, report = layer_strip(driver, strokes={"brow": {**brow, "poses": {"eye.blnk": brow["points"]}}}, co_active=[])
     (warning,) = report["warnings"]
     assert "['eye.blnk']" in warning
 
@@ -1512,7 +1515,7 @@ def test_hanging_blade_clearance_smooths_steep_skin_steps_and_clears_rolled_rim_
             "width": [0.003, 0.0],
         },
     }
-    cards, report = layer_strip(stepped, strokes=strokes, lift_m=0.00015)
+    cards, report = layer_strip(stepped, strokes=strokes, lift_m=0.00015, co_active=[])
     assert report["self_folds"] == {}
     assert report["warnings"] == []
     assert not mesh.intersecting_pairs({"cards": cards, "skin": stepped}, self_check=True)["pairs"]
@@ -3594,7 +3597,10 @@ def test_mirror_determinism_under_shuffled_driver_morph_order() -> None:
     }
 
     ref_geo, ref_rep = layer_strip(
-        sym_wall.replace(point=dict(morph_items)), strokes=strokes, mirror=True, lift_m=0.0001
+        with_protocol_co_active(sym_wall.replace(point=dict(morph_items))),
+        strokes=strokes,
+        mirror=True,
+        lift_m=0.0001,
     )
     assert ref_rep["self_folds"] == {}
     assert ref_rep["stroke_crossings"] == {}
@@ -3608,7 +3614,12 @@ def test_mirror_determinism_under_shuffled_driver_morph_order() -> None:
     ]
     morph_keys = [key for key in ref_geo.point if key.startswith("morph/")]
     for items in orders:
-        geo, rep = layer_strip(sym_wall.replace(point=dict(items)), strokes=strokes, mirror=True, lift_m=0.0001)
+        geo, rep = layer_strip(
+            with_protocol_co_active(sym_wall.replace(point=dict(items))),
+            strokes=strokes,
+            mirror=True,
+            lift_m=0.0001,
+        )
         assert rep["clearance_m"] == ref_rep["clearance_m"]
         np.testing.assert_array_equal(geo.point["position"], ref_geo.point["position"])
         for key in morph_keys:
@@ -4397,3 +4408,186 @@ def test_layer_strip_generic_co_active_weighted_mixes_and_arcs() -> None:
         layer_strip(driver, strokes=stroke, arcs="upper_slides")
     with pytest.raises(ValueError, match="distinct morph names"):
         layer_strip(driver, strokes=stroke, arcs=[["upper_slides", "upper_slides"]])
+
+
+def _swept_profile(yz: Sequence[tuple[float, float]], width: float = 0.05, cols: int = 41) -> Geometry:
+    x = np.linspace(-width, width, cols)
+    pts_yz = np.array(yz, dtype=float)
+    dists = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts_yz, axis=0), axis=1))]
+    samples = np.linspace(0.0, float(dists[-1]), max(2, round(dists[-1] / 0.001) + 1))
+    profile = np.c_[np.interp(samples, dists, pts_yz[:, 0]), np.interp(samples, dists, pts_yz[:, 1])]
+    verts = np.array([[xi, yi, zi] for yi, zi in profile for xi in x], dtype=np.float32)
+    at = np.arange(len(verts)).reshape(len(profile), cols)
+    quads = np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:], at[1:, :-1]], axis=-1).reshape(-1)
+    return Geometry.polygons(verts, quads, 4)
+
+
+def _mesh_components(geo: Geometry) -> int:
+    tris = packing.triangles(geo)
+    parent = list(range(len(geo.point["position"])))
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for a, b, c in tris:
+        parent[find(int(a))] = find(int(b))
+        parent[find(int(b))] = find(int(c))
+    return len({find(int(t[0])) for t in tris})
+
+
+def _mesh_area(geo: Geometry) -> float:
+    pts = geo.point["position"].astype(float)
+    tris = packing.triangles(geo)
+    return float(
+        0.5
+        * np.linalg.norm(np.cross(pts[tris[:, 1]] - pts[tris[:, 0]], pts[tris[:, 2]] - pts[tris[:, 0]]), axis=1).sum()
+    )
+
+
+def test_laid_stroke_bridges_vertical_step_and_warns_on_undercut() -> None:
+    across: dict[str, Any] = {"points": [[-0.004, -0.02], [0.0, 0.0], [0.004, 0.02]], "width": 0.003}
+
+    # 1. Unoccluded 3 mm vertical step wall stays continuous in 1 piece with zero folds or warnings.
+    step = _swept_profile([(-0.05, 0.0), (0.0, 0.0), (0.0, 0.003), (0.05, 0.003)])
+    step_strip, step_rep = layer_strip(step, strokes={"s": across}, spacing_m=0.0006)
+    assert _mesh_components(step_strip) == 1
+    assert step_rep["landed"]["s"] == 1.0
+    assert step_rep["self_folds"] == {}
+    assert step_rep["warnings"] == []
+    assert (
+        len(
+            native.intersecting_faces(
+                step_strip.point["position"],
+                packing.triangles(step_strip),
+                step.point["position"],
+                packing.triangles(step),
+                touch=0.0,
+            )["crossing"]
+        )
+        == 0
+    )
+
+    # 2. Occluded 0.5 mm undercut splits across the overhang and warns instead of staying silent.
+    undercut = _swept_profile([(-0.05, 0.0), (0.0, 0.0), (-0.0005, 0.003), (0.05, 0.003)])
+    undercut_strip, undercut_rep = layer_strip(undercut, strokes={"s": across}, spacing_m=0.0006)
+    assert _mesh_components(undercut_strip) == 2
+    assert any("broke into 2 separate pieces" in w for w in undercut_rep.get("warnings", ()))
+
+
+def test_laid_stroke_drops_deep_occluded_pocket_triangles() -> None:
+    # 1. 4 mm overhanging pleat: hidden underside roof must be excluded (surface area stays near visible ~129 mm^2,
+    # well below the ~147 mm^2 produced if occluded triangles were expanded), and no triangle faces strongly back (-Z).
+    pleat = _swept_profile(
+        [
+            (-0.05, 0.0),
+            (0.004, 0.0),
+            (0.006, 0.002),
+            (0.004, 0.004),
+            (0.0, 0.004),
+            (-0.002, 0.006),
+            (0.0, 0.008),
+            (0.05, 0.008),
+        ]
+    )
+    across: dict[str, Any] = {"points": [[-0.004, -0.02], [0.0, 0.0], [0.004, 0.02]], "width": 0.003}
+    pleat_strip, pleat_rep = layer_strip(pleat, strokes={"s": across}, spacing_m=0.0006)
+    assert _mesh_area(pleat_strip) * 1e6 < 135.0
+    pts = pleat_strip.point["position"].astype(float)
+    tris = packing.triangles(pleat_strip)
+    normals = np.cross(pts[tris[:, 1]] - pts[tris[:, 0]], pts[tris[:, 2]] - pts[tris[:, 0]])
+    nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+    assert float(nz.min()) > -0.2
+    assert any("broke into 2 separate pieces" in w for w in pleat_rep.get("warnings", ()))
+
+    # 2. Overlapping closed-lip pocket: interior mouth cavity below z = -0.001 m at x = 0 must be excluded.
+    closed = _lip_pocket_mesh(overlap_mm=0.5)
+    line = [[-0.0126, 0.0282], [-0.007, 0.0266], [0.0, 0.0265], [0.007, 0.0266], [0.0126, 0.0282]]
+    mouth_strip, mouth_rep = layer_strip(
+        closed,
+        strokes={"mouth": {"points": line, "width": [0.0001, 0.0012, 0.0006, 0.0012, 0.0]}},
+        spacing_m=0.00045,
+        co_active=[],
+    )
+    assert mouth_rep["self_folds"] == {}
+    assert mouth_rep["warnings"] == []
+    center_pts = mouth_strip.point["position"][np.abs(mouth_strip.point["position"][:, 0]) < 0.003]
+    assert float(center_pts[:, 2].min()) > -0.0005
+
+
+def test_layer_strip_driver_co_active_metadata_warning_and_validation() -> None:
+    # 1. face.eye_rig attaches whole["co_active"] and whole["arcs"]; layer_strip reads them automatically.
+    rigged, _ = face.eye_rig(face_mask())
+    eye_driver = rigged["face"]
+    assert isinstance(eye_driver, Geometry)
+    assert "co_active" in eye_driver.whole
+    assert "arcs" in eye_driver.whole
+    lash_strokes: dict[str, Any] = {
+        "lash": {
+            "on": "eye.L.upper",
+            "points": [[0.0, 0.0, 0.0, 0.0005], [0.5, 0.0, 0.0018, 0.0022], [1.0, 0.0012, 0.0002, 0.0006]],
+        }
+    }
+    lashes, lash_rep = layer_strip(eye_driver, strokes=lash_strokes, mirror=True, spacing_m=0.0008)
+    assert lash_rep["co_active_checked"] is True
+    assert lash_rep["warnings"] == []
+    l_tris, f_tris = packing.triangles(lashes), packing.triangles(eye_driver)
+    for combo in ({"eye.look_up.L": 1.0, "eye.wide.L": 1.0}, {"eye.angry.L": 1.0, "eye.look_up.L": 1.0}):
+        assert (
+            len(
+                native.intersecting_faces(
+                    mixed(lashes, combo).point["position"],
+                    l_tris,
+                    mixed(eye_driver, combo).point["position"],
+                    f_tris,
+                    touch=0.0,
+                )["crossing"]
+            )
+            == 0
+        ), combo
+
+    # 2. Multi-morph custom driver without whole["co_active"] warns when strokes use on/poses and co_active=None;
+    # co_active=[] silences it; attaching whole["co_active"] clears automatically without arguments.
+    wall = _wall(41).replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    pos = wall.point["position"].astype(float)
+    bulge = _wall_bulge(pos, (0.012, 0.040, 0.008, 0.016), 0.0016)
+    custom = wall.replace(point={"morph/upper_slides": bulge, "morph/lower_slides": bulge})
+    trim: dict[str, Any] = {
+        "trim": {"on": "rim.L", "points": [[0.15, 0.0, 0.012, 0.0024], [0.85, 0.0, 0.012, 0.0024]], "width": 0.002}
+    }
+    _, warn_rep = layer_strip(custom, strokes=trim, lift_m=0.0001)
+    assert warn_rep["co_active_checked"] is False
+    assert any("co_active" in w and "not checked" in w for w in warn_rep.get("warnings", ()))
+
+    _, quiet_rep = layer_strip(custom, strokes=trim, lift_m=0.0001, co_active=[])
+    assert quiet_rep["co_active_checked"] is False
+    assert quiet_rep["warnings"] == []
+
+    carrying = custom.replace(whole={"co_active": [["upper_slides", "lower_slides"]]})
+    cleared, carried_rep = layer_strip(carrying, strokes=trim, lift_m=0.0001)
+    assert carried_rep["co_active_checked"] is True
+    assert carried_rep["warnings"] == []
+    combo_u = {"upper_slides": 1.0, "lower_slides": 1.0}
+    assert (
+        len(
+            native.intersecting_faces(
+                mixed(cleared, combo_u).point["position"],
+                packing.triangles(cleared),
+                mixed(carrying, combo_u).point["position"],
+                packing.triangles(carrying),
+                touch=0.0,
+            )["crossing"]
+        )
+        == 0
+    )
+
+    # 3. Perspective cameras and mirror_center without mirror=True raise clear ValueErrors.
+    persp = orbit_camera([0.0, 0.0, 0.0], azimuth_deg=0.0, distance_m=2.0, fov_deg=40.0)
+    with pytest.raises(ValueError, match="perspective camera"):
+        layer_strip(wall, strokes={"line": {"points": [[0.01, 0.02], [0.04, 0.02]], "width": 0.003}}, camera=persp)
+    with pytest.raises(ValueError, match="mirror_center requires mirror=True"):
+        layer_strip(
+            wall, strokes={"line": {"points": [[0.01, 0.02], [0.04, 0.02]], "width": 0.003}}, mirror_center=0.01
+        )

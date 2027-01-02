@@ -218,6 +218,7 @@ class Cut:
     pieces: int = 1
     clearance: float = 0.0
     driver_triangles: NDArray[np.intp] | None = None
+    broken_at_fold: bool = False
 
     def follow(self, values: Array) -> Array:
         """What the driver's points carry, at each point."""
@@ -466,7 +467,7 @@ class Laid(OnSkin):
         """The skin under the stroke, a little above it."""
         stroke, surface = self.stroke, self.surface
         band = self.band(stroke.base)
-        soup, landed = self._cut(band)
+        soup, landed, seen_full_pieces = self._cut(band)
         first, triangles, driver_tri = _compact_mesh(*soup.welded(), soup.driver_tri)
         soup_places = soup.places()
         places = Anchors(*(values[first] for values in (soup_places.points, soup_places.weights)))
@@ -520,6 +521,7 @@ class Laid(OnSkin):
             landed,
             pieces,
             driver_triangles=driver_tri,
+            broken_at_fold=pieces > seen_full_pieces,
         )
 
     def _laid_out(self, points: Array, along: Array, x: Array, band: Band) -> Array:
@@ -548,8 +550,8 @@ class Laid(OnSkin):
         share = np.minimum(1.0, (near @ wide[0]) / np.maximum(near @ wide[1], np.finfo(float).tiny))
         return np.interp(flat[:, 0], rows, share)
 
-    def _cut(self, band: Band) -> tuple[_Soup, float]:
-        """The skin seen inside the band, with any hidden fold that opens in another state, and its seen share."""
+    def _cut(self, band: Band) -> tuple[_Soup, float, int]:
+        """The skin seen inside the band, with unoccluded walls and unfolding folds, seen share, and base pieces."""
         soup, seen, out_tri, window = self._inside(band)
         if not seen.any():
             message = "the stroke lies beside the skin or over an opening all the way; draw it on the skin"
@@ -575,11 +577,12 @@ class Laid(OnSkin):
         flat = self._laid_out(points, soup.along.reshape(-1)[first], soup.x.reshape(-1)[first], band)
         seen[seen] = ~_through_a_gap(flat, group[seen], reach)
         landed = float(_areas(flat[group[seen]]).sum()) / float(np.trapezoid(2 * self.half, self.at) * self.length)
-        unfolds = self._unfolding(soup, seen, out_tri, window)
-        if not unfolds.any():
+        seen_full_pieces = len(np.unique(_parts(len(first), group)[group[seen, 0]]))
+        bridge = self._unoccluded_walls(soup, seen, out_tri, window) | self._unfolding(soup, seen, out_tri, window)
+        if not bridge.any():
             found = _Soup(soup.ids[seen], soup.weights[seen], soup.along[seen], soup.x[seen], soup.driver_tri[seen])
-            return found, min(landed, 1.0)
-        allowed = seen | unfolds
+            return found, min(landed, 1.0), seen_full_pieces
+        allowed = seen | bridge
         sub_group = group[allowed]
         far = _spread(points, sub_group, np.unique(group[seen]), reach)
         near = far[sub_group]
@@ -592,7 +595,27 @@ class Laid(OnSkin):
             soup.x[found_idx],
             soup.driver_tri[found_idx],
         )
-        return found.within(reach - near[some]), min(landed, 1.0)
+        return found.within(reach - near[some]), min(landed, 1.0), seen_full_pieces
+
+    def _unoccluded_walls(
+        self, soup: _Soup, seen: NDArray[np.bool_], out_tri: Array, window: float
+    ) -> NDArray[np.bool_]:
+        """Which unseen triangles are side-facing walls not occluded by skin in front of them."""
+        walls = np.zeros(len(seen), dtype=bool)
+        if seen.all():
+            return walls
+        unseen = np.flatnonzero(~seen)
+        pts = self.surface.at(self.stroke.base)
+        corners = pts[soup.ids[unseen, 0]]
+        face_n = unit(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]))
+        grazing = dot(face_n, out_tri[unseen])[:, 0] >= -_FACES
+        if not grazing.any():
+            return walls
+        cand = unseen[grazing]
+        spots = np.einsum("nvk,nkc->nvc", soup.weights[cand], pts[soup.ids[cand, 0]])
+        vis = self._seen(spots, out_tri[cand], window, nudge=face_n[grazing])
+        walls[cand[vis]] = True
+        return walls
 
     def _unfolding(self, soup: _Soup, seen: NDArray[np.bool_], out_tri: Array, window: float) -> NDArray[np.bool_]:
         """Which unseen triangles turn front-facing and unoccluded in at least one other state."""
@@ -698,15 +721,24 @@ class Laid(OnSkin):
         ids = np.broadcast_to(self.surface.triangles[driver_tri][:, None], fan.shape)
         return _Soup(ids, fan, along, x, driver_tri), seen, out_tri, window_eff
 
-    def _seen(self, spots: Array, out: Array, window: float, state: str | None = None) -> NDArray[np.bool_]:
+    def _seen(
+        self,
+        spots: Array,
+        out: Array,
+        window: float,
+        state: str | None = None,
+        *,
+        nudge: Array | None = None,
+    ) -> NDArray[np.bool_]:
         """Which triangles have no other skin in front of all of them, as a lip has over the inside of the mouth."""
         if not len(spots):
             return np.empty(0, dtype=bool)
         middle = spots.mean(axis=1, keepdims=True)
         looks = np.concatenate([middle, spots + (middle - spots) * _INWARD], axis=1)
         ways = np.repeat(out, looks.shape[1], axis=0)
+        offset = ways * _CLEAR if nudge is None else (ways + np.repeat(nudge, looks.shape[1], axis=0)) * _CLEAR
         points = self.surface.at(self.stroke.base if state is None else state).astype(np.float32)
-        hits = ray_hits(points, self.surface.triangles, looks.reshape(-1, XYZ) + ways * _CLEAR, ways)
+        hits = ray_hits(points, self.surface.triangles, looks.reshape(-1, XYZ) + offset, ways)
         hidden = np.zeros(len(ways), dtype=bool)
         hidden[hits["ray"][hits["distance"] < window]] = True
         return np.asarray(~hidden.reshape(len(spots), -1).all(axis=1))

@@ -13,6 +13,7 @@ from kata.core import packing
 from kata.core.algorithm import query, register
 from kata.core.arguments import Finite, NonNegativeInt, real
 from kata.core.value import Data, Geometry
+from kata.geometry.co_active import with_protocol_co_active
 from kata.kernels import native
 
 type Profile = Mapping[str, Mapping[str, Any]]
@@ -36,7 +37,7 @@ def expression_bind(
     True
     """
     deltas, residual = native.expression_bind(packing.surface(geometry), iterations, controls)
-    return geometry.replace(point=deltas), {"residual_m": residual}
+    return with_protocol_co_active(geometry.replace(point=deltas)), {"residual_m": residual}
 
 
 def _check_pose(name: str, pose: Mapping[str, Any]) -> None:
