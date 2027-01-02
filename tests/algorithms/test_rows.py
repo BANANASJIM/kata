@@ -203,3 +203,26 @@ def test_an_end_beyond_the_surface_names_the_strip_the_distance_and_the_way_out(
     far = [w for w in report["warnings"] if "off the support" in w]
     assert [w.split(":")[0] for w in far] == [f"row/{i}" for i in range(5)]
     assert all("30." in w and "detach_u" in w and "through" in w for w in far)
+
+
+def test_detached_drawn_row_keeps_a_long_taper_and_turns_only_on_request() -> None:
+    def paths(**changes: float) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        row = dict(
+            start=[[0.1, 0.05, 0], [0.3, 0.05, 0]],
+            end=[[0.1, 0.32, 0.05], [0.3, 0.32, 0.05]],
+            count=3,
+            over="next",
+            width_overlap=1.1,
+            detach_u=0.6,
+            **changes,
+        )
+        lines, _ = surface.surface_trace_guides(_base(), rows={"fan": row}, step_m=0.01)
+        return _path(lines, "fan/1/A"), _path(lines, "fan/1/B")
+
+    a, b = paths()
+    straight = paths(tip_turn_deg=0)
+    np.testing.assert_array_equal((a, b), straight)
+    widths = np.linalg.norm(a - b, axis=1)
+    assert widths[-3] < 0.1 * widths.max()
+    assert widths[-1] == 0
+    assert not np.array_equal(paths(tip_turn_deg=30)[0], a)

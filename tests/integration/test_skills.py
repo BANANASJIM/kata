@@ -21,7 +21,7 @@ import lines
 import part_fit
 import take_ref
 from common import BASE, geometry
-from kata.algorithms import mesh, skin, surface
+from kata.algorithms import hair, mesh, skin, source, surface
 
 SKILLS = Path(__file__).parents[2] / ".agents" / "skills"
 
@@ -219,6 +219,20 @@ def test_the_steps_for_drawing_hair_run_one_after_another(tmp_path: Path, monkey
     seams = c.report("sheets_loft")["seams"]
     assert len(seams) == 12  # all round, the last lock with the first
     assert seams["back/edge/0"]["paths"] == ["back/11/B", "back/0/A"]
+    edited = made["demo"]
+    before = edited.remove("lift_tip")
+    raw = geometry(before, "fit")
+    changed = geometry(edited, "fit")
+    mask = np.logical_or.reduce([raw.edge[f"region/row0/0/{side}"] for side in "ABT"])
+    others = raw.edge["point"][~mask]
+    assert len(others)
+    np.testing.assert_array_equal(raw.point["position"][others], changed.point["position"][others])
+    tip = raw.edge["point"][raw.edge["region/row0/0/T"]][-1, 1]
+    assert changed.point["position"][tip, 0] - raw.point["position"][tip, 0] == pytest.approx(0.008)
+    _, fresh = surface.extract_strands(c["hair/rows"], surface=c["head/skin"], root_direction=(0, 1, 0), samples=20)
+    replay = edited.revise("trace_fit", rows=fresh["rows"])
+    np.testing.assert_array_equal(geometry(replay, "fit").point["position"], changed.point["position"])
+    np.testing.assert_array_equal(geometry(replay.remove("lift_tip"), "fit").point["position"], raw.point["position"])
 
 
 def test_hair_covers_the_head_and_one_lock_changes_alone(tmp_path: Path) -> None:
@@ -266,3 +280,27 @@ def test_a_wrong_name_is_answered_with_the_right_ones() -> None:
         take_ref.reference(model, {"part/skn": None})
     with pytest.raises(ValueError, match=r"No joint 'hand_L'\. There are hand\.L"):
         take_ref.reference(model, {"part/skin": None}, ankle=("hand_L", "index1.L"))
+
+
+def test_narrow_a_fitted_strip_with_an_off_centre_crest(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path)
+    support = kata.Geometry.polygons([[-1, -1, -1], [1, -1, -1], [0, 1, -1]], [[0, 1, 2]])
+    base = lib.add("support", support, kind="geometry", source="test", author="test", license="MIT")
+    c = kata.Character(lib).apply(source.load, "skin", id="start", value=base)
+    profile = {
+        "width_m": [0.04, 0.04, 0.0],
+        "crest_m": [0.004, 0.004, 0.0],
+        "bias": [0.4] * 3,
+        "across": [[1, 0, 0]] * 3,
+    }
+    row = {"start": [[0, 0.2, 0]], "through": [[[0, 0.1, 0]]], "end": [[0, 0, 0]], "count": 1, "profiles": [profile]}
+    c = c.apply(surface.surface_trace_guides, "lines", id="trace", surface=kata.Live("skin"), rows={"fan": row})
+    with pytest.raises(ValueError, match="fan/0"):
+        lines.finish_lock(c, "lines", "fan/8", "miss")
+    for width in (0.8, 0.6):
+        result = lines.finish_lock(c, "lines", "fan/0", "narrow", width=[1, width, width])
+        g = geometry(result, "lines")
+        hair.hair_sheet(g, pairs="named")
+        edges = g.edge["point"][g.edge["region/fan/0/T"]]
+        crest = g.point["position"][edges[len(edges) // 2, 0]]
+        np.testing.assert_allclose(crest, [0.04 * 0.4 * width, 0.1, 0.004], atol=1e-6)

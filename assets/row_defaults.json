@@ -1,4 +1,7 @@
 {
   "relief": [0.4, 1.0, 0.4, 2.5, 0.4],
-  "height_per_width": 0.04
+  "height_per_width": 0.04,
+  "turn_span": 0.2,
+  "minimum_width_share": 0.2,
+  "tip_span": 0.1
 }

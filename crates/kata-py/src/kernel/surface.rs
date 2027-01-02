@@ -2,7 +2,6 @@ use super::super::{column, owned};
 use super::{Geometry, Part, Parts, from_python, from_python_opt, input, to_python, vectors};
 use glam::Vec3;
 use kata_connections::{
-    extract::{self, ExtractStrandsSpec},
     surface as surface_ops,
     surface_curves::{self, GridCurvesSpec, TraceGuidesSpec},
 };
@@ -715,22 +714,4 @@ pub(super) fn kernel_surface_grid_curves<'py>(
         .detach(|| surface_curves::surface_grid_curves(&surface.0, &spec, body.as_ref().map(|body| &body.0)))
         .map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
-}
-
-#[pyfunction(signature = (mesh, spec, surface = None))]
-pub(super) fn kernel_extract_strands<'py>(
-    py: Python<'py>,
-    mesh: Geometry,
-    spec: &Bound<'py, PyAny>,
-    surface: Option<Geometry>,
-) -> PyResult<(Part, Part, Bound<'py, PyAny>)> {
-    let spec: ExtractStrandsSpec = from_python(spec, "spec")?;
-    let output = py
-        .detach(|| extract::extract_strands(&mesh.0, surface.as_ref().map(|g| &g.0), &spec))
-        .map_err(input)?;
-    Ok((
-        Part(output.curves),
-        Part(output.fallback_shell),
-        to_python(py, &output.report)?,
-    ))
 }

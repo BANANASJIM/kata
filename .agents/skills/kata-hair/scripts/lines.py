@@ -14,11 +14,11 @@ import numpy as np
 from numpy.typing import ArrayLike as Places
 
 import kata
-from kata.algorithms import hair, mesh
+from kata.algorithms import hair, mesh, shape
 from kata.core.recipe import Use
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "kata" / "scripts"))
-from common import distances, known, unit
+from common import distances, geometry, known, unit
 
 Array = np.ndarray
 Lock = tuple[Array, Array, Array]  # edge A, edge B and crest T, each (n, 3) from root to tip
@@ -159,6 +159,48 @@ def shift(lock: Lock, moves: Places, weights: tuple[float, float, float] = (1, 1
     marks, *columns = np.asarray(moves, float).T
     delta = np.column_stack([np.interp(arc / arc[-1], marks, col) for col in columns])
     return a + weights[0] * delta, b + weights[1] * delta, t + weights[2] * delta
+
+
+def finish_lock(  # noqa: PLR0913
+    c: kata.Character,
+    slot: str,
+    lock: str,
+    step: str,
+    *,
+    moves: Places = ((0, 0, 0, 0),),
+    width: Values = 1,
+) -> kata.Character:
+    """Add a named offset to the free part of one fitted lock before lofting. Moves use millimetres."""
+    rails = geometry(c, slot)
+    known(lock, (key[7:-2] for key in rails.edge if key.startswith("region/") and key.endswith("/T")), "fitted lock")
+    indices = []
+    shared = np.zeros(len(rails.point["id"]), dtype=np.bool_)
+    for key, mask in rails.edge.items():
+        if key.startswith("region/") and "/edge/" in key:
+            shared[rails.edge["point"][mask]] = True
+    for side in "ABT":
+        label = f"region/{lock}/{side}"
+        pairs = rails.edge["point"][rails.edge[label]]
+        indices.append(np.r_[pairs[0, 0], pairs[:, 1]])
+    points = np.asarray(indices)
+    original = rails.point["position"][points].astype(float) * 1000
+    a, b, t = original
+    mid = (a + b) / 2
+    arc = distances(mid)
+    factor = _spread(width, arc / arc[-1])[:, None]
+    side = b - a
+    half = side * factor / 2
+    # Preserve the crest height and its share of the chord. The rims meet at a pointed tip.
+    squared = (side * side).sum(axis=1, keepdims=True)
+    lateral = np.divide(
+        ((t - mid) * side).sum(axis=1, keepdims=True), squared, out=np.zeros_like(squared), where=squared > 0
+    )
+    crest = t + (factor - 1) * lateral * side
+    changed = shift((mid - half, mid + half, crest), moves)
+    free = ~shared[points].any(axis=0)
+    ids = rails.point["id"][points[:, free]].ravel()
+    delta = (np.asarray(changed) - original)[:, free].reshape(-1, 3) / 1000
+    return c.apply(shape.offset, slot, id=step, geometry=kata.At(slot), ids=ids, delta=delta, frame="world")
 
 
 def emerge(lock: Lock, visible_at: float, spread: float = 0.24) -> Lock:

@@ -26,9 +26,20 @@ _ACCENTS = np.array(strands.ROW["relief"])
 _MIN_INTERVALS = 16
 _DEFAULT_RELEASE = strands.CONFIG["taper"]["full_share"]
 _MAX_SLOPE = 0.3
+_MAX_AXIAL = np.sin(np.pi / 4)
 _TURN = 0.25
 # Two strips back to back have no way round.
 _OPEN_ONLY = 2
+
+
+def _pairs(row: Mapping[str, Any]) -> list[tuple[Any, Any]]:
+    over = row.get("over", ())
+    if not isinstance(over, str):
+        return list(over)
+    indices = list(range(row["count"]))
+    if over == "previous":
+        indices.reverse()
+    return list(itertools.pairwise(indices))
 
 
 def order(rows: Mapping[str, Any]) -> dict[str, int]:
@@ -36,13 +47,7 @@ def order(rows: Mapping[str, Any]) -> dict[str, int]:
     for name, row in rows.items():
         graph.update({f"{name}/{i}": set() for i in range(row["count"])})
     for name, row in rows.items():
-        over = row.get("over", ())
-        if isinstance(over, str):
-            indices = list(range(row["count"]))
-            if over == "previous":
-                indices.reverse()
-            over = itertools.pairwise(indices)
-        for above, below in over:
+        for above, below in _pairs(row):
             a, b = [f"{name}/{k}" if isinstance(k, int) else k for k in (above, below)]
             if a not in graph or b not in graph:
                 message = f"{name}.over needs row names or strip indices from 0 to {row['count'] - 1}, got {a} over {b}"
@@ -86,6 +91,8 @@ def _on(mesh: Mapping[str, Any], xyz: Array) -> tuple[Array, Array]:
 def reflect(row: Mapping[str, Any], _name: str) -> dict[str, Any]:
     flip = np.array([-1.0, 1.0, 1.0])
     result = dict(row, start=row["start"] * flip, end=row["end"] * flip)
+    if "profiles" in row:
+        result["profiles"] = [dict(p, across=(np.asarray(p["across"]) * flip).tolist()) for p in row["profiles"]]
     if "through" in row:
         result["through"] = [line * flip for line in row["through"]]
     if "over" in row and not isinstance(row["over"], str):
@@ -144,7 +151,15 @@ def _trace(  # noqa: PLR0913
         report["beyond"] = off
     if release < 1:
         free = np.clip((u - release) / (1 - release), 0, 1)
-        paths += (end[:, None] - paths[:, -1:]) * free[None, :, None]
+        delta = end[:, None] - paths[:, -1:]
+        paths += delta * free[None, :, None]
+        # A cubic Hermite turn preserves the end line and the incoming tangent.
+        span = min(strands.ROW["turn_span"], 1 - release)
+        turn = np.clip((u - 1 + span) / span, 0, 1)
+        normal_end = unit(normal[:, -1] - unit(delta[:, 0]) * (normal[:, -1] * unit(delta[:, 0])).sum(1)[:, None])
+        angle = row.get("tip_turn_deg", 0.0)
+        slope = np.tan(np.deg2rad(angle)) * np.linalg.norm(delta, axis=2) * span / (1 - release)
+        paths += normal_end[:, None, :] * slope[:, None, :] * (turn**2 * (turn - 1))[None, :, None]
     else:
         paths += (end[:, None] - paths[:, -1:]) * smoothstep(0, 1, progress)
     return paths, normal, report
@@ -200,10 +215,16 @@ def _paths(
 def layout(
     mesh: dict[str, Any], spec: dict[str, Any], rows: Mapping[str, Any], obstacles: list[dict[str, Any]] | None
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    rows = {name: _resize(row) for name, row in rows.items()}
     levels = order(rows)
+    support = mesh["positions"]
+    origin = (support.min(axis=0) + support.max(axis=0)) / 2
     tree = _Tree()
     for name, row in rows.items():
         try:
+            if "profiles" in row:
+                _fitted(tree, name, row, spec=spec, origin=origin, levels=levels)
+                continue
             widths = _sample(row.get("widths", 1.0), row["count"])
             cuts = np.r_[0, np.cumsum(widths)] / widths.sum()
             lines, out, u, report = _paths(mesh, spec, row, obstacles, cuts)
@@ -231,9 +252,12 @@ def layout(
         strip = [np.asarray(tree.regions[f"{key}/{side}"]) for side in "ABT"]
         depth = float(np.max(depths[edge["point"][np.concatenate(strip)]]))
         if depth > spec["clearance_m"]:
-            report["warnings"].append(
-                f"{key}: {depth * 1000:.2f} mm inside support. Raise lift_profile, give through lines or detach_u"
+            advice = (
+                "Move the fitted crosswise lines outward"
+                if "profiles" in rows[key.rsplit("/", 1)[0]]
+                else "Raise lift_profile, give through lines or detach_u"
             )
+            report["warnings"].append(f"{key}: {depth * 1000:.2f} mm inside support. {advice}")
     return point, edge, report
 
 
@@ -320,7 +344,8 @@ def _row(  # noqa: PLR0913
         if begin < 1 and np.all(split[i : i + 2] == 0):
             h *= _tip(a, b, mid, u, begin)
         width = np.linalg.norm(b - a, axis=1)
-        t = mid + _facing(a, b, direction) * np.minimum(h, _MAX_SLOPE * width)[:, None]
+        bias = row.get("bias", 0.0)
+        t = mid + (b - a) * bias + _facing(a, b, direction) * np.minimum(h, _MAX_SLOPE * width)[:, None]
         for side, j, path in (("A", i, a), ("B", i + 1, b)):
             count = int(np.searchsorted(u, split[j], side="right")) if closed or 0 < j < n else 0
             if default == 0 and split[j] == 1:
@@ -366,3 +391,136 @@ class _Tree:
             mask[indices] = True
             edge[f"region/{name}"] = mask
         return point, edge, {"curves": len(self.misses), "end_error_m": self.misses, "warnings": self.warnings}
+
+
+def drawing(rows: Mapping[str, Any], origin: Array) -> tuple[dict[str, Any], dict[str, Any]]:
+    tree = _Tree()
+    widths = []
+    thickness = []
+    normals = []
+    for name, row in rows.items():
+        stations = np.asarray([row["start"], *row["through"], row["end"]], dtype=float)
+        for i, line in enumerate(stations.transpose(1, 0, 2)):
+            tree.add(f"{name}/{i}", line)
+            p = row["profiles"][i]
+            side = np.asarray(p["across"])
+            widths.extend(p["width_m"])
+            thickness.extend(p["crest_m"])
+            normals.append(_facing(line - side / 2, line + side / 2, line - origin))
+    point, edge, _ = tree.finish()
+    point["curve_width"] = np.asarray(widths, dtype=np.float32)
+    point["curve_thickness"] = np.asarray(thickness, dtype=np.float32)
+    point["curve_normal"] = np.vstack(normals).astype(np.float32)
+    point["curve_twist"] = np.zeros(len(widths), dtype=np.float32)
+    return point, edge
+
+
+def _resize(row: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Resample the drawing across its centres when the requested number of strips changes."""
+    strips = row.get("profiles")
+    n = row["count"]
+    if not strips or len(strips) == n:
+        return row
+    old = len(strips)
+    q = np.linspace(0, 1, n) if n > 1 else np.array([0.5])
+    knots = np.linspace(0, 1, old)
+
+    def sample(values: Any) -> Array:
+        return read_at(np.asarray(values), knots, q)
+
+    data = {key: sample([p[key] for p in strips]) for key in strips[0]}
+    data["width_m"] *= old / n
+    data["crest_m"] *= old / n
+    result = dict(
+        row,
+        profiles=[{k: v[i] for k, v in data.items()} for i in range(n)],
+        start=sample(row["start"]),
+        end=sample(row["end"]),
+        through=[sample(line) for line in row.get("through", [])],
+    )
+    if old == 1:
+        width = np.asarray(strips[0]["width_m"])
+        shifts = (np.arange(n) + 0.5) / n - 0.5
+        offset = np.asarray(strips[0]["across"])[:, None, :] * shifts[None, :, None] * width[:, None, None]
+        result["start"] += offset[0]
+        result["through"] = [a + b for a, b in zip(result["through"], offset[1:-1], strict=True)]
+        result["end"] += offset[-2]
+    if old > 1 and n > 1:
+        indices = np.rint(np.linspace(0, old - 2, n - 1)).astype(int)
+        over = row.get("over", [])
+        if not isinstance(over, str):
+            order = {min(i, j): i < j for i, j in over}
+            result["over"] = [(i, i + 1) if order[j] else (i + 1, i) for i, j in enumerate(indices) if j in order]
+    else:
+        result["over"] = []
+        result["split_u"] = 0.0
+    return result
+
+
+def _across_directions(mid: Array, p: Mapping[str, Any], key: str, at: Array, u: Array) -> tuple[Array, Array]:
+    tangent = _tangents(mid)
+    chord = np.asarray(p["across"], dtype=float)
+    if len(chord) != len(at):
+        message = f"{key} needs one across vector per station"
+        raise ValueError(message)
+    side = read_at(chord, at, u)
+    # Preserve staggered section ends. Only limit the axial component near a pole.
+    side = unit(side)
+    axial = (side * tangent).sum(1)[:, None]
+    across = unit(side - axial * tangent)
+    keep = np.clip(axial, -_MAX_AXIAL, _MAX_AXIAL)
+    side = across * np.sqrt(1 - keep**2) + keep * tangent
+    # Measure both section axes about the same connecting segment on tight bends.
+    along = np.diff(mid, axis=0)
+    alignment = (np.cross(along, side[1:]) * np.cross(along, side[:-1])).sum(1)
+    sign = np.r_[1, np.cumprod(np.where(alignment < 0, -1, 1))]
+    side *= sign[:, None]
+    return side, sign
+
+
+def _fitted(  # noqa: PLR0913
+    tree: _Tree, name: str, row: Mapping[str, Any], *, spec: Mapping[str, Any], origin: Array, levels: dict[str, int]
+) -> None:
+    """The transverse lines pass through strip centres when each has its own section measurements."""
+    profiles = row["profiles"]
+    n = len(profiles)
+    if n != row["count"] or not n:
+        message = f"Expected one profile per strip ({row['count']}), got {n}"
+        raise ValueError(message)
+    stations = np.stack([row["start"], *row.get("through", []), row["end"]])
+    if stations.shape[1] != n:
+        message = f"Each transverse line needs {n} strip centres"
+        raise ValueError(message)
+    at = np.linspace(0, 1, len(stations))
+    lengths = np.linalg.norm(np.diff(stations, axis=0), axis=2).sum(0)
+    stop = _sample(row.get("split_u", 0.0), n - 1) if n > 1 else np.array([])
+    previous = None
+    for i, (line, p) in enumerate(zip(stations.transpose(1, 0, 2), profiles, strict=True)):
+        key = f"{name}/{i}"
+        length = lengths.max() if np.any(stop) else lengths[i]
+        steps = max(int(np.ceil(length / spec["step_m"])), _MIN_INTERVALS, len(at) - 1)
+        u = np.linspace(0, 1, steps + 1)
+        mid = spline(line, at, u)
+        side, sign = _across_directions(mid, p, key, at, u)
+        span = profile(np.asarray(p["width_m"]), u)
+        span[:-1] = np.maximum(span[:-1], np.finfo(np.float32).eps)
+        span[-1] = 0
+        left = mid - side * span[:, None] / 2
+        right = mid + side * span[:, None] / 2
+        low, high = _banks(row, name, i, levels)
+        tilt = (high - low) * np.minimum(span * _MAX_SLOPE, spec["clearance_m"])
+        offset = _facing(left, right, mid - origin) * tilt[:, None] / 2
+        left -= offset
+        right += offset
+        if i and stop[i - 1] > 0 and previous is not None:
+            left[u <= stop[i - 1]] = previous[u <= stop[i - 1]]
+        previous = right
+        bias = profile(np.asarray(p["bias"]), u) * sign
+        height = profile(np.asarray(p["crest_m"]), u)
+        normal = _facing(left, right, mid - origin)
+        crest = (left + right) / 2 + (right - left) * bias[:, None] + normal * height[:, None]
+        for label, j, path in (("A", i, left), ("B", i + 1, right)):
+            share = int(np.searchsorted(u, stop[j - 1], side="right")) if 0 < j < n else 0
+            tree.add(f"{key}/{label}", path, f"{name}/edge/{j}", share)
+        tree.add(f"{key}/T", crest)
+        tree.misses[key] = float(np.linalg.norm(mid[-1] - line[-1]))

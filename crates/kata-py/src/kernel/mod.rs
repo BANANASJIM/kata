@@ -337,7 +337,6 @@ fn register_curves_and_surfaces(module: &Bound<'_, PyModule>) -> PyResult<()> {
         surface::kernel_stripe_polylines,
         surface::kernel_surface_trace_guides,
         surface::kernel_surface_grid_curves,
-        surface::kernel_extract_strands,
     );
     Ok(())
 }
