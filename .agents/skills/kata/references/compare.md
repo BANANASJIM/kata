@@ -36,3 +36,17 @@ Both rows share the camera, the light and the scale. In the third row red is onl
 - `kata.sheet({"ref": ref, "mine": new}, since={"mine": old})` goes close to what changed.
 - If the same place is still wrong after two tries, change the method, or write it down as a limit.
 - Stop when you cannot see the difference at normal size.
+
+## Compare UV islands by projected area
+
+Start with the candidate surfaces. Give the direction from the surface toward the viewer. Here the viewer is on the +Z side. With `split_seams=True`, duplicated points at UV seams separate islands. Keep the same seam setting when extracting the selected piece.
+
+```python
+from kata.algorithms import mesh
+
+parts = mesh.pieces(ref, split_seams=True, toward=[0, 0, 1])
+best = max(parts, key=lambda p: p["front_m2"])
+sheet, _ = mesh.extract_faces(ref, split_seams=True, pieces=best["piece"])
+```
+
+`area_m2` measures the whole surface. `front_m2` and `back_m2` use triangle winding. A closed shell or an open wrap such as a coat hem can project similar areas in both directions. For a double-sided material with reversed winding, rank by `back_m2` instead. Hidden faces count too. Check occlusion with `mesh.ray_hits` before deciding which layer is outside.

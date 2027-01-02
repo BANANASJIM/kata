@@ -306,6 +306,7 @@
   "mirror": ["mesh.mirror"],
   "mirror the left hand to the right": ["mesh.mirror"],
   "connected component of a mesh": ["mesh.pieces"],
+  "pick the outer layer of a double wall": ["mesh.pieces"],
   "count the separate loose parts": ["mesh.pieces"],
   "how many separate chunks in this mesh": ["mesh.pieces"],
   "raycast against the surface": ["mesh.ray_hits"],

@@ -495,7 +495,9 @@ def test_hair_cards_warns_when_a_dense_braid_doubles_its_span_count() -> None:
             }
         }
     )
-    braided, _ = curve.curve_braid(spine, pattern="french", crossings=7.0, width_m=0.034, feed_pairs=3)
+    braided, _ = curve.curve_braid(
+        spine, pattern="french", crossings=7.0, width_m=0.11, strand_width_scale=0.2, feed_pairs=3
+    )
     _, braid_10 = hair.hair_cards(braided, section="crescent")
     _, braid_25 = hair.hair_cards(braided, section="crescent", max_turn_deg=25.0)
     _, braid_none = hair.hair_cards(braided, section="crescent", max_turn_deg=None)
