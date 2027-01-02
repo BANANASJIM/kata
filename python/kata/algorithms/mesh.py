@@ -317,7 +317,7 @@ def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint64]]:
 def locate(
     geometry: Geometry, faces: str | Sequence[int | str] | selection.Selector | ArrayLike
 ) -> list[dict[str, Any]]:
-    """Tell what place on the model face IDs mean, and how to look at it: for the IDs from a report or a query.
+    """Find where report face IDs lie on a mesh and return a camera to view or look at that place on the model.
 
     `faces` are stable IDs, as in `folded_face_ids` of `surface.subd_fit` or from `intersecting_faces`, names of
     face regions, or a `Selector` expression. The result has one entry for each patch of faces that touch, the largest
@@ -636,7 +636,7 @@ def seam_sync(  # noqa: PLR0913
     transition_rings: NonNegativeInt = 1,
     max_distance_m: NonNegative = 0.02,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Close the gap or step where two parts meet, as at a neck or wrist, by moving only one of them to the other.
+    """Align and synchronize the boundary vertices of two meshes that meet, moving one to close a neck or wrist gap.
 
     Performs one-sided synchronization (leaving `source` untouched): automatically pairs the closest open boundary
     loops (or uses `source_loop` / `target_loop`, each a named line, edge `Selector` expression, or ordered stable
@@ -905,7 +905,7 @@ def mirror(
     uv_mode: Literal["flip", "offset_u", "keep"] = "flip",
     swap_sides: bool = True,
 ) -> tuple[Geometry | Skeleton | Data, dict[str, Any]]:
-    """Make the other side from one: a right hand, foot, eye, ear or sleeve from the left, with its skeleton and names.
+    """Mirror or reflect a mesh or skeleton across an axis plane: make the other side (right hand, foot, eye from left).
 
     Mirror each value of the part and the results belong together as the originals did, without binding again:
 
