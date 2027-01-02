@@ -4181,6 +4181,44 @@ def test_extract_faces_plane_concave_ngons_uv_seams_trace_and_errors(tmp_path: P
         mesh.extract_faces(arch, plane=bad_plane)
 
 
+def test_extract_faces_plane_saddle_quad_zero_area_and_micro_scale() -> None:
+    def tri_area_sum(geom: kata.Geometry) -> float:
+        pos = geom.point["position"].astype(np.float64)
+        tris = packing.triangles(geom)
+        p0, p1, p2 = pos[tris[:, 0]], pos[tris[:, 1]], pos[tris[:, 2]]
+        return float(0.5 * np.linalg.norm(np.cross(p1 - p0, p2 - p0), axis=1).sum())
+
+    # 1. Non-planar saddle quads with alternating corner signs (+, -, +, -) and (-, +, -, +) split along Kata's fan.
+    for pts in (
+        [[0.0, 0.0, 0.02], [1.0, 0.0, -0.03], [1.0, 1.0, 0.04], [0.0, 1.0, -0.01]],
+        [[0.0, 0.0, -0.01], [1.0, 0.0, 0.04], [1.0, 1.0, -0.03], [0.0, 1.0, 0.02]],
+    ):
+        saddle = kata.Geometry.polygons(pts, [[0, 1, 2, 3]], 4).replace(
+            corner={"uv": np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32)}
+        )
+        pos_half, pos_rep = mesh.extract_faces(saddle, plane={"origin": [0, 0, 0], "normal": [0, 0, 1]}, cut_line="c")
+        neg_half, neg_rep = mesh.extract_faces(saddle, plane={"origin": [0, 0, 0], "normal": [0, 0, -1]}, cut_line="c")
+        assert pos_rep["cut_edges"] == 2
+        assert neg_rep["cut_edges"] == 2
+        assert tri_area_sum(pos_half) + tri_area_sum(neg_half) == pytest.approx(tri_area_sum(saddle), rel=1e-5)
+
+    # 2. Zero-area triangle and microscopic 1e-9 m concave polygon cut cleanly without scale-dependent errors.
+    zero_tri = kata.Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]], [[0, 1, 2]])
+    zt_cut, zt_rep = mesh.extract_faces(zero_tri, plane={"origin": [0.5, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]})
+    assert zt_rep["split_faces"] == 1
+    assert zt_cut.face["size"].tolist() == [4]
+
+    scale = 1e-9
+    u_pts = np.array(
+        [[-3, -2, 0], [3, -2, 0], [3, 2, 0], [1, 2, 0], [1, -1, 0], [-1, -1, 0], [-1, 2, 0], [-3, 2, 0]],
+        dtype=np.float32,
+    ) * np.float32(scale)
+    tiny_u = kata.Geometry.polygons(u_pts, [list(range(8))], [8])
+    tiny_top, tiny_rep = mesh.extract_faces(tiny_u, plane={"origin": [0.0, 0.0, 0.0], "normal": [0.0, 1.0, 0.0]})
+    assert tiny_rep["faces"] == [1, 2]
+    assert tiny_top.face["size"].tolist() == [4, 4]
+
+
 def test_boundary_loops_splits_bowtie_vertices() -> None:
     pts = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]]
     bowtie = kata.Geometry.polygons(pts, [[0, 1, 2], [0, 3, 4]], point_ids=[10, 20, 30, 40, 50])
@@ -4194,11 +4232,28 @@ def test_boundary_loops_splits_bowtie_vertices() -> None:
     )
     assert mesh.boundary_loops(nonmanifold) == []
 
+    # 3x3 quad grid with a double-sided fin [1, 5, k], [5, 1, k] on interior edge 1-5 preserves the outer rim.
+    grid_pts = [[float(i % 4), float(i // 4), 0.0] for i in range(16)] + [[1.0, 0.5, 1.0]]
+    grid_faces = [[r * 4 + c, r * 4 + c + 1, r * 4 + c + 5, r * 4 + c + 4] for r in range(3) for c in range(3)] + [
+        [1, 5, 16],
+        [5, 1, 16],
+    ]
+    grid_sizes = [4] * 9 + [3, 3]
+    grid_fin = kata.Geometry.polygons(
+        grid_pts,
+        [v for face in grid_faces for v in face],
+        grid_sizes,
+        point_ids=[100 + i for i in range(17)],
+    )
+    assert [loop.tolist() for loop in mesh.boundary_loops(grid_fin)] == [
+        [100, 101, 102, 103, 107, 111, 115, 114, 113, 112, 108, 104]
+    ]
+
 
 def test_flip_caps_handles_empty_and_rejects_unreferenced_or_nonmanifold() -> None:
     empty = kata.Geometry.polygons(np.empty((0, 3), dtype=np.float32), [])
     out, rep = mesh.flip_caps(empty)
-    assert out is empty
+    assert len(out.face["size"]) == 0
     assert rep == {
         "caps": [],
         "flips": [],
@@ -4209,21 +4264,35 @@ def test_flip_caps_handles_empty_and_rejects_unreferenced_or_nonmanifold() -> No
         "warnings": [],
     }
 
-    unref = kata.Geometry.polygons([[0, 0, 0], [9, 9, 9], [1, 0, 0], [0, 1, 0]], [[0, 2, 3]])
-    with pytest.raises(ValueError, match="unreferenced"):
+    unref = kata.Geometry.polygons(
+        [[0, 0, 0], [9, 9, 9], [1, 0, 0], [0, 1, 0]],
+        [[0, 2, 3]],
+        point_ids=[100, 200, 300, 400],
+        face_ids=[700],
+    )
+    with pytest.raises(ValueError, match=r"point 200.*extract_faces"):
         mesh.flip_caps(unref)
 
     nonmanifold_edge = kata.Geometry.polygons(
         [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1]],
         [[0, 1, 2], [1, 0, 3], [0, 1, 4]],
+        point_ids=[10, 20, 30, 40, 50],
     )
-    with pytest.raises(ValueError, match="non-manifold edge"):
+    with pytest.raises(ValueError, match=r"non-manifold edge \(10, 20\).*extract_faces"):
         mesh.flip_caps(nonmanifold_edge)
 
-    bad_winding = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0]], [[0, 1, 2], [0, 1, 3]])
-    with pytest.raises(ValueError, match="inconsistent winding"):
+    bad_winding = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0]],
+        [[0, 1, 2], [0, 1, 3]],
+        point_ids=[10, 20, 30, 40],
+    )
+    with pytest.raises(ValueError, match=r"inconsistent winding.*\(10, 20\).*flip_faces"):
         mesh.flip_caps(bad_winding)
 
-    bowtie = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]], [[0, 1, 2], [0, 3, 4]])
-    with pytest.raises(ValueError, match="non-manifold vertex"):
+    bowtie = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]],
+        [[0, 1, 2], [0, 3, 4]],
+        point_ids=[99, 101, 102, 103, 104],
+    )
+    with pytest.raises(ValueError, match=r"non-manifold point 99.*extract_faces"):
         mesh.flip_caps(bowtie)

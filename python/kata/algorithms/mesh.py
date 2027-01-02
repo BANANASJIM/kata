@@ -1193,14 +1193,13 @@ def _filter_plane_landmarks(
     anchors = packing.anchor_rows(geometry, [marks[name] for name in names])
     tris = packing.triangles(geometry)
     positions = np.asarray(geometry.point["position"], dtype=np.float64)
-    mesh_scale = max(float(np.linalg.norm(np.ptp(positions, axis=0))), 1e-12) if len(positions) else 1e-12
-    kept: dict[str, Any] = {}
-    for name, anchor in zip(names, anchors, strict=True):
-        pt = np.asarray(anchor["barycentric"], dtype=np.float64) @ positions[tris[anchor["face"]]]
-        dist = float((pt - origin) @ normal)
-        tol = 1e-6 * max(float(np.abs(pt) @ np.abs(normal)) + abs(float(origin @ normal)), mesh_scale)
-        if dist >= -tol:
-            kept[name] = marks[name]
+    pts = np.asarray(
+        [np.asarray(anchor["barycentric"], dtype=np.float64) @ positions[tris[anchor["face"]]] for anchor in anchors],
+        dtype=np.float64,
+    )
+    scale_floor = float(np.linalg.norm(np.ptp(positions, axis=0))) if len(positions) else 0.0
+    _, _, sides = mesh_clip.plane_distances(pts, origin, normal, scale_floor=scale_floor)
+    kept = {name: marks[name] for name, side in zip(names, sides.tolist(), strict=True) if side >= 0}
     if len(kept) == len(marks):
         return geometry, False
     return geometry.replace(whole={"landmarks": kept}), not kept
@@ -1213,7 +1212,7 @@ def _extract_by_plane(
 ) -> tuple[Geometry, dict[str, Any]]:
     line_name = None if cut_line is None else selection.check_name(cut_line, "region")
     origin, normal = mesh_clip.parse_cut_plane(plane)
-    clipped = mesh_clip.clip_mesh_by_plane(transfer.tables(geometry), plane)
+    clipped = mesh_clip.clip_mesh_by_plane(transfer.tables(geometry), origin, normal)
     source_geom, drop_empty_marks = _filter_plane_landmarks(geometry, origin, normal)
     result, dropped = transfer.apply(source_geom, clipped.stencil)
     if drop_empty_marks and "landmarks" in result.whole and not result.whole["landmarks"]:
@@ -1255,7 +1254,10 @@ def _part_numbering(tables: dict[str, Any], part: str) -> Mapping[str, Any]:
     return {**record, **part_ids.numbering(transfer.tables(cage))}
 
 
-def _validate_extract_options(  # noqa: PLR0913
+_EXTRACT_CHOICE = "give exactly one of faces, region, pieces, part, seam+keep_point, or plane"
+
+
+def _check_extract_flags(  # noqa: PLR0913
     *,
     part: Any,
     faces: Any,
@@ -1276,9 +1278,8 @@ def _validate_extract_options(  # noqa: PLR0913
     if cut_line is not None and plane is None:
         message = "cut_line applies only to plane"
         raise ValueError(message)
-    if sum(item is not None for item in (faces, region, seam, pieces, part, plane)) != 1:
-        message = "give exactly one of faces, region, pieces, part, seam+keep_point, or plane"
-        raise ValueError(message)
+    if sum(item is not None for item in (faces, region, seam, pieces, part, plane)) > 1:
+        raise ValueError(_EXTRACT_CHOICE)
 
 
 @register(id="extract_faces", point_sources=_extract_sources)
@@ -1338,7 +1339,7 @@ def extract_faces(  # noqa: PLR0913
     (1, 1, 1)
     """
     _require_face_mesh(geometry, "extract_faces", allow_empty=False)
-    _validate_extract_options(
+    _check_extract_flags(
         part=part,
         faces=faces,
         region=region,
@@ -1364,8 +1365,7 @@ def extract_faces(  # noqa: PLR0913
     elif seam is not None and keep_point is not None:
         keep_face = _parse_seam_mask(geometry, seam, keep_point)
     else:
-        message = "give exactly one of faces, region, pieces, part, seam+keep_point, or plane"
-        raise ValueError(message)
+        raise ValueError(_EXTRACT_CHOICE)
     out_tables, report = mesh_extract.compact_extracted(transfer.tables(geometry), keep_face)
     if part is not None:
         part_ids.restore(out_tables, _part_numbering(out_tables, part), report)

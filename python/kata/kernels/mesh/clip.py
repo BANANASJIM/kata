@@ -2,26 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
 from kata.kernels import native
+from kata.kernels.mesh import carry
 from kata.kernels.mesh.topology import TRIANGLE, fresh_ids, polygon_faces, surviving_edge_counts
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from numpy.typing import NDArray
 
     from kata.kernels.mesh.topology import MeshTables
 
-_XYZ = 3
 _PLANE_KEYS = frozenset({"origin", "normal"})
 _PLANE_EPS = 1e-6
 _MIN_SCALE = 1e-12
 _ZERO_EPS = 1e-12
+_SINGLE_CUT_TRANSITIONS = 2
 
 
 class _ClipVertex(NamedTuple):
@@ -48,10 +48,7 @@ class PlaneClipResult(NamedTuple):
 
 
 def parse_cut_plane(plane: Mapping[str, Any]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Validate `{origin, normal}` and return `(origin_f64, unit_normal_f64)`."""
-    if not isinstance(plane, Mapping):
-        message = f"plane must be a mapping with 'origin' and 'normal', got {type(plane).__name__}"
-        raise TypeError(message)
+    """Validate `{origin, normal}` keys and non-zero normal, returning `(origin_f64, unit_normal_f64)`."""
     keys = set(plane)
     if missing := sorted(_PLANE_KEYS - keys):
         message = f"plane is missing required key(s): {missing}"
@@ -61,12 +58,6 @@ def parse_cut_plane(plane: Mapping[str, Any]) -> tuple[NDArray[np.float64], NDAr
         raise ValueError(message)
     origin = np.asarray(plane["origin"], dtype=np.float64)
     normal = np.asarray(plane["normal"], dtype=np.float64)
-    if origin.shape != (_XYZ,) or not np.isfinite(origin).all():
-        message = "plane['origin'] must be a finite XYZ vector"
-        raise ValueError(message)
-    if normal.shape != (_XYZ,) or not np.isfinite(normal).all():
-        message = "plane['normal'] must be a finite XYZ vector"
-        raise ValueError(message)
     norm = float(np.linalg.norm(normal))
     if norm <= 0.0:
         message = "plane['normal'] must be non-zero"
@@ -78,9 +69,16 @@ def plane_distances(
     positions: NDArray[np.float64],
     origin: NDArray[np.float64],
     normal: NDArray[np.float64],
+    *,
+    scale_floor: float | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int8]]:
     """Signed distances, per-vertex snapping tolerances, and side signs (`-1`, `0`, `+1`)."""
-    mesh_scale = max(float(np.linalg.norm(np.ptp(positions, axis=0))), _MIN_SCALE) if len(positions) else _MIN_SCALE
+    floor = (
+        float(np.linalg.norm(np.ptp(positions, axis=0)))
+        if scale_floor is None and len(positions)
+        else (scale_floor or 0.0)
+    )
+    mesh_scale = max(floor, _MIN_SCALE)
     dist = (positions - origin) @ normal
     scale = np.abs(positions) @ np.abs(normal) + abs(float(origin @ normal))
     eps = _PLANE_EPS * np.maximum(scale, mesh_scale)
@@ -115,16 +113,20 @@ def _collect_kept_chains(ring: list[_ClipVertex], kept_edge: list[bool]) -> list
     return chains
 
 
+def _single_chain_piece(chain: list[_ClipVertex]) -> tuple[list[list[_ClipVertex]], list[tuple[int, int]]]:
+    cleaned = _dedup_cycle(chain)
+    out_a, out_b = chain[-1].out_point, chain[0].out_point
+    cut_edges = [(out_a, out_b)] if out_a != out_b else []
+    return ([cleaned] if len(cleaned) >= TRIANGLE else []), cut_edges
+
+
 def _stitch_chains(
     chains: list[list[_ClipVertex]],
     along: NDArray[np.float64],
     face_id: int,
 ) -> tuple[list[list[_ClipVertex]], list[tuple[int, int]]]:
     if len(chains) == 1:
-        cleaned = _dedup_cycle(chains[0])
-        out_a, out_b = chains[0][-1].out_point, chains[0][0].out_point
-        cut_edges = [(out_a, out_b)] if out_a != out_b else []
-        return ([cleaned] if len(cleaned) >= TRIANGLE else []), cut_edges
+        return _single_chain_piece(chains[0])
 
     # Pair EXIT (0) -> ENTRY (1) along `+along` so simple convex and concave polygons split cleanly without bridges.
     endpoints = sorted(
@@ -135,12 +137,12 @@ def _stitch_chains(
         key=lambda item: (item[0], item[1], item[2]),
     )
     next_chain: dict[int, int] = {}
-    cut_edges = []
+    cut_edges: list[tuple[int, int]] = []
     for pair_idx in range(len(chains)):
         _, kind_a, exit_idx = endpoints[2 * pair_idx]
         _, kind_b, entry_idx = endpoints[2 * pair_idx + 1]
         if kind_a != 0 or kind_b != 1:
-            message = f"cannot split self-intersecting or non-planar face {face_id} with plane"
+            message = f"cannot split self-intersecting face {face_id} with plane"
             raise ValueError(message)
         next_chain[exit_idx] = entry_idx
         out_a, out_b = chains[exit_idx][-1].out_point, chains[entry_idx][0].out_point
@@ -165,24 +167,12 @@ def _stitch_chains(
 
 
 def _csr_dict(rows: Sequence[Sequence[tuple[int, float]]]) -> dict[str, Any]:
-    offsets = np.empty(len(rows) + 1, dtype=np.int64)
-    offsets[0] = 0
-    indices: list[int] = []
-    weights: list[float] = []
-    for idx, row in enumerate(rows):
-        for src, weight in row:
-            indices.append(src)
-            weights.append(weight)
-        offsets[idx + 1] = len(indices)
-    return {
-        "offsets": offsets,
-        "indices": np.asarray(indices, dtype=np.int64),
-        "weights": np.asarray(weights, dtype=np.float64),
-    }
+    offsets, indices, weights = carry.sources(rows)
+    return {"offsets": offsets, "indices": indices, "weights": weights}
 
 
 def _edge_kept(a: _ClipVertex, b: _ClipVertex, along: NDArray[np.float64]) -> bool:
-    return a.side > 0 or b.side > 0 or (a.side == 0 and b.side == 0 and float((b.pos - a.pos) @ along) > _ZERO_EPS)
+    return a.side > 0 or b.side > 0 or (a.side == 0 and b.side == 0 and float((b.pos - a.pos) @ along) > 0.0)
 
 
 class _PlaneClipper:
@@ -249,12 +239,7 @@ class _PlaneClipper:
         if pu != pv:
             self.discarded_plane_edges.add((pu, pv) if pu < pv else (pv, pu))
 
-    def _split_polygon(
-        self,
-        f_idx: int,
-        face_pts: Sequence[int],
-        face_corners: Sequence[int],
-    ) -> tuple[list[list[_ClipVertex]], list[tuple[int, int]]]:
+    def _build_ring(self, face_pts: Sequence[int], face_corners: Sequence[int]) -> list[_ClipVertex]:
         ring: list[_ClipVertex] = []
         n_verts = len(face_pts)
         for idx in range(n_verts):
@@ -271,23 +256,95 @@ class _PlaneClipper:
                 w_u = (1.0 - t_pos_to_neg) if su > 0 else t_pos_to_neg
                 out_mid, mid_pos = self._cut_point(u, v, w_u, 1.0 - w_u)
                 ring.append(_ClipVertex(out_mid, ((cu, w_u), (cv, 1.0 - w_u)), mid_pos, 0))
+        return ring
+
+    def _split_single_chain(
+        self,
+        face_pts: Sequence[int],
+        face_corners: Sequence[int],
+    ) -> tuple[list[list[_ClipVertex]], list[tuple[int, int]]]:
+        ring = self._build_ring(face_pts, face_corners)
+        m = len(ring)
+        kept_edge = [ring[i].side > 0 or ring[(i + 1) % m].side > 0 for i in range(m)]
+        return _single_chain_piece(_collect_kept_chains(ring, kept_edge)[0])
+
+    def _clip_triangle(
+        self,
+        tri_pts: tuple[int, int, int],
+        tri_corners: tuple[int, int, int],
+    ) -> tuple[list[list[_ClipVertex]], list[tuple[int, int]]]:
+        t_sides = [int(self.side[v]) for v in tri_pts]
+        if min(t_sides) >= 0:
+            kept = [
+                _ClipVertex(self._kept_point(v), ((c, 1.0),), self.positions[v], s)
+                for v, c, s in zip(tri_pts, tri_corners, t_sides, strict=True)
+            ]
+            return [kept], []
+        if max(t_sides) <= 0:
+            for idx in range(TRIANGLE):
+                u, v = tri_pts[idx], tri_pts[(idx + 1) % TRIANGLE]
+                if self.side[u] == 0 and self.side[v] == 0:
+                    self._note_discarded_plane_edge(u, v)
+            return [], []
+        return self._split_single_chain(tri_pts, tri_corners)
+
+    def _split_fan(
+        self,
+        face_pts: Sequence[int],
+        face_corners: Sequence[int],
+    ) -> tuple[list[list[_ClipVertex]], list[tuple[int, int]]]:
+        # Follow Kata's own fan triangulation (`packing.triangles`) so +normal and -normal halves partition the face.
+        pieces: list[list[_ClipVertex]] = []
+        cut_edges: list[tuple[int, int]] = []
+        for k in range(1, len(face_pts) - 1):
+            tri_pieces, tri_cuts = self._clip_triangle(
+                (face_pts[0], face_pts[k], face_pts[k + 1]),
+                (face_corners[0], face_corners[k], face_corners[k + 1]),
+            )
+            pieces.extend(tri_pieces)
+            cut_edges.extend(tri_cuts)
+        return pieces, cut_edges
+
+    def _split_polygon(
+        self,
+        f_idx: int,
+        face_pts: Sequence[int],
+        face_corners: Sequence[int],
+    ) -> tuple[list[list[_ClipVertex]], list[tuple[int, int]]]:
+        n_verts = len(face_pts)
+        if n_verts == TRIANGLE:
+            return self._split_single_chain(face_pts, face_corners)
+
+        nonzero = [int(self.side[v]) for v in face_pts if self.side[v] != 0]
+        transitions = sum(nonzero[i] != nonzero[(i + 1) % len(nonzero)] for i in range(len(nonzero)))
+        has_on_plane_edge = any(
+            self.side[face_pts[i]] == 0 and self.side[face_pts[(i + 1) % n_verts]] == 0 for i in range(n_verts)
+        )
+        if transitions == _SINGLE_CUT_TRANSITIONS and not has_on_plane_edge:
+            return self._split_single_chain(face_pts, face_corners)
 
         pts = self.positions[list(face_pts)]
         rel = pts - pts.mean(axis=0)
+        radius = float(np.linalg.norm(rel, axis=1).max())
         face_n = np.cross(rel, np.roll(rel, -1, axis=0)).sum(axis=0)
+        face_n_len = float(np.linalg.norm(face_n))
+        is_nondeg = radius > 0.0 and face_n_len > _ZERO_EPS * radius * radius
+        is_planar = is_nondeg and float(np.max(np.abs(rel @ (face_n / face_n_len)))) <= _PLANE_EPS * radius
         along = np.cross(self.normal, face_n)
         along_len = float(np.linalg.norm(along))
-        if along_len <= _ZERO_EPS:
-            message = f"cannot split degenerate face {int(self.old_face_ids[f_idx])} with plane"
-            raise ValueError(message)
-        along /= along_len
+        has_along = is_nondeg and along_len > _ZERO_EPS * face_n_len
 
+        if (transitions > _SINGLE_CUT_TRANSITIONS and not is_planar) or not has_along:
+            return self._split_fan(face_pts, face_corners)
+
+        along /= along_len
+        ring = self._build_ring(face_pts, face_corners)
         m = len(ring)
         kept_edge = [_edge_kept(ring[i], ring[(i + 1) % m], along) for i in range(m)]
         for idx in range(n_verts):
             u, v = face_pts[idx], face_pts[(idx + 1) % n_verts]
             on_plane = self.side[u] == 0 and self.side[v] == 0
-            if on_plane and float((self.positions[v] - self.positions[u]) @ along) <= _ZERO_EPS:
+            if on_plane and float((self.positions[v] - self.positions[u]) @ along) <= 0.0:
                 self._note_discarded_plane_edge(u, v)
 
         return _stitch_chains(_collect_kept_chains(ring, kept_edge), along, int(self.old_face_ids[f_idx]))
@@ -413,7 +470,10 @@ class _PlaneClipper:
         return PlaneClipResult(stencil, cut_edges, new_point_ids, origins_report, report)
 
 
-def clip_mesh_by_plane(tables: MeshTables, plane: Mapping[str, Any]) -> PlaneClipResult:
+def clip_mesh_by_plane(
+    tables: MeshTables,
+    origin: NDArray[np.float64],
+    normal: NDArray[np.float64],
+) -> PlaneClipResult:
     """Clip a polygon mesh to the half-space `(p - origin) · normal >= 0`, returning a `transfer.apply` stencil."""
-    origin, normal = parse_cut_plane(plane)
     return _PlaneClipper(tables, origin, normal).run()

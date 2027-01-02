@@ -93,11 +93,7 @@ def _select(values: Mapping[str, Any], measure: Choice, limit: Choice) -> kata.G
 def _cut(g: kata.Geometry, height: float, *, above: bool) -> kata.Geometry:
     """Cut the triangles level at `height`. The new rim stays open."""
     plane = {"origin": [0.0, float(np.float32(height)), 0.0], "normal": [0.0, 1.0 if above else -1.0, 0.0]}
-    try:
-        cut, _ = mesh.extract_faces(g, plane=plane)
-    except ValueError as error:
-        message = "The limb cut left no faces"
-        raise ValueError(message) from error
+    cut, _ = mesh.extract_faces(g, plane=plane)
     tri_faces = packing.triangle_faces(cut)
     regions = {k: v[tri_faces] for k, v in cut.face.items() if k.startswith("region/")}
     state = np.where(regions["region/measure"], MEASURE, np.where(regions["region/limit"], LIMIT, MISSING)).astype(
