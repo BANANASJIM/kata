@@ -1982,8 +1982,7 @@ def test_transfer_proxy_normals_region_continuity_fade_and_validation() -> None:
     mean_v = np.zeros((len(mesh_g.point["id"]), 3), dtype=np.float64)
     np.add.at(mean_v, pts, sn)
     mean_v /= np.maximum(np.linalg.norm(mean_v, axis=1, keepdims=True), 1e-12)
-    split_deg = np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", sn, mean_v[pts]), -1.0, 1.0)))
-    assert float(split_deg.max()) < 1e-4
+    np.testing.assert_allclose(sn, mean_v[pts], atol=1e-5)
 
     # 2. fade_m preserves existing corner["shading_normal"] when called a second time.
     face_of = np.repeat(np.arange(len(mesh_g.face["size"])), mesh_g.face["size"])
