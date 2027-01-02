@@ -19,6 +19,7 @@ from kata.core.arguments import (
     PositiveInt,
     Range,
     UnitInterval,
+    Vec3,
 )
 from kata.core.value import Data, Geometry, Skeleton, require_geometry
 from kata.geometry import inspection, transfer
@@ -1160,20 +1161,18 @@ def _piece_rows(geometry: Geometry, *, split_seams: bool) -> tuple[list[list[int
 
 
 @query(id="pieces")
-def pieces(
-    geometry: Geometry, *, split_seams: bool = False, toward: Sequence[Finite] | None = None
-) -> list[dict[str, Any]]:
-    """List the loose pieces of a mesh (connected components), the largest first.
+def pieces(geometry: Geometry, *, split_seams: bool = False, toward: Vec3 | None = None) -> list[dict[str, Any]]:
+    """List loose mesh pieces (connected components) and compare projected areas on a double wall.
 
     Each entry gives its zero-based `piece` number, counts of `faces` and point rows (`points`), and the
-    bounding box `min_m` and `max_m` in metres. Equal counts are ordered by first point row. Faces meet at
+    bounding box `min_m` and `max_m` in metres. Order is by descending face count, then first point row. Faces meet at
     a shared point or equal position. Use `split_seams=True` to count only shared point rows, keeping splits
     such as those at UV seams. A seam flag alone does not cut a mesh. Loose points and edges are ignored.
 
     Give `toward` as the direction from the mesh to the viewer to compare sheets by size and winding.
     This adds `area_m2` (surface area) and `front_m2` and `back_m2` (orthographic projected area facing
     toward and away from the viewer). Each fan triangle counts separately, including hidden surfaces.
-    Stored shading normals have no effect. Closed solids can have equal front and back areas.
+    Stored shading normals have no effect. Open wraps and closed shells can have equal front and back areas.
 
     Pass the numbers to `mesh.extract_faces(pieces=...)` on the same mesh with the same `split_seams` setting.
     They can change when the mesh changes.
