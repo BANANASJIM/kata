@@ -226,7 +226,7 @@ def _collect_parts(
 
 
 def _report_pose_drivers(values: Mapping[str, Value], manifest: list[dict[str, Any]], why: str) -> None:
-    """Name the pose drivers outside the slot `drivers`, which no file takes, and what no longer moves by itself."""
+    """Name the pose drivers outside the slot `drivers` omitted by formats without pose-driver storage."""
     for slot, held in values.items():
         if slot == "drivers" or not isinstance(held, Data) or not isinstance(held.value, Mapping):
             continue
