@@ -21,12 +21,16 @@ def _walk_line(edges: np.ndarray, mask: np.ndarray, p: np.ndarray, label: str) -
         adj.setdefault(a, []).append(b)
         adj.setdefault(b, []).append(a)
     tips = [v for v, nbrs in adj.items() if len(nbrs) == 1]
-    if len(tips) != 2:
+    if len(tips) != 2 or any(len(nbrs) > 2 for nbrs in adj.values()):
         message = f"head.static_clearance expects {label} to be a single open line"
         raise ValueError(message)
     line = [max(tips, key=lambda v: float(p[v, 1]))]
     while len(line) < len(adj):
-        line.append(next(v for v in adj[line[-1]] if len(line) < 2 or v != line[-2]))
+        nxt = [v for v in adj[line[-1]] if len(line) < 2 or v != line[-2]]
+        if not nxt:
+            message = f"head.static_clearance expects {label} to be a single open line"
+            raise ValueError(message)
+        line.append(nxt[0])
     return line
 
 
@@ -61,7 +65,7 @@ def _ear_grid(quads: np.ndarray, col0: list[int]) -> np.ndarray:
     return np.array(cols, dtype=int).T
 
 
-def _ears(cage: Geometry, p: np.ndarray, quads: np.ndarray, ends: np.ndarray, side: int) -> None:
+def _ears(cage: Geometry, p: np.ndarray, quads: np.ndarray, ends: np.ndarray, side: int, scale: float) -> None:
     tag = "L" if side == 1 else "R"
     col0 = _walk_line(ends, _require(cage.edge, f"region/ear_back.{tag}", "edge"), p, f"region/ear_back.{tag}")
     back_quads = quads[_require(cage.face, f"region/ear_back.{tag}", "face")]
@@ -84,11 +88,14 @@ def _ears(cage: Geometry, p: np.ndarray, quads: np.ndarray, ends: np.ndarray, si
     mastoid = np.array(mastoid_rows, dtype=int)
 
     rows, cols = grid.shape
+    if rows < 3 or cols < 3:
+        message = "head.static_clearance expects ear_back quads to form a regular grid"
+        raise ValueError(message)
     b = p[grid].copy()
     # Keep clearance at both attachments. Make the crease run out at the ends.
     u = np.linspace(-1, 1, rows)[:, None]
     width = np.linalg.norm(b[:, -1] - b[:, 0], axis=1)[:, None]
-    retreat = np.clip(width, 0.010, 0.022) * (0.028 + 0.060 * u * u)
+    retreat = np.clip(width, 0.010 * scale, 0.022 * scale) * (0.028 + 0.060 * u * u)
     b[:, 0] += retreat * [-side, 0, -0.78]
     p[mastoid] += retreat * [-0.68 * side, 0, 0]
     # Resolve the unequal spacing across the wall. The outer rim is fixed and
@@ -145,7 +152,7 @@ def clearance(cage: Geometry) -> tuple[Geometry, dict[str, Any]]:
     p[inside, 2] += roll * (0.0090 + 0.0030 * top) * scale
     p[inside, 1] -= 0.0072 * roll * top * scale
     for side in (1, -1):
-        _ears(cage, p, q, ends, side)
+        _ears(cage, p, q, ends, side, scale)
     travel = np.linalg.norm(p - cage.point["position"], axis=1)
     return cage.replace(point={"position": p.astype("f")}), {
         "mouth_max_m": float(travel[inside].max()),

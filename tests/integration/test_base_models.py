@@ -72,10 +72,12 @@ def test_head_static_clearance_is_invariant_to_translation_scale_and_point_ids(t
     np.testing.assert_allclose(out_shifted - shift, out_origin, atol=1e-5)
     assert rep_shifted["mouth_max_m"] == pytest.approx(rep_origin["mouth_max_m"], abs=1e-5)
 
-    factor = 1.25
-    scaled = cage.replace(point={"position": cage.point["position"] * factor})
-    _, rep_scaled = run(scaled, "scaled")
-    assert rep_scaled["mouth_max_m"] == pytest.approx(rep_origin["mouth_max_m"] * factor, rel=0.05)
+    for factor in (0.5, 1.25):
+        scaled = cage.replace(point={"position": cage.point["position"] * factor})
+        out_scaled, rep_scaled = run(scaled, f"scaled_{factor}")
+        np.testing.assert_allclose(out_scaled / factor, out_origin, atol=1e-5)
+        assert rep_scaled["mouth_max_m"] == pytest.approx(rep_origin["mouth_max_m"] * factor, rel=1e-4)
+        assert rep_scaled["ear_max_m"] == pytest.approx(rep_origin["ear_max_m"] * factor, rel=1e-4)
 
     renumbered = cage.replace(point={"id": cage.point["id"] + np.uint64(900_000)})
     out_renumbered, _ = run(renumbered, "renumbered")
