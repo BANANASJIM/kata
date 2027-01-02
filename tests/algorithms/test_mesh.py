@@ -11,7 +11,7 @@ import pytest
 from numpy.typing import ArrayLike, NDArray
 
 import kata
-from kata.algorithms import mesh, rig, shading, shape, skin, surface
+from kata.algorithms import mesh, rig, shading, shape, skin, surface, topology
 from kata.core import packing
 from kata.core.algorithm import QUERIES, TABLE, registered
 from kata.core.value import digest as value_digest
@@ -91,7 +91,6 @@ def test_only_geometry_modifying_ops_are_registered_algorithms() -> None:
         "vertex_normals",
         "boundary_loops",
         "intersecting_faces",
-        "intersecting_faces_diff",
         "intersecting_pairs",
         "ray_hits",
         "seam_check",
@@ -797,87 +796,36 @@ def test_seam_check_subd_corner_sharpness_tiny_uv_and_non_manifold() -> None:
         mesh.seam_check(iso_a, small_b, loop_a=[14, 15, 16, 99])
 
 
-def test_intersecting_faces_diff_self_and_cross_with_quads() -> None:
-    # Self-intersection over 4 quad faces (each triangulated into 2 tris).
-    q_base = _quad_plane("y", 0.0, span=2.0)
-    q_keep = _quad_plane("x", -0.5, span=1.0)
-    q_hit_pos = _quad_plane("x", 0.5, span=1.0)
-    q_clear = [[0.5, 2.0, -1.0], [0.5, 4.0, -1.0], [0.5, 4.0, 1.0], [0.5, 2.0, 1.0]]
-    quad_corners = np.arange(16, dtype=np.uint32).reshape(4, 4)
-
-    before_self = kata.Geometry.polygons(
-        [*q_base, *q_keep, *q_hit_pos, *q_clear], quad_corners, 4, face_ids=[100, 200, 300, 400]
+def test_what_an_edit_introduced_goes_by_face_id() -> None:
+    base = _quad_plane("y", 0.0, span=2.0)
+    left, right = (_quad_plane("x", x, span=1.0) for x in (-0.5, 0.5))
+    above = [[0.5, 2.0, -1.0], [0.5, 4.0, -1.0], [0.5, 4.0, 1.0], [0.5, 2.0, 1.0]]
+    corners = np.arange(16, dtype=np.uint32).reshape(4, 4)
+    before, after = (
+        kata.Geometry.polygons([*base, *left, *third, *fourth], corners, 4, face_ids=[100, 200, 300, 400])
+        for third, fourth in ((right, above), (above, right))
     )
-    after_self = kata.Geometry.polygons(
-        [*q_base, *q_keep, *q_clear, *q_hit_pos], quad_corners, 4, face_ids=[100, 200, 300, 400]
-    )
-    self_diff = mesh.intersecting_faces_diff(before_self, after_self)
-    assert self_diff["crossing"] == {
+    assert mesh.intersecting_faces(before)["crossing"].tolist() == [[100, 200], [100, 300]]
+    assert topology.cage_topology(after, start=before)["changes"]["crossing"] == {
         "introduced": [[100, 400]],
         "resolved": [[100, 300]],
         "inherited": [[100, 200]],
     }
-    assert self_diff["touching"] == {"introduced": [], "resolved": [], "inherited": []}
-    assert self_diff["introduced_face_ids"] == {"a": [100, 400]}
-
-    # Cross-mesh diff with quads.
-    mesh_a = kata.Geometry.polygons(q_base, [0, 1, 2, 3], 4, face_ids=[10])
-    tri_quads = np.arange(12, dtype=np.uint32).reshape(3, 4)
-    before_b = kata.Geometry.polygons([*q_keep, *q_hit_pos, *q_clear], tri_quads, 4, face_ids=[50, 60, 70])
-    after_b = kata.Geometry.polygons([*q_keep, *q_clear, *q_hit_pos], tri_quads, 4, face_ids=[50, 60, 70])
-    cross_diff = mesh.intersecting_faces_diff(mesh_a, mesh_a, before_b, after_b)
-    assert cross_diff["crossing"] == {
-        "introduced": [[10, 70]],
-        "resolved": [[10, 60]],
-        "inherited": [[10, 50]],
-    }
-    assert cross_diff["introduced_face_ids"] == {"a": [10], "b": [70]}
-
-    # Touching-only introduction with touch threshold.
-    flat = [[-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 0.0, 1.0]]
-    disjoint = kata.Geometry.polygons([*flat, [-0.5, 0.5, -0.2], [0.5, 0.5, -0.2], [0.0, 0.5, 0.3]], [0, 1, 2, 3, 4, 5])
-    shallow = kata.Geometry.polygons(
-        [*flat, [-0.5, -0.001, -0.2], [0.5, 0.001, -0.2], [0.0, 0.001, 0.3]], [0, 1, 2, 3, 4, 5]
-    )
-    touch_diff = mesh.intersecting_faces_diff(disjoint, shallow, touch=0.002)
-    assert touch_diff["crossing"]["introduced"] == []
-    assert touch_diff["touching"]["introduced"] == [[0, 1]]
-    assert touch_diff["introduced_face_ids"] == {"a": [0, 1]}
-
-    with pytest.raises(ValueError, match="before_b and after_b"):
-        mesh.intersecting_faces_diff(mesh_a, mesh_a, before_b)
 
 
-def test_intersecting_faces_diff_quad_crossing_excludes_touching() -> None:
+def test_a_pair_of_quads_that_crosses_is_not_among_those_that_touch() -> None:
     quad_a = kata.Geometry.polygons(
         [[-2.0, 0.0, -2.0], [2.0, 0.0, -2.0], [2.0, 0.0, 2.0], [-2.0, 0.0, 2.0]],
         [0, 1, 2, 3],
         4,
         face_ids=[10],
     )
-    clear_pts = [[-1.0, 2.0, -1.0], [1.0, 2.0, -1.0], [1.0, 2.0, 1.0], [-1.0, 2.0, 1.0]]
-    mixed_pts = [[-1.0, 0.5, -1.0], [1.0, -0.5, -1.0], [1.0, 0.5, 1.0], [-1.0, -0.001, 1.0]]
-    clear_b = kata.Geometry.polygons(clear_pts, [0, 1, 2, 3], 4, face_ids=[20])
-    mixed_b = kata.Geometry.polygons(mixed_pts, [0, 1, 2, 3], 4, face_ids=[20])
-
-    raw = mesh.intersecting_faces(quad_a, mixed_b, touch=0.01)
+    mixed = [[-1.0, 0.5, -1.0], [1.0, -0.5, -1.0], [1.0, 0.5, 1.0], [-1.0, -0.001, 1.0]]
+    quad_b = kata.Geometry.polygons(mixed, [0, 1, 2, 3], 4, face_ids=[20])
+    found = mesh.intersecting_faces(quad_a, quad_b, touch=0.01)
     # One pair of triangles crosses and another touches; both are of these two faces.
-    assert raw["crossing"].tolist() == [[10, 20]]
-    assert raw["touching"].tolist() == []
-
-    cross_diff = mesh.intersecting_faces_diff(quad_a, quad_a, clear_b, mixed_b, touch=0.01)
-    assert cross_diff["crossing"] == {"introduced": [[10, 20]], "resolved": [], "inherited": []}
-    assert cross_diff["touching"] == {"introduced": [], "resolved": [], "inherited": []}
-    assert cross_diff["introduced_face_ids"] == {"a": [10], "b": [20]}
-
-    quad_corners = np.arange(8, dtype=np.uint32).reshape(2, 4)
-    base_pts = quad_a.point["position"].tolist()
-    before_self = kata.Geometry.polygons([*base_pts, *clear_pts], quad_corners, 4, face_ids=[10, 20])
-    after_self = kata.Geometry.polygons([*base_pts, *mixed_pts], quad_corners, 4, face_ids=[10, 20])
-    self_diff = mesh.intersecting_faces_diff(before_self, after_self, touch=0.01)
-    assert self_diff["crossing"] == {"introduced": [[10, 20]], "resolved": [], "inherited": []}
-    assert self_diff["touching"] == {"introduced": [], "resolved": [], "inherited": []}
-    assert self_diff["introduced_face_ids"] == {"a": [10, 20]}
+    assert found["crossing"].tolist() == [[10, 20]]
+    assert found["touching"].tolist() == []
 
 
 def test_cap_holes_closes_quad_cylinder_with_outward_winding_and_attrs(tmp_path: Path) -> None:

@@ -366,19 +366,30 @@ def _has_slot_read(given: Any) -> bool:
     return False
 
 
-def _prepare_parameter(given: Any) -> Any:
+def _prepare_parameter(given: Any, label: str, *, reads: bool = False) -> Any:
+    """What a recipe stores of a parameter. `reads` says that the entries of this mapping may also be slot reads."""
     if isinstance(given, asset.Asset):
         return given.ref
+    if isinstance(given, (At, Live, *value.KINDS.values())):
+        kind = type(given).__name__
+        if reads:
+            message = (
+                f"{label} takes At, Live or Asset, not {kind}: a recipe names the slot that holds a value, "
+                "as kata.Live('slot')"
+            )
+        else:
+            message = f"{label} is kept in the recipe as plain data or an Asset, and cannot be {kind}"
+        raise Refused(message)
     if isinstance(given, Mapping):
         out: dict[str, Any] = {}
         for key, item in given.items():
             if not isinstance(key, str):
                 message = f"step parameter mapping keys must be str, got {type(key).__name__} ({key!r})"
                 raise Refused(message)
-            out[key] = _prepare_parameter(item)
+            out[key] = _prepare_parameter(item, f"{label}[{key!r}]", reads=reads and not isinstance(item, Mapping))
         return out
     if isinstance(given, (list, tuple)):
-        return [_prepare_parameter(item) for item in given]
+        return [_prepare_parameter(item, f"{label}[{index}]") for index, item in enumerate(given)]
     return given
 
 
@@ -612,9 +623,9 @@ class Character:
         names = (wanted, *(f"{wanted}.{count}" for count in range(2, len(used) + 3)))
         return next(name for name in names if name not in used)
 
-    def _parameter(self, given: Any) -> Any:
+    def _parameter(self, given: Any, label: str = "a parameter", *, reads: bool = False) -> Any:
         try:
-            return self.store.intern(_prepare_parameter(given))
+            return self.store.intern(_prepare_parameter(given, label, reads=reads))
         except RecursionError as error:
             message = "step parameters must not be cyclic or too deeply nested"
             raise Refused(message) from error
@@ -625,6 +636,7 @@ class Character:
         writes: Mapping[str, str],
         arguments: Mapping[str, Any],
         *,
+        step: str,
         written: set[str] | None = None,
     ) -> dict[str, Any]:
         """The fields of a step that say what it reads, from arguments given by parameter name."""
@@ -640,7 +652,9 @@ class Character:
             _validate_argument(found, name, given)
             taken = found.takes(name)
             if taken is None or _is_hybrid_parameter(found, name, given):
-                fields["parameters"][name] = self._parameter(_mapping_reads(found, fields, arguments, name))
+                label = f"step {step!r}: {found.id!r} input {name}"
+                plain = _mapping_reads(found, fields, arguments, name)
+                fields["parameters"][name] = self._parameter(plain, label, reads=name in found.mapping_inputs)
             elif isinstance(given, asset.Asset):
                 if found.takes_direct(name) is None and found.takes_sequence(name) is not None:
                     message = f"input {name!r} of {found.id!r} expects a sequence of slot reads or Assets"
@@ -698,8 +712,9 @@ class Character:
             raise Refused(message)
         _validate_note(note)
         mapped = {"value": writes} if isinstance(writes, str) else dict(writes)
+        step = self._id(id or found.id, taken=taken)
         return Step(
-            self._id(id or found.id, taken=taken),
+            step,
             found.id,
             found.version,
             found.sha256,
@@ -707,7 +722,7 @@ class Character:
             origin=found.origin,
             note=note,
             source=source,
-            **self._reads(found, mapped, arguments, written=written),
+            **self._reads(found, mapped, arguments, step=step, written=written),
         )
 
     def _spec_to_step(
@@ -1278,7 +1293,7 @@ class Character:
                         "revise updates plain parameters only"
                     )
                     raise Refused(message)
-        updates = {name: self._parameter(given) for name, given in parameters.items()}
+        updates = {name: self._parameter(given, f"step {id!r}: parameter {name}") for name, given in parameters.items()}
         return {**entry.parameters, **updates}
 
     def _changes_inside(self, used: Use, inner: str, updates: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:

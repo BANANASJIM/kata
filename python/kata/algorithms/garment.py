@@ -307,7 +307,8 @@ def garment_measure(
     """Check the fit of a garment: where the cloth is stretched or tight, crosses itself, or is in the body.
 
     Inspect strain and self crossings. Supply the pattern for panel and sewing metrics.
-    The body counts only if `contacts` names it, as `contacts=[{"part": "body"}], body=body`.
+    The body counts only if `contacts` names it, as `contacts=[{"part": "body"}], body=body`. A contact can also have
+    `region`, `side`, `clearance` and `reach`, as in `surface.surface_settle`.
     Face IDs, including the two incident faces in stack and thread worst pairs, work with mesh.locate.
     face_strain is the peak absolute principal stretch error in polygon order, relative to the flat cut for
     pattern panels or rest otherwise.

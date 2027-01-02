@@ -141,7 +141,7 @@ def test_full_contact_restarts_from_the_accepted_surface(steps: int | Literal["a
 @pytest.mark.parametrize(("stiffness", "steps"), [(1e6, 1), (1e7, 1), (1e6, 4), (1e6, "auto")])
 def test_attached_point_follows_the_returned_collider(stiffness: float, steps: int | Literal["auto"]) -> None:
     base, top, bodies = contact_pair(20.0)
-    start = simulate.soft_state(floor=Geometry.polygons(base - [0, 0.002, 0], [0, 1, 2]))
+    start = {"floor": Geometry.polygons(base - [0, 0.002, 0], [0, 1, 2])}
     load, tol = 0.1, 1e-5
     bodies["a"] = {"guide_n_m": 5.0, "density_kg_m2": 0.1, "loads_n": {0: [0, load, 0]}}
     bodies["b"] = {"guide_n_m": 10.0}

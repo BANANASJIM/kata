@@ -236,7 +236,7 @@ def test_stark_bending_restores_the_signed_fold_from_a_mirrored_start(faces: lis
             iterations=100,
             tolerance_n=1e-6,
             backend="stark",
-            start=simulate.soft_state(wing=start),
+            start={"wing": start},
             wing=wing,
         )
         assert report["progress"]["start"] == "given"
@@ -248,7 +248,7 @@ def test_stark_bending_restores_the_signed_fold_from_a_mirrored_start(faces: lis
 @pytest.mark.solver
 def test_spatial_bending_matches_uniform_and_free_signed_folds() -> None:
     wing = _wing([[0, 1, 2], [0, 3, 1]])
-    start = simulate.soft_state(wing=_mirrored_wing(wing))
+    start = {"wing": _mirrored_wing(wing)}
 
     def solve(stiffness: float, scale: list[float] | None) -> np.ndarray[Any, Any]:
         result, report = simulate.soft_solve(
@@ -275,7 +275,7 @@ def test_uipc_spatial_bending_recovers_mirrored_fold() -> None:
     if not _uipc_cuda_available():
         pytest.skip("CUDA unavailable")
     wing = _wing([[0, 1, 2], [0, 3, 1]]).replace(point={"bending_scale": [0, 2, 0, 0]})
-    start = simulate.soft_state(wing=_mirrored_wing(wing))
+    start = {"wing": _mirrored_wing(wing)}
     tips = []
     for backend in ("stark", "uipc"):
         result, report = simulate.soft_solve(
@@ -392,7 +392,7 @@ def test_soft_solve_refuses_invalid_bending_regions(regions: dict[str, float]) -
 @pytest.mark.solver
 def test_stark_bending_requires_an_invertible_panel_metric() -> None:
     wing = _wing([[0, 1, 2], [0, 3, 1]])
-    start = simulate.soft_state(wing=_mirrored_wing(wing))
+    start = {"wing": _mirrored_wing(wing)}
 
     def tip_z(inverse: list[float], stiffness: float) -> float:
         panels = [{"dm_inv": inverse, "area": 0.02}, {"dm_inv": [0.0, -5.0, 5.0, 0.0], "area": 0.02}]
@@ -604,19 +604,11 @@ def test_continue_multiple_bodies_from_their_own_results() -> None:
     pad = _pad()
     other = pad.replace(point={"position": pad.point["position"] + [0, 0, 0.2]})
     parts = {"a": simulate.soften(pad, material=SOLID), "b": simulate.soften(other, material=SOLID)}
-    vols = simulate.soft_volumes(
-        a=_pad_volume(parts["a"], subdivided=True, stretch=0.9),
-        b=_pad_volume(parts["b"], subdivided=True, stretch=0.9),
-    )
+    vols = {name: _pad_volume(part, subdivided=True, stretch=0.9) for name, part in parts.items()}
     bodies = {name: {"fixed": [0, 1, 2]} for name in parts}
     first, _ = simulate.soft_solve(bodies=bodies, volumes=vols, iterations=100, tolerance_n=1e-6, **parts)
-    state = simulate.soft_state(**first)
-    for name, result in first.items():
-        assert state.value["bodies"][name]["rest_digest"] == result.value["rest_digest"]
-        for key in ("position", "interior"):
-            np.testing.assert_array_equal(state.arrays[f"{name}/{key}"], result.arrays[key])
     second, report = simulate.soft_solve(
-        bodies=bodies, volumes=vols, iterations=100, tolerance_n=1e-6, start=state, audit_contacts=[["a", "b"]], **parts
+        bodies=bodies, volumes=vols, iterations=100, tolerance_n=1e-6, start=first, audit_contacts=[["a", "b"]], **parts
     )
     assert report["progress"]["start"] == "given"
     (entry,) = report["geometry"]["distances"]
@@ -628,9 +620,22 @@ def test_continue_multiple_bodies_from_their_own_results() -> None:
         assert second[name].value["peak_m"] < 1e-6 < first[name].value["peak_m"]
         np.testing.assert_allclose(second[name].arrays["interior"], first[name].arrays["interior"], atol=1e-6)
     with pytest.raises(ValueError, match="belongs to body"):
-        simulate.soft_state(a=first["b"])
-    with pytest.raises(TypeError, match="soft_state"):
-        simulate.soft_solve(bodies=bodies, volumes=vols, iterations=100, tolerance_n=1e-6, start=first, **parts)
+        simulate.soft_solve(
+            bodies=bodies, volumes=vols, iterations=100, tolerance_n=1e-6, start={"a": first["b"]}, **parts
+        )
+
+
+def test_several_volumes_go_by_name_and_say_what_is_wrong() -> None:
+    pad = simulate.soften(_pad(), material=SOLID)
+    vol = _pad_volume(pad)
+    for given, error, match in (
+        (vol, ValueError, r"volumes=\{name: volume\}.*\['a', 'b'\]"),
+        ({"a": vol, "b": "vol/b"}, TypeError, r"'b'.*kata\.Live"),
+        ({"a": vol, "b": Data({"kind": "other"})}, TypeError, "'b'.*tet_mesh"),
+        ({"a": vol, "c": vol}, ValueError, "unknown part 'c'"),
+    ):
+        with pytest.raises(error, match=match):
+            simulate.soft_solve(bodies={"a": {}, "b": {}}, volumes=given, iterations=1, tolerance_n=1e-6, a=pad, b=pad)
 
 
 @pytest.mark.solver
@@ -670,12 +675,10 @@ def test_audit_requires_faces_before_launch(monkeypatch: pytest.MonkeyPatch, tmp
 
 
 @pytest.mark.solver
-def test_soft_state_continues_recipe_slots(tmp_path: Path) -> None:
+def test_solve_continues_recipe_slots(tmp_path: Path) -> None:
     assert kata.spec("soft_solve")["inputs"]["start"]["type"] == ["Data"]
     assert kata.spec("soft_solve")["inputs"]["volumes"]["type"] == ["Data"]
     assert "Mapping" not in kata.spec("soft_solve")["signature"]
-    assert kata.spec("soft_state")["inputs"]["states"]["type"] == ["Data", "Geometry"]
-    assert kata.spec("soft_volumes")["inputs"]["volumes"]["type"] == ["Data"]
     lib = kata.Library(tmp_path / "library")
     pad = lib.add("pad", _pad(), kind="geometry", source="test", author="test", license="MIT")
     character = (
@@ -702,16 +705,21 @@ def test_soft_state_continues_recipe_slots(tmp_path: Path) -> None:
             fiber=[0, 0, 1],
             stretch=1.1,
         )
-        .apply(simulate.soft_volumes, "vols", id="vols", a="vol/a", b="vol/b")
     )
     bodies = {name: {"fixed": [0, 1, 2]} for name in ("a", "b")}
-    settings = {"bodies": bodies, "volumes": "vols", "iterations": 100, "tolerance_n": 1e-6, "a": "pad", "b": "pad"}
+    volumes = {name: kata.Live(f"vol/{name}") for name in bodies}
+    settings = {"bodies": bodies, "volumes": volumes, "iterations": 100, "tolerance_n": 1e-6, "a": "pad", "b": "pad"}
     slots = {"a": "first/a", "b": "first/b"}
     first = character.apply(simulate.soft_solve, slots, id="first", **settings)
-    bundled = first.apply(simulate.soft_state, "state", **slots)
-    kata.save(bundled, tmp_path / "saved")
+    kata.save(first, tmp_path / "saved")
     reopened = kata.open(tmp_path / "saved", lib)
-    second = reopened.apply(simulate.soft_solve, {"a": "next/a", "b": "next/b"}, id="next", start="state", **settings)
+    second = reopened.apply(
+        simulate.soft_solve,
+        {"a": "next/a", "b": "next/b"},
+        id="next",
+        start={name: kata.Live(slot) for name, slot in slots.items()},
+        **settings,
+    )
     for name, slot in slots.items():
         previous, current = first[slot], second[f"next/{name}"]
         assert isinstance(previous, Data)
@@ -1522,7 +1530,7 @@ def test_passive_muscle_shortening_continuation_and_uipc_stark_parity() -> None:
         value={"body": "muscle", "rest_digest": None},
         arrays={"position": bar_geo.point["position"], "interior": vol.arrays["interior_position"]},
     )
-    start_bundle = simulate.soft_state(muscle=bar_start_state, bone=bone_start_state)
+    starts = {"muscle": bar_start_state, "bone": bone_start_state}
 
     belly_mask = (surf_pts[:, 2] > 0.09) & (surf_pts[:, 2] < 0.11)
     tendon_mask = (surf_pts[:, 2] > 0.02) & (surf_pts[:, 2] < 0.03)
@@ -1555,7 +1563,7 @@ def test_passive_muscle_shortening_continuation_and_uipc_stark_parity() -> None:
             volumes=vol,
             contacts=[["muscle", "bone"]],
             pair_friction=[0.1],
-            start=start_bundle,
+            start=starts,
             backend=backend,
             continuation_steps=10,
             iterations=120,
@@ -2226,7 +2234,7 @@ def test_uipc_coupled_dual_lobe_membrane_self_contact_valley() -> None:
     zs = [0.0, 0.05]
     left_geo, left_vol = _hex_lobe_fixture([-0.085, -0.050, -0.015], ys, zs)
     right_geo, right_vol = _mirror_lobe_x(left_geo, left_vol)
-    vols = simulate.soft_volumes(left=left_vol, right=right_vol)
+    vols = {"left": left_vol, "right": right_vol}
 
     def lobe_id(gx: int, gy: int, gz: int) -> int:
         return (gz * 3 + gy) * 3 + gx

@@ -708,12 +708,16 @@ class Algorithm(_Registered):
         _check_keywords(self.signature, self.id, kwargs)
         arguments = dict(zip(self.signature.parameters, args, strict=False)) | kwargs
         for name, given in arguments.items():
-            if self.takes(name) and _is_result_pair(given):
-                message = (
-                    f"{self.id}: {name!r} is a pair, the result of a step and its report; give its first item, as in "
-                    "`result, report = step(...)`"
-                )
-                raise TypeError(message)
+            places = {repr(name): given} if self.takes(name) else {}
+            if name in self.mapping_inputs and isinstance(given, Mapping):
+                places |= {f"{name}[{key!r}]": item for key, item in given.items()}
+            for place, item in places.items():
+                if _is_result_pair(item):
+                    message = (
+                        f"{self.id}: {place} is a pair, the result of a step and its report; give its first item, as "
+                        "in `result, report = step(...)`"
+                    )
+                    raise TypeError(message)
         return _public_result(self.slot_results(self.invoke(*args, **kwargs), arguments, {}))
 
     def slot_results(self, result: Any, arguments: Mapping[str, Any], edits: Mapping[str, str]) -> Any:

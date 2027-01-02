@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -63,40 +63,88 @@ def test_hinge_refuses_invalid_topology_and_body() -> None:
 
 
 @pytest.mark.solver
-def test_direct_state_uses_current_positions_and_shared_rest_digest() -> None:
+def test_a_geometry_starts_a_solve_at_its_positions_with_the_same_rest() -> None:
     sheet = simulate.soften(_fold(), material=FILM)
     posed = sheet.replace(point={"position": sheet.point["position"] + [0, 0, 0.001]})
-    state = simulate.soft_state(sheet=posed, plate=_fold())
-    assert state.value["bodies"]["plate"] == {"body": "plate", "rest_digest": None}
-    np.testing.assert_array_equal(state.arrays["sheet/position"], posed.point["position"])
-    assert state.arrays["sheet/interior"].shape == (0, 3)
     solved, report = simulate.soft_solve(
         sheet=sheet,
         bodies={"sheet": {"fixed": IDS[:3]}},
-        start=simulate.soft_state(sheet=posed),
+        start={"sheet": posed},
         iterations=50,
         tolerance_n=1e-6,
     )
     assert not report["warnings"]
-    assert state.value["bodies"]["sheet"]["rest_digest"] == solved["sheet"].value["rest_digest"]
+    assert report["progress"]["start"] == "given"
+    np.testing.assert_allclose(solved["sheet"].arrays["position"][:3], sheet.point["position"][:3], atol=1e-6)
 
 
-def test_state_refuses_bad_types_counts_ids_and_nonfinite_positions() -> None:
-    for bad in [False, "bad", Data(value={}), None]:
-        with pytest.raises(TypeError, match="Geometry"):
-            simulate.soft_state(part=bad)
-    with pytest.raises(ValueError, match="finite"):
-        simulate.soft_state(part=_fold().replace(point={"position": np.full((4, 3), np.nan)}))
-    with pytest.raises(ValueError, match="shape"):
-        simulate.soft_state(part=_fold().replace(point={"position": np.zeros((3, 3))}))
-    for geo in [Geometry.polygons(np.eye(3), [0, 1, 2]), _fold().replace(point={"id": np.arange(4)})]:
-        with pytest.raises(ValueError, match=r"shape|point IDs"):
+@pytest.mark.solver
+def test_a_geometry_with_another_rest_warns_that_the_part_is_reshaped() -> None:
+    sheet = simulate.soften(_fold(), material=FILM)
+    smaller = sheet.replace(point={"rest": sheet.point["rest"] * 0.99})
+    _, report = simulate.soft_solve(
+        sheet=sheet, bodies={"sheet": {"fixed": IDS[:3]}}, start={"sheet": smaller}, iterations=50, tolerance_n=1e-6
+    )
+    assert any("sheet: the rest shape changed" in warning for warning in report["warnings"])
+
+
+def test_start_and_volumes_say_what_they_take() -> None:
+    sheet = _fold()
+    solid = simulate.soften(_fold(), material={"kind": "solid", "mu_pa": 800, "kappa_pa": 2400})
+    settings: dict[str, Any] = {"bodies": {"sheet": {}}, "iterations": 10, "tolerance_n": 1e-5}
+    result: tuple[Any, Any] = ({"sheet": Data({"body": "sheet", "rest_digest": None})}, {})
+    cases: list[tuple[dict[str, Any], str]] = [
+        ({"start": sheet}, r"start must be .*start=\{'body': \.\.\.\}, got Geometry"),
+        ({"start": "first/sheet"}, r"start must be .*got 'first/sheet'.*kata\.Live"),
+        ({"start": [sheet]}, "start must be .*got list"),
+        ({"start": result}, "'start' is a pair.*give its first item"),
+        ({"start": {"sheet": (sheet, {})}}, r"start\['sheet'\] is a pair.*give its first item"),
+        ({"volumes": sheet}, r"volumes must be .*tet_mesh.*volumes=\{'body': \.\.\.\}, got Geometry"),
+        ({"volumes": "tets"}, r"volumes must be .*got 'tets'.*kata\.Live"),
+        ({"volumes": [Data()]}, "volumes must be .*got list"),
+        ({"volumes": {"sheet": (Data(), {})}}, r"volumes\['sheet'\] is a pair.*give its first item"),
+    ]
+    for given, match in cases:
+        with pytest.raises(TypeError, match=match):
+            simulate.soft_solve(sheet=solid if "volumes" in given else sheet, **settings, **given)
+
+
+def test_a_recipe_refuses_a_value_inside_a_parameter(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path)
+    fold = lib.add("fold", _fold(), kind="geometry", author="test", source="test", license="MIT")
+    c = kata.Character(lib).apply(source.load, "sheet", value=fold)
+    settings: dict[str, Any] = {"bodies": {"sheet": {}}, "iterations": 10, "tolerance_n": 1e-5, "sheet": "sheet"}
+    reads = r"step 'solve': 'soft_solve' input {}\['sheet'\] takes At, Live or Asset, not {}.*kata\.Live"
+    plain = r"step 'solve': 'soft_solve' input {} is kept in the recipe as plain data.* cannot be {}"
+    cases: list[tuple[dict[str, Any], str]] = [
+        ({"start": {"sheet": c["sheet"]}}, reads.format("start", "Geometry")),
+        ({"volumes": {"sheet": Data()}}, reads.format("volumes", "Data")),
+        ({"bodies": {"sheet": Data({})}}, reads.format("bodies", "Data")),
+        ({"bodies": {"sheet": {"goal": Live("sheet")}}}, plain.format(r"bodies\['sheet'\]\['goal'\]", "Live")),
+        ({"bodies": {"sheet": {"goal": [Data()]}}}, plain.format(r"bodies\['sheet'\]\['goal'\]\[0\]", "Data")),
+    ]
+    for given, match in cases:
+        with pytest.raises(kata.Refused, match=match):
+            c.apply(simulate.soft_solve, "solved", id="solve", **(settings | given))
+    moved = c.apply(shape.offset, "sheet", id="nudge", ids=[IDS[0]], delta=[0, 0, 0.1])
+    with pytest.raises(kata.Refused, match=r"step 'nudge': parameter ids\[0\] is kept .* cannot be Geometry"):
+        moved.revise("nudge", ids=[c["sheet"]])
+
+
+def test_start_refuses_bad_types_counts_ids_and_nonfinite_positions() -> None:
+    nowhere = _fold().replace(point={"position": np.full((4, 3), np.nan)})
+    short = _fold().replace(point={"position": np.zeros((3, 3))})
+    fewer = Geometry.polygons(np.eye(3), [0, 1, 2])
+    renamed = _fold().replace(point={"id": np.arange(4)})
+    cases: list[tuple[Any, type[Exception], str]] = [
+        *((bad, TypeError, "Geometry") for bad in (False, "bad", Data(value={}), None)),
+        (nowhere, ValueError, "finite"),
+        *((bad, ValueError, r"shape|point IDs") for bad in (short, fewer, renamed)),
+    ]
+    for given, error, match in cases:
+        with pytest.raises(error, match=match):
             simulate.soft_solve(
-                sheet=_fold(),
-                bodies={"sheet": {}},
-                start=simulate.soft_state(sheet=geo),
-                iterations=10,
-                tolerance_n=1e-5,
+                sheet=_fold(), bodies={"sheet": {}}, start={"sheet": given}, iterations=10, tolerance_n=1e-5
             )
 
 
@@ -115,7 +163,6 @@ def test_revise_live_obstacle_hinges_and_named_targets(tmp_path: Path) -> None:
         kata.Character(lib)
         .apply(source.load, "input", value=asset)
         .apply(shape.transform, "plate/rest", geometry="input", id="rest", matrix=_translate(0.01))
-        .apply(simulate.soft_state, "initial", id="initial", plate=Live("plate/rest"))
         .apply(simulate.soften, "sheet", geometry="input", material=FILM)
         .apply(shape.transform, "goal", geometry="input", id="move", matrix=_translate(0.003))
         .apply(
@@ -129,7 +176,7 @@ def test_revise_live_obstacle_hinges_and_named_targets(tmp_path: Path) -> None:
             sheet="sheet",
             plate="input",
             goal=Live("goal"),
-            start=Live("initial"),
+            start={"plate": Live("plate/rest")},
             iterations=100,
             tolerance_n=1e-6,
             backend="stark",
@@ -148,7 +195,7 @@ def test_revise_live_obstacle_hinges_and_named_targets(tmp_path: Path) -> None:
     assert cfg.value["hinges"][0]["rest_angle"] == pytest.approx(-math.atan(2))
     np.testing.assert_allclose(after.arrays["position"][:3, 2], 0.008, atol=1e-6)
     next_pose = revised.revise("rest", matrix=_translate(0.02))
-    assert {"initial", "solve"} <= set(next_pose.receipt.recomputed)
+    assert {"rest", "solve"} <= set(next_pose.receipt.recomputed)
     obstacle = next_pose["obstacle"]
     assert isinstance(obstacle, Data)
     assert obstacle.value["peak_m"] == pytest.approx(0.02)
