@@ -52,6 +52,15 @@ def _triangles_and_faces(geometry: Geometry) -> tuple[NDArray[Any], NDArray[np.i
     return packing.triangles(geometry), packing.triangle_faces(geometry)
 
 
+def _require_face_mesh(geometry: Geometry, tool: str, *, allow_empty: bool = False) -> None:
+    if "size" not in geometry.face or "point" not in geometry.corner:
+        message = f"{tool} needs a geometry with faces (got a faceless curve or point cloud)"
+        raise ValueError(message)
+    if not allow_empty and len(geometry.face["size"]) == 0:
+        message = f"{tool} needs a geometry with at least one face"
+        raise ValueError(message)
+
+
 def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
     return mesh_seam.SeamMesh(
         geometry.point,
@@ -104,9 +113,12 @@ def weld(geometry: Geometry, *, grid_m: Positive | None = None) -> tuple[Geometr
     first = native.position_remap(points) if grid_m is None else mesh_topology.grid_remap(points, grid_m)
     changes, differing, n_kept = mesh_topology.weld_tables(transfer.tables(geometry), first)
     out = geometry.replace(**changes)
-    tri = packing.triangles(out)
-    collapsed = (tri[:, 0] == tri[:, 1]) | (tri[:, 1] == tri[:, 2]) | (tri[:, 2] == tri[:, 0])
-    ids = np.unique(inspection.triangle_face_ids(out)[collapsed]).tolist() if collapsed.any() else []
+    if packing.has_faces(out):
+        tri = packing.triangles(out)
+        collapsed = (tri[:, 0] == tri[:, 1]) | (tri[:, 1] == tri[:, 2]) | (tri[:, 2] == tri[:, 0])
+        ids = np.unique(inspection.triangle_face_ids(out)[collapsed]).tolist() if collapsed.any() else []
+    else:
+        ids = []
     return out, {
         "vertices": [len(first), n_kept],
         "differing": differing,
@@ -133,6 +145,9 @@ def flip_caps(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
     >>> report["finished"], report["hinge_faults"]
     (True, 0)
     """
+    _require_face_mesh(geometry, "flip_caps", allow_empty=True)
+    if len(geometry.face["size"]) == 0:
+        return geometry, {"caps": [], "flips": [], "kept": [], "finished": True, "faces": [], "hinge_faults": 0}
     if (geometry.face["size"] != TRIANGLE).any():
         message = "flip_caps needs a triangle geometry"
         raise ValueError(message)
@@ -204,6 +219,7 @@ def vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
 
     See also: `shading.recompute_normals`, `shading.transfer_proxy_normals`, `shading.outline_normals`.
     """
+    _require_face_mesh(geometry, "vertex_normals", allow_empty=True)
     return _vertex_normals(geometry)
 
 
@@ -225,6 +241,9 @@ def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint64]]:
     >>> [loop.tolist() for loop in boundary_loops(g)]
     [[70, 80, 90]]
     """
+    _require_face_mesh(geometry, "boundary_loops", allow_empty=True)
+    if len(geometry.face["size"]) == 0:
+        return []
     loops = native.boundary_loops(geometry.point["position"], packing.triangles(geometry))
     return [geometry.point["id"][rows] for rows in loops]
 
@@ -260,6 +279,7 @@ def locate(
     >>> [(place["faces"], place["regions"], place["position"]) for place in locate(strip, strip.face["id"][[0, 2]])]
     [([0], [], [0.5, 0.5, 0.0]), ([2], ['end'], [2.5, 0.5, 0.0])]
     """
+    _require_face_mesh(geometry, "locate", allow_empty=False)
     ids = np.unique(packing.parse_uint64_ids(selection.face_ids(geometry, faces), name="faces"))
     rows, found = selection.match_ids(geometry.face["id"], ids)
     if not found.all():
@@ -321,6 +341,9 @@ def intersecting_faces(
     >>> intersecting_faces(a, b)["crossing"].tolist()
     [[7, 9]]
     """
+    _require_face_mesh(a, "intersecting_faces", allow_empty=True)
+    if b is not None:
+        _require_face_mesh(b, "intersecting_faces", allow_empty=True)
     return inspection.intersections(a, b, touch=touch)
 
 
@@ -376,6 +399,7 @@ def intersecting_pairs(  # noqa: PLR0913
         if not isinstance(geom, Geometry):
             message = f"geometries[{name!r}] must be a Geometry, got {type(geom).__name__}"
             raise TypeError(message)
+        _require_face_mesh(geom, f"intersecting_pairs[{name!r}]", allow_empty=True)
     pair_indices = mesh_queries.resolve_intersecting_pair_indices(names, pairs, self_check=self_check)
     if not pair_indices:
         if detail:
@@ -524,6 +548,8 @@ def seam_check(  # noqa: PLR0913
     >>> report["compatible"], report["counts"]
     (True, [4, 4])
     """
+    _require_face_mesh(a, "seam_check", allow_empty=False)
+    _require_face_mesh(b, "seam_check", allow_empty=False)
     return _seam_check(
         a,
         b,
@@ -585,6 +611,8 @@ def seam_sync(  # noqa: PLR0913
     >>> report["matched_vertices"], round(report["max_gap_after_m"], 6)
     (4, 0.0)
     """
+    _require_face_mesh(source, "seam_sync", allow_empty=False)
+    _require_face_mesh(target, "seam_sync", allow_empty=False)
     explicit_loops = (
         None if source_loop is None else functools.partial(selection.loop_rows, source, source_loop, "source_loop"),
         None if target_loop is None else functools.partial(selection.loop_rows, target, target_loop, "target_loop"),
@@ -690,6 +718,8 @@ def stitch_seam(  # noqa: PLR0913
     >>> rep["welded_points"], round(rep["max_gap_after_m"], 6), len(out["geometry"].face["size"])
     (4, 0.0, 8)
     """
+    _require_face_mesh(host, "stitch_seam", allow_empty=False)
+    _require_face_mesh(part, "stitch_seam", allow_empty=False)
     explicit_loops = (
         None if host_loop is None else functools.partial(selection.loop_rows, host, host_loop, "host_loop"),
         None if part_loop is None else functools.partial(selection.loop_rows, part, part_loop, "part_loop"),
@@ -765,6 +795,7 @@ def cap_holes(geometry: Geometry, *, region: str = "cap") -> tuple[Geometry, dic
     >>> report["loops"], report["added_faces"]
     (2, 8)
     """
+    _require_face_mesh(geometry, "cap_holes", allow_empty=True)
     changes, report = mesh_cap.cap_holes_tables(transfer.tables(geometry), region=region)
     if changes is None:
         return geometry, report
@@ -1200,6 +1231,7 @@ def extract_faces(  # noqa: PLR0913
     >>> report["points"], report["faces"], report["removed_faces"], report["boundary_edges"]
     ([6, 4], [2, 1], 1, 4)
     """
+    _require_face_mesh(geometry, "extract_faces", allow_empty=False)
     if (seam is not None) != (keep_point is not None):
         message = "seam and keep_point must be given together"
         raise ValueError(message)
@@ -1669,6 +1701,7 @@ def tag_region(  # noqa: PLR0913
         pairs = _line_pairs(geometry, line, closed=closed)
         named = transfer.name_line(geometry, region_name, pairs, add=not replace)
         return named, {"region": region_name, "edges": int(named.edge[f"region/{region_name}"].sum())}
+    _require_face_mesh(geometry, "tag_region", allow_empty=True)
     if border is None:
         selected = _chosen_faces(geometry, faces, points, all_points=all_points)
     else:
@@ -1742,6 +1775,7 @@ def set_landmarks(
     >>> [named.whole["landmarks"][name]["barycentric"] for name in ("tip", "middle")], report["distance_m"]
     ([(0.0, 1.0, 0.0), (0.5, 0.25, 0.25)], {'middle': 0.125})
     """
+    _require_face_mesh(geometry, "set_landmarks", allow_empty=False)
     triangles = packing.triangles(geometry)
     ids = {int(point): row for row, point in enumerate(geometry.point["id"])}
     by_id, by_place, anchors = _classify_landmarks(geometry, points)

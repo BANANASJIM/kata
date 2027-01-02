@@ -4004,3 +4004,46 @@ def test_vertex_normals_quad_cube_symmetric_and_matches_recompute_normals() -> N
     np.testing.assert_allclose(vn_extra[0], vn_extra[8], atol=1e-6)
     np.testing.assert_allclose(vn_extra[0], expected[0], atol=1e-6)
     np.testing.assert_array_equal(vn_extra[9], [0.0, 0.0, 0.0])
+
+
+def test_faceless_curve_weld_tag_region_and_face_only_errors() -> None:
+    curve = kata.Geometry(
+        point={
+            "id": np.array([10, 20, 30, 40], dtype=np.uint64),
+            "position": np.array([[0, 0, 0], [1, 0, 0], [1, 0, 0], [2, 0, 0]], dtype=np.float32),
+        },
+        edge={"point": np.array([[0, 1], [2, 3]], dtype=np.uint32)},
+    )
+    welded, w_rep = mesh.weld(curve)
+    assert w_rep["vertices"] == [4, 3]
+    assert w_rep["degenerate_faces"] == 0
+    assert welded.edge["point"].tolist() == [[0, 1], [1, 2]]
+    assert welded.corner == {}
+    assert welded.face == {}
+
+    tagged, t_rep = mesh.tag_region(welded, "strand", line=[10, 20, 40])
+    assert t_rep["edges"] == 2
+    assert tagged.edge["region/strand"].tolist() == [True, True]
+    assert mesh.find_lines(tagged)[0]["name"] == "strand"
+
+    # Face-only operations reject faceless curves with clear ValueError instead of bare KeyError.
+    with pytest.raises(ValueError, match="faces"):
+        mesh.tag_region(curve, "bad", faces=[0])
+    with pytest.raises(ValueError, match="faces"):
+        mesh.tag_region(curve, "bad", points=[10])
+    for call in (
+        lambda: mesh.boundary_loops(curve),
+        lambda: mesh.flip_caps(curve),
+        lambda: mesh.vertex_normals(curve),
+        lambda: mesh.intersecting_faces(curve),
+        lambda: mesh.intersecting_pairs({"c": curve}, self_check=True),
+        lambda: mesh.set_landmarks(curve, points={"p": 10}),
+        lambda: mesh.locate(curve, [0]),
+        lambda: mesh.extract_faces(curve, faces=[0]),
+        lambda: mesh.cap_holes(curve),
+        lambda: mesh.seam_check(curve, curve),
+        lambda: mesh.seam_sync(curve, curve),
+        lambda: mesh.stitch_seam(curve, curve),
+    ):
+        with pytest.raises(ValueError, match="faces"):
+            call()
