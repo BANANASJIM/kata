@@ -69,63 +69,12 @@ fn shared(known: &Known, software: bool) -> Result<&'static Gpu, Error> {
     if let Some(answer) = &*held {
         return answer.clone();
     }
-    #[cfg(target_os = "linux")]
-    check_runtime_dir()?;
+    kata_system::vulkan::check().map_err(Error)?;
     let adapter = adapter(software).inspect_err(|refused| *held = Some(Err(refused.clone())))?;
     let gpu: &'static Gpu = Box::leak(Box::new(device(&adapter)?));
     *held = Some(Ok(gpu));
     drop(held);
     Ok(gpu)
-}
-
-#[cfg(target_os = "linux")]
-fn check_runtime_dir_path(label: &str, dir: &std::path::Path) -> Result<(), Error> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    const MAX_PROBE_ATTEMPTS: usize = 64;
-    static PROBE_SEQ: AtomicUsize = AtomicUsize::new(0);
-    let pid = std::process::id();
-    let mut last_err = None;
-    for _ in 0..MAX_PROBE_ATTEMPTS {
-        let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let probe = dir.join(format!(".kata-gpu-probe-{pid}-{seq}"));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
-            Ok(_) => {
-                let _ = std::fs::remove_file(&probe);
-                return Ok(());
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                last_err = Some(err);
-            }
-            Err(err) => {
-                last_err = Some(err);
-                break;
-            }
-        }
-    }
-    let err = last_err.expect("MAX_PROBE_ATTEMPTS > 0");
-    Err(Error(format!(
-        "{label} ({}) is not writable ({err}); set XDG_RUNTIME_DIR to a writable directory for Vulkan initialization",
-        dir.display()
-    )))
-}
-
-#[cfg(target_os = "linux")]
-fn check_runtime_dir() -> Result<(), Error> {
-    // Mesa's anonymous shared-memory allocator segfaults during Vulkan adapter enumeration if XDG_RUNTIME_DIR
-    // (or its /tmp fallback when unset) cannot create temporary files.
-    let (label, dir) = std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|value| !value.is_empty())
-        .map_or_else(
-            || {
-                (
-                    "/tmp (fallback while XDG_RUNTIME_DIR is unset)",
-                    std::path::PathBuf::from("/tmp"),
-                )
-            },
-            |value| ("XDG_RUNTIME_DIR", std::path::PathBuf::from(value)),
-        );
-    check_runtime_dir_path(label, &dir)
 }
 
 fn adapter(software: bool) -> Result<wgpu::Adapter, Error> {
@@ -182,34 +131,4 @@ fn device(adapter: &wgpu::Adapter) -> Result<Gpu, Error> {
         queue,
         adapter: info,
     })
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use std::path::Path;
-
-    use super::check_runtime_dir_path;
-
-    #[test]
-    fn runtime_dir_probe_accepts_writable_dir_and_rejects_missing_dir() {
-        let dir = std::env::temp_dir();
-        assert!(check_runtime_dir_path("XDG_RUNTIME_DIR", &dir).is_ok());
-
-        // Pre-seed colliding probe files to verify retry past stale files from a SIGKILLed same-PID run.
-        let pid = std::process::id();
-        let subdir = dir.join(format!("kata-gpu-probe-collision-{pid}"));
-        let _ = std::fs::remove_dir_all(&subdir);
-        std::fs::create_dir_all(&subdir).expect("create test subdir");
-        for seq in 0..8 {
-            let stale = subdir.join(format!(".kata-gpu-probe-{pid}-{seq}"));
-            std::fs::write(&stale, b"").expect("seed stale probe");
-        }
-        assert!(check_runtime_dir_path("XDG_RUNTIME_DIR", &subdir).is_ok());
-        let _ = std::fs::remove_dir_all(&subdir);
-
-        let missing = Path::new("/nonexistent/kata-gpu-runtime-dir");
-        let err = check_runtime_dir_path("XDG_RUNTIME_DIR", missing).expect_err("missing dir must fail");
-        assert!(err.0.contains("XDG_RUNTIME_DIR"));
-        assert!(err.0.contains("not writable"));
-    }
 }

@@ -4,6 +4,7 @@ use crate::{
     tests::{sample_config, sample_tet_problem},
 };
 use kata_physics::Solver;
+use std::time::Instant;
 
 const ECHO: &str = r"
 import sys

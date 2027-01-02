@@ -12,12 +12,12 @@ build = "build.rs"
 
 [dependencies]
 kata-physics.workspace = true
-rustix = { version = "1.1", features = ["process", "std"] }
+kata-system.workspace = true
 serde.workspace = true
-tempfile.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 serde_json.workspace = true
 
 [build-dependencies]

@@ -31,7 +31,7 @@ fn last(path: &str) -> &str {
     let path = path.trim_end_matches(SLASHES);
     let cut = path.rfind(SLASHES).map_or(0, |cut| cut + 1);
     // The folder every home is in holds user names.
-    let home = std::env::home_dir();
+    let home = kata_system::files::home_dir();
     let homes = home
         .as_deref()
         .and_then(Path::parent)

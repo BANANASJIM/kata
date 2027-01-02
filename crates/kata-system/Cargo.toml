@@ -1,0 +1,24 @@
+[package]
+name = "kata-system"
+description = "Kata L0: the one place in Rust that knows the operating system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+etcetera = "0.11.0"
+process-wrap = { version = "11.1.0", default-features = false, features = [
+    "job-object",
+    "kill-on-drop",
+    "process-group",
+    "std",
+] }
+tempfile.workspace = true
+which = "8.0.7"
+
+[lints]
+workspace = true

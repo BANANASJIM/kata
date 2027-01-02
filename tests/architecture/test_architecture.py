@@ -228,7 +228,7 @@ def test_the_shader_abi_names_no_domain() -> None:
         assert not words & domain, file.name
 
 
-_RUST_CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+_RUST_CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:all\s*\(\s*)?test\b[^\]]*\]")
 
 
 def _skip_rust_string(source: str, start: int) -> int | None:

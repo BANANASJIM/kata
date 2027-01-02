@@ -1,17 +1,8 @@
-//! Finding, starting and watching the helper program.
+//! Finding and running the helper program.
 use crate::{COMMIT, codegen};
 use kata_physics::{Config, Error};
-use rustix::process::{Pid, Signal, kill_process_group};
-use std::{
-    env, fs,
-    io::{Read, Write},
-    os::unix::process::CommandExt,
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
-    thread,
-    time::{Duration, Instant},
-};
+use kata_system::{files, process, programs};
+use std::{env, fs, path::PathBuf, time::Duration};
 
 const TAIL_LINES: usize = 20;
 /// The helper never writes back, so a failed solve leaves the caller's start as it was.
@@ -21,29 +12,27 @@ pub struct Run {
     helper: PathBuf,
     pub codegen: PathBuf,
     pub output: PathBuf,
-    _scratch: tempfile::TempDir,
+    _scratch: files::TempDir,
 }
 
 impl Run {
     pub fn prepare() -> Result<Self, Error> {
-        let helper = env::var_os("KATA_STARK").map_or_else(|| PathBuf::from(env!("KATA_STARK_HELPER")), PathBuf::from);
-        if !helper.is_file() {
-            return Err(Error::Unavailable(format!(
+        let named = env::var_os("KATA_STARK").map_or_else(|| PathBuf::from(env!("KATA_STARK_HELPER")), PathBuf::from);
+        let helper = programs::find(&named).ok_or_else(|| {
+            Error::Unavailable(format!(
                 "the Stark helper {} is missing; rebuild Kata (pixi run develop) or set KATA_STARK to a built kata-stark",
-                helper.display()
-            )));
-        }
+                named.display()
+            ))
+        })?;
         compiler()?;
-        let cache = cache_home()?
-            .join("kata")
+        let cache = files::cache_dir()
+            .ok_or_else(|| Error::Unavailable("no home folder to keep Stark's compiled energy cache in".into()))?
             .join("stark")
             .join(format!("{COMMIT}-{}", &codegen::STAMP[..16]));
         let codegen = cache.join("codegen");
         fs::create_dir_all(&codegen)
             .map_err(|e| Error::Unavailable(format!("cannot create {}: {e}", codegen.display())))?;
-        let scratch = tempfile::Builder::new()
-            .prefix("run-")
-            .tempdir_in(&cache)
+        let scratch = files::temporary_folder(&cache)
             .map_err(|e| Error::Unavailable(format!("cannot create a run folder in {}: {e}", cache.display())))?;
         Ok(Self {
             helper,
@@ -57,29 +46,16 @@ impl Run {
         config.validate()?;
         let cache_error = |e| Error::Unavailable(format!("Stark code cache {}: {e}", self.codegen.display()));
         let guard = codegen::begin(&self.codegen).map_err(cache_error)?;
-        // Its own process group, so stopping it also stops what it started (such as the compiler SymX runs).
-        let mut child = Command::new(&self.helper)
-            .process_group(0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Unavailable(format!("cannot start {}: {e}", self.helper.display())))?;
-        let group = Pid::from_child(&child);
-        let mut stdin = child.stdin.take().expect("stdin is piped");
-        let request = request.to_vec();
-        // A helper that exits early closes its stdin; its exit status says why.
-        thread::spawn(move || stdin.write_all(&request));
-        let stdout = Drain::start(child.stdout.take().expect("stdout is piped"));
-        let stderr = Drain::start(child.stderr.take().expect("stderr is piped"));
-        let finished = wait(&mut child, group, Duration::from_secs_f64(config.timeout_s));
-        // Anything the helper left running would hold the pipes open. Linux does not hand out a process group ID
-        // while the group still has members, so this reaches only the helper's own group.
-        let _ = kill_process_group(group, Signal::KILL);
-        let grace = Duration::from_secs_f64(config.drain_s);
-        let stdout = stdout.finish(grace);
-        let log = String::from_utf8_lossy(&stderr.finish(grace)).into_owned();
-        let status = finished.ok_or_else(|| {
+        let output = process::run(
+            &self.helper,
+            &[],
+            request,
+            Duration::from_secs_f64(config.timeout_s),
+            Duration::from_secs_f64(config.drain_s),
+        )
+        .map_err(|e| Error::Unavailable(format!("cannot run {}: {e}", self.helper.display())))?;
+        let log = String::from_utf8_lossy(&output.stderr).into_owned();
+        let status = output.status.ok_or_else(|| {
             Error::Failed(format!(
                 "Stark ran longer than {} s and was stopped. {UNCHANGED} Last output:\n{}",
                 config.timeout_s,
@@ -99,49 +75,7 @@ impl Run {
             )));
         }
         codegen::finish(&self.codegen, guard).map_err(cache_error)?;
-        Ok(stdout)
-    }
-}
-
-/// Reads a pipe on its own thread; what arrived is available even if the pipe never closes.
-struct Drain {
-    bytes: Arc<Mutex<Vec<u8>>>,
-    closed: mpsc::Receiver<()>,
-}
-
-impl Drain {
-    fn start(mut stream: impl Read + Send + 'static) -> Self {
-        let bytes = Arc::new(Mutex::new(vec![]));
-        let (done, closed) = mpsc::channel();
-        let sink = Arc::clone(&bytes);
-        thread::spawn(move || {
-            let mut chunk = vec![0; 1 << 16];
-            while let Ok(n @ 1..) = stream.read(&mut chunk) {
-                sink.lock().expect("drain lock").extend_from_slice(&chunk[..n]);
-            }
-            let _ = done.send(());
-        });
-        Self { bytes, closed }
-    }
-
-    fn finish(self, grace: Duration) -> Vec<u8> {
-        let _ = self.closed.recv_timeout(grace);
-        std::mem::take(&mut *self.bytes.lock().expect("drain lock"))
-    }
-}
-
-fn wait(child: &mut Child, group: Pid, limit: Duration) -> Option<std::process::ExitStatus> {
-    let begin = Instant::now();
-    loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            return Some(status);
-        }
-        if begin.elapsed() > limit {
-            let _ = kill_process_group(group, Signal::KILL);
-            let _ = child.wait();
-            return None;
-        }
-        thread::sleep(Duration::from_millis(20));
+        Ok(output.stdout)
     }
 }
 
@@ -164,20 +98,14 @@ fn tail(log: &str) -> String {
     lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n")
 }
 
-fn cache_home() -> Result<PathBuf, Error> {
-    env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".cache")))
-        .ok_or_else(|| Error::Unavailable("set XDG_CACHE_HOME or HOME for Stark's compiled energy cache".into()))
-}
-
 // SymX, inside Stark, compiles its energy code with this compiler on first use and caches the result.
 fn compiler() -> Result<(), Error> {
-    let named = env::var_os("CXX").into_iter().map(PathBuf::from);
-    let usual = ["g++", "clang++", "c++"].into_iter().map(PathBuf::from);
-    let path: Vec<PathBuf> = env::var_os("PATH").map_or_else(Vec::new, |p| env::split_paths(&p).collect());
-    let found = |c: &Path| c.is_file() || path.iter().any(|dir| dir.join(c).is_file());
-    if named.chain(usual).any(|c| found(&c)) {
+    let named = env::var_os("CXX");
+    if named.into_iter().any(|c| programs::find(c).is_some())
+        || ["g++", "clang++", "c++"]
+            .into_iter()
+            .any(|c| programs::find(c).is_some())
+    {
         return Ok(());
     }
     Err(Error::Unavailable(
@@ -192,33 +120,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_timeout_stops_what_the_helper_started() {
-        let dir = tempfile::tempdir().expect("temporary folder");
-        let helper = dir.path().join("helper");
-        fs::write(&helper, "#!/bin/sh\nsleep 30 &\nsleep 30\n").expect("write helper");
-        Command::new("chmod").arg("+x").arg(&helper).status().expect("chmod");
+    fn a_time_limit_that_is_not_a_time_is_refused() {
+        let dir = files::temporary_folder(&env::temp_dir()).expect("temporary folder");
         let run = Run {
-            helper,
+            helper: dir.path().into(),
             codegen: dir.path().into(),
             output: dir.path().into(),
-            _scratch: tempfile::tempdir().expect("temporary folder"),
+            _scratch: dir,
         };
-        let config = Config {
-            threads: 1,
-            attempts: 1,
-            halvings: 1,
-            timeout_s: 0.3,
-            drain_s: 2.,
-            pin_stiffness_n_m: 1.,
-            pin_tolerance_m: 1.,
-            step_reach_m: 1.,
-            continuation_steps: 1,
-            max_bisections: 0,
-        };
-        let begin = Instant::now();
-        assert!(matches!(run.execute(b"", &config), Err(Error::Failed(m)) if m.contains("longer than")));
-        assert!(begin.elapsed() < Duration::from_secs(2));
-
         for (timeout_s, drain_s) in [
             (0.0, 1.0),
             (-1.0, 1.0),
@@ -229,9 +138,16 @@ mod tests {
             (1.0, f64::INFINITY),
         ] {
             let bad = Config {
+                threads: 1,
+                attempts: 1,
+                halvings: 1,
                 timeout_s,
                 drain_s,
-                ..config.clone()
+                pin_stiffness_n_m: 1.,
+                pin_tolerance_m: 1.,
+                step_reach_m: 1.,
+                continuation_steps: 1,
+                max_bisections: 0,
             };
             assert!(matches!(run.execute(b"", &bad), Err(Error::Failed(_))));
         }
