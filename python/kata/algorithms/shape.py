@@ -729,7 +729,15 @@ def place(geometry: Geometry, result: Data, *, update_normals: bool = True) -> t
         message = f"result.arrays is missing {', '.join(repr(k) for k in missing_keys)}{hint}; arrays: {found}"
         raise ValueError(message)
     ids = packing.parse_uint64_ids(result.arrays["id"], name="wanted")
-    positions = np.asarray(result.arrays["position"], dtype=np.float32)
+    raw_positions = np.asarray(result.arrays["position"])
+    if (
+        raw_positions.dtype == np.bool_
+        or raw_positions.dtype.kind not in ("i", "u", "f")
+        or contains_bool(raw_positions)
+    ):
+        message = "result.arrays['position'] must be a numeric array, not bool"
+        raise TypeError(message)
+    positions = np.asarray(raw_positions, dtype=np.float32)
     if positions.shape != (len(ids), _XYZ):
         message = f"result.arrays['position'] must have shape ({len(ids)}, {_XYZ}), got {positions.shape}"
         raise ValueError(message)
@@ -786,7 +794,10 @@ def _around(geometry: Geometry, near: Any, widths: float, *, is_region: bool = F
         rows, _ = selection.lookup_ids(geometry.point["id"], wanted, allow_empty=False)
     far = widths * reach.width(geometry.point["position"][rows])
     if not far > 0:
-        message = "reach_widths goes by how wide the points of ids are, and these have no width; name a line around it"
+        which = "region" if is_region else "ids"
+        message = (
+            f"reach_widths goes by how wide the points of {which} are, and these have no width; name a line around it"
+        )
         raise ValueError(message)
     fade = np.clip((far - reach.distance_along(geometry, rows)) / (far * (1 - _FULL_REACH)), 0, 1)
     return np.asarray(fade * fade * (3 - 2 * fade))
@@ -1141,6 +1152,10 @@ def symmetrize(  # noqa: PLR0913
             warnings.append(
                 f"{unmatched_count} of {n_pts} point(s) were unmatched within tolerance_m={tolerance_m:g} "
                 f"about {axis}={center:g}; raise tolerance_m, set center, or pass pairs from mesh.symmetry_map"
+            )
+        elif isinstance(pairs, Mapping) and pairs.get("midline") is not None:
+            warnings.append(
+                f"{unmatched_count} of {n_pts} point(s) were left unmatched (not in pairs or pairs['midline'])"
             )
         else:
             warnings.append(
