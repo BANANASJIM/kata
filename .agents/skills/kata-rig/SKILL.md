@@ -1,9 +1,9 @@
 ---
 name: kata-rig
-description: Give a body made with Kata a skeleton, weights, twist and helper joints and corrective shapes in one call, pose it, change how a joint bends, and export it to VRM or glTF. Use for rigging, skinning, binding, weight painting, posing, and elbows, shoulders, hips or knees that collapse.
+description: Give a body made with Kata a skeleton, weights, twist and helper joints and corrective shapes in one call, put a head with its hair and eyes on it, pose it, change how a joint bends, and export it to VRM or glTF. Use for joining a head to a body, rigging, skinning, binding, weight painting, posing, and elbows, shoulders, hips or knees that collapse.
 ---
 
-# Rig a body
+# Rig a body or a whole character
 
 One shared recipe, `rig.body`, makes a body of Kata move: joints down to the last finger and toe, weights, joints that keep elbows and knees from getting thin, and shapes that keep the shoulders round. It reads the named lines of the body, so it fits each body of this mesh, whatever its proportions.
 
@@ -36,7 +36,59 @@ kata.save(c, "body.kata", cache="none")
 
 `rig.body` reads the cage in `body/cage` and writes the slots `skeleton` and `drivers`. The smooth surface in `body/skin` takes over the weights by itself. If your cage is in another slot, say so: `c.use(library.get("rig.body"), id="rig", outer={"body/cage": "my/cage"})`.
 
+To give the body a head as well, do not use `rig.body` but go on to [the next part](#put-a-head-on-it).
+
 Change the shape of the body first, and the joints go to the right places. Later, put the change before the rig: `c.insert(surface.subd_fit, "body/cage", before="rig", id="waist", settings=...)`.
+
+## Put a head on it
+
+Open a body and a head, or a hairstyle that brings its head along, and let [whole.py](scripts/whole.py) do the rest:
+
+```python
+import sys
+
+sys.path.append("path/to/kata/.agents/skills/kata-rig/scripts")
+from whole import LOOK_LEFT, in_pose, whole
+
+c = kata.Character(library).use(library.get("body.start"), id="body")
+c = c.use(library.get("hair.start_changli"), id="head")
+c = whole(c)  # about a minute, the first time
+kata.sheet({"looks left": in_pose(c, LOOK_LEFT)}, {"front": (0, 0), "side": (90, 0)}).save("left.png")
+```
+
+`python whole.py out body.start_feixiao head.start_nelly` does this from the command line, for any two of the library. It draws seven poses and exports the character.
+
+- **The recipe `rig.character`** moves the head onto the neck, scales it until the two open rims fit, closes the skin, and does all that `rig.body` does. The body is still `body/cage` and `body/skin`, now with the head.
+- **The recipe `rig.on_head`** takes one part along that was made on the head: hair, an eyeball, teeth, a hat. `whole` uses it for every finished part without weights, so put on clothes only afterwards. The part moves in one piece, so a long ponytail stays stiff.
+- **Change the face, the hair or the body** before the step `rig`, as above, and what was there goes along.
+- **Something new on the head** stays at the feet until you call `c = whole(c)` again. This is so for a hat, made in `start/cage` where the head was, and for hair that came with another head: `c = whole(c.replace("head", library.get("hair.start_changli")))`. `in_pose` warns of parts that no joint moves.
+
+**Eyes that turn come last.** Make them on the whole body, because `rig.character` makes the skeleton and joints that were there before are lost:
+
+```python
+from kata.algorithms import face
+
+roles = ["sclera", "iris", "pupil", "highlight", "lid", "lid_shadow"]
+c = c.apply(
+    face.eye_rig,
+    {"face": "body/skin", "skeleton": "skeleton", "expressions": "expression"},
+    id="eyes",
+    face=kata.At("body/skin"),
+    skeleton=kata.At("skeleton"),
+)
+c = c.apply(
+    face.eye_layers,
+    {role: f"eye/{role}" for role in roles},
+    id="eye_layers",
+    face=kata.Live("body/skin"),
+    skeleton=kata.Live("skeleton"),
+    roles=roles,
+)
+look = LOOK_LEFT | {"eye.L": {"y": 15}, "eye.R": {"y": 15}}
+kata.sheet({"looks left": in_pose(c, look)}, {"from there": (65, 0)}, target=(0, 1.6, 0), height_m=0.3).save("eyes.png")
+```
+
+Steps of the body are now one level down, such as `rig/body/arms`. The turns are in the table below.
 
 ## Pose it
 
@@ -52,9 +104,12 @@ Turns are in degrees about the axes of the model: +X is the left of the characte
 | Finger bent | `"finger.L.index.01": {"axis": [-0.18, -0.05, -0.98], "degrees": 78}`, then `.02` and `.03` |
 | Thigh forward, knee bent | `"thigh.L": {"x": -90}, "shin.L": {"x": 90}` |
 | On tiptoe | `"foot.L": {"x": 38}, "toes.L": {"x": -38}` |
+| Look down, up | `"neck": {"x": 15}, "head": {"x": 25}`, and the same below 0 |
+| Look to the left | `"neck": {"y": 25}, "head": {"y": 40}` |
+| Head to the side | `"neck": {"z": -12}, "head": {"z": -18}` |
 | Bent forward, turned, to the side | `"spine"`, `"chest"` and `"upper_chest"`, each `{"x": 12, "y": 13, "z": -9}` |
 
-An arm raised above level needs its collarbone: give `clavicle` about a quarter of the turn. A hand turned about the forearm turns the forearm too, as its twist joints share it. Never turn joints named `twist.*` or `corrective.*`. They follow by themselves. To write a turn for the right side yourself, keep x, and change the sign of y and z: in angles as well as in an axis.
+Share a turn of the head between `neck` and `head`, about one to two. Turned alone by more than 30 degrees, the head presses its chin into the neck and the skin folds below the jaw. An arm raised above level needs its collarbone: give `clavicle` about a quarter of the turn. A hand turned about the forearm turns the forearm too, as its twist joints share it. Never turn joints named `twist.*` or `corrective.*`. They follow by themselves. To write a turn for the right side yourself, keep x, and change the sign of y and z: in angles as well as in an axis.
 
 ## Put a hand on something
 
@@ -75,7 +130,7 @@ turns, report = kata.reach(c, hips, turns={"clavicle.L": {"z": 4}}, mirror=True)
 body = kata.posed(c, turns=turns)["body/skin"]
 ```
 
-`turns` holds both arms, ready to change. `report["warnings"]` tells when the place is too far. Give `turns` what the rest of the body does, such as a squat or bent fingers: the places move along. A foot takes `sole.L`. Turn the thumb away from the palm, as `THUMB_AWAY` in the script does, or it goes into the skin. Of two crossed arms name the lower one first, because the other may then lie on it. The script has hands on hips, hands on knees and crossed arms.
+On a character with hair, add `on="body/skin"`. `turns` holds both arms, ready to change. `report["warnings"]` tells when the place is too far. Give `turns` what the rest of the body does, such as a squat or bent fingers: the places move along. A foot takes `sole.L`. Turn the thumb away from the palm, as `THUMB_AWAY` in the script does, or it goes into the skin. Of two crossed arms name the lower one first, because the other may then lie on it. The script has hands on hips, hands on knees and crossed arms.
 
 Then look for what went in:
 
@@ -102,6 +157,7 @@ c = c.revise("rig/arms", rows=arms["rows"] | {"forearm.L": 4})  # a rounder elbo
 | Where a joint lies | `rig/joints` | the lines in `chains` between which it lies |
 | How softly an elbow, wrist, knee, ankle or toe bends | `rig/arms`, `rig/legs`, `rig/feet` | `rows`: the rows of the mesh that share the bend. More is rounder |
 | How far a raised arm pulls the chest and the back along | `rig/shoulders` | `widths` in `lines`, in widths of the arm |
+| Where the head bends, and how softly | `rig/neck` | `lines`: the row of the neck in the middle of the bend. `rows`: how many rows blend on both sides |
 | How the waist folds | `rig/trunk` | the two lines of each joint in `lines`. Farther apart is softer |
 | The shape of a shoulder or a hip in a pose | `rig/shoulder_side_shape`, `rig/shoulder_up_shape`, `rig/shoulder_forward_shape`, `rig/hip_forward_shape` | `iterations` and `reach_widths`: how smooth, and how far round the limb |
 
