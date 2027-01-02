@@ -75,7 +75,7 @@ pub(super) fn kernel_subdivide_region<'py>(
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let cage: Cage = from_python(cage, "cage")?;
-    let spec: SubdivideRegionSpec = from_python(spec, "spec")?;
+    let spec: SubdivideRegionSpec = from_python(spec, "")?;
     let (stencil, report) = py.detach(|| cage.subdivide_region(&spec)).map_err(input)?;
     Ok((to_python(py, &stencil)?, to_python(py, &report)?))
 }
@@ -87,7 +87,7 @@ pub(super) fn kernel_edge_slide<'py>(
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let cage: Cage = from_python(cage, "cage")?;
-    let spec: EdgeSlideSpec = from_python(spec, "spec")?;
+    let spec: EdgeSlideSpec = from_python(spec, "")?;
     let (stencil, report) = py.detach(|| cage.edge_slide(&spec)).map_err(input)?;
     Ok((to_python(py, &stencil)?, to_python(py, &report)?))
 }
@@ -102,7 +102,7 @@ pub(super) fn kernel_curve_bind_refine<'py>(
     let cage: Cage = from_python(cage, "cage")?;
     let curve: Curve = from_python(curve, "curve")?;
     curve.path().map_err(input)?;
-    let mut spec: CurveBindSpec = from_python(spec, "spec")?;
+    let mut spec: CurveBindSpec = from_python(spec, "")?;
     spec.closed = curve.closed;
     let (stencil, refined) = guide::refine(&cage, &spec).map_err(input)?;
     Ok((
@@ -117,7 +117,7 @@ pub(super) fn kernel_curve_bind_fit<'py>(
     geometry: Geometry,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: CurveBindFitSpec = from_python(spec, "spec")?;
+    let spec: CurveBindFitSpec = from_python(spec, "")?;
     let tolerance_m = spec.tolerance_m.unwrap_or(subd::TOLERANCE_M);
     if !tolerance_m.is_finite() || tolerance_m <= 0. {
         return Err(input("tolerance_m must be positive"));

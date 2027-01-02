@@ -82,7 +82,7 @@ pub(super) fn kernel_curve_trace<'py>(
     mesh: Geometry,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<Lines<'py>> {
-    let spec = from_python(spec, "spec")?;
+    let spec = from_python(spec, "")?;
     let traced = py.detach(|| trace(&mesh.0, &spec)).map_err(input)?;
     Ok((
         to_python(py, &traced.curve)?,
@@ -222,10 +222,7 @@ pub(super) fn kernel_surface_section<'py>(
     mesh: Geometry,
     plane: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    to_python(
-        py,
-        &surface_section(&mesh.0, &from_python(plane, "section")?).map_err(input)?,
-    )
+    to_python(py, &surface_section(&mesh.0, &from_python(plane, "")?).map_err(input)?)
 }
 
 #[pyfunction]
@@ -259,7 +256,7 @@ pub(super) fn kernel_sheet_sections(
 
 #[pyfunction]
 pub(super) fn kernel_surface_loft_grid(py: Python<'_>, patch: &Bound<'_, PyAny>) -> PyResult<Part> {
-    let patch: GridPatch = from_python(patch, "patch")?;
+    let patch: GridPatch = from_python(patch, "")?;
     let mesh = py.detach(|| loft::loft_grid(&patch)).map_err(input)?;
     Ok(Part(mesh))
 }
@@ -268,7 +265,7 @@ type Edit<'py> = (Part, Bound<'py, PyAny>);
 
 #[pyfunction]
 pub(super) fn kernel_surface_patch<'py>(py: Python<'py>, patch: &Bound<'py, PyAny>) -> PyResult<Edit<'py>> {
-    let patch: Patch = from_python(patch, "patch")?;
+    let patch: Patch = from_python(patch, "")?;
     let (mesh, report) = py.detach(|| patch.build()).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
@@ -427,7 +424,7 @@ pub(super) fn kernel_surface_panels<'py>(
     body: Option<Geometry>,
     names: Option<Vec<String>>,
 ) -> PyResult<Edit<'py>> {
-    let spec: PanelSpec = from_python(spec, "spec")?;
+    let spec: PanelSpec = from_python(spec, "")?;
     let names = names.unwrap_or_default();
     let (mesh, layout) = py
         .detach(|| kata_garment::build_panels(body.as_ref().map(|g| &g.0), &names, &spec))
@@ -515,7 +512,7 @@ pub(super) fn kernel_surface_settle<'py>(
     solve: &Bound<'py, PyAny>,
     colliders: Parts,
 ) -> PyResult<Edit<'py>> {
-    let solve: Solve = from_python(solve, "solve")?;
+    let solve: Solve = from_python(solve, "")?;
     let (settled, report) = py
         .detach(|| {
             let active = build_colliders(&solve.contacts, &colliders)?;
@@ -619,7 +616,7 @@ pub(super) fn kernel_surface_scatter_points<'py>(
     surface: Geometry,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<Edit<'py>> {
-    let spec: kata_lib::scatter::ScatterSpec = from_python(spec, "spec")?;
+    let spec: kata_lib::scatter::ScatterSpec = from_python(spec, "")?;
     let (mesh, report) = py
         .detach(|| kata_lib::scatter::scatter_points(&surface.0, &spec))
         .map_err(input)?;
@@ -692,7 +689,7 @@ pub(super) fn kernel_surface_trace_guides<'py>(
     spec: &Bound<'py, PyAny>,
     obstacles: Option<Vec<Geometry>>,
 ) -> PyResult<Edit<'py>> {
-    let spec: TraceGuidesSpec = from_python(spec, "spec")?;
+    let spec: TraceGuidesSpec = from_python(spec, "")?;
     let obs_owned = obstacles.unwrap_or_default();
     let (mesh, report) = py
         .detach(|| {
@@ -710,7 +707,7 @@ pub(super) fn kernel_surface_grid_curves<'py>(
     spec: &Bound<'py, PyAny>,
     body: Option<Geometry>,
 ) -> PyResult<Edit<'py>> {
-    let spec: GridCurvesSpec = from_python(spec, "spec")?;
+    let spec: GridCurvesSpec = from_python(spec, "")?;
     let (mesh, report) = py
         .detach(|| surface_curves::surface_grid_curves(&surface.0, &spec, body.as_ref().map(|body| &body.0)))
         .map_err(input)?;
@@ -724,7 +721,7 @@ pub(super) fn kernel_extract_strands<'py>(
     spec: &Bound<'py, PyAny>,
     surface: Option<Geometry>,
 ) -> PyResult<(Part, Part, Bound<'py, PyAny>)> {
-    let spec: ExtractStrandsSpec = from_python(spec, "spec")?;
+    let spec: ExtractStrandsSpec = from_python(spec, "")?;
     let output = py
         .detach(|| extract::extract_strands(&mesh.0, surface.as_ref().map(|g| &g.0), &spec))
         .map_err(input)?;

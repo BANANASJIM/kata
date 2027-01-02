@@ -165,7 +165,9 @@ class PinSpec(TypedDict, total=False):
 
     region: str
     ids: str | Sequence[int] | selection.Selector
-    weights: Sequence[float]
+    weights: Sequence[float] | NDArray[np.float32]
+    mirror_share: Sequence[float] | NDArray[np.float32]
+    distances_m: Sequence[float] | NDArray[np.float32]
     scale: float
 
 
@@ -183,14 +185,6 @@ class SoftSelectionSpec(TypedDict, total=False):
     falloff: Annotated[Sequence[NonNegative], Length(2)]
     geodesic: bool
     mirror: bool
-
-
-class FrozenWeightsSpec(TypedDict, total=False):
-    """Frozen per-point weights returned by `soft_select` and accepted by `sculpt(weights=...)`."""
-
-    ids: Required[Sequence[int] | NDArray[np.uint64]]
-    weights: Required[Sequence[float] | NDArray[np.float32]]
-    mirror_share: Sequence[float] | NDArray[np.float32]
 
 
 class SmoothBrushSpec(TypedDict):
@@ -452,12 +446,12 @@ def sculpt(  # noqa: PLR0913
     *,
     brush: SculptBrushSpec | Mapping[str, Any],
     selection: SoftSelectionSpec | selection.Selector | Mapping[str, Any] | None = None,
-    weights: FrozenWeightsSpec | Mapping[str, Any] | None = None,
+    weights: selection.PointWeights | Mapping[str, Any] | None = None,
     scale: Finite = 1.0,
     pin: PinSpec | selection.Selector | Sequence[int] | Mapping[str, Any] | None = None,
     respect_stiffness: bool = True,
     transport: Literal["surface", "vertex"] = "surface",
-    folds: FoldPolicySpec | Mapping[str, float] | None = None,
+    folds: FoldPolicySpec | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Sculpt with a brush, as to puff up cheeks: grab, inflate, smooth, flatten, pinch or crease chosen points.
 
@@ -551,7 +545,7 @@ def stroke(  # noqa: PLR0913
     pin: PinSpec | selection.Selector | Sequence[int] | Mapping[str, Any] | None = None,
     respect_stiffness: bool = True,
     transport: Literal["surface", "vertex"] = "surface",
-    folds: FoldPolicySpec | Mapping[str, float] | None = None,
+    folds: FoldPolicySpec | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Sculpt along a curve: a groove, ridge, fold or crease of a given width on a surface.
 

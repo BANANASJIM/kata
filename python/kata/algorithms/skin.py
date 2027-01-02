@@ -15,12 +15,14 @@ from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
 from kata.core.arguments import (
     AT_LEAST_ZERO,
+    EulerTurn,
     Finite,
     NonNegative,
     NonNegativeInt,
     Positive,
     PositiveInt,
     Range,
+    Turn,
     UnitInterval,
 )
 from kata.core.value import Data, Geometry, Skeleton
@@ -55,7 +57,7 @@ _HELD = 0.3
 _TIP_HELD = 0.2
 # How far cards may sink into the skin without a word.
 _INSIDE_M = 0.004
-_TRIAL_TURNS = {
+_TRIAL_TURNS: Mapping[str, tuple[Sequence[float], float]] = {
     "turn to the left": ([0, 1, 0], 45),
     "turn to the right": ([0, 1, 0], -45),
     "down": ([1, 0, 0], 30),
@@ -674,7 +676,7 @@ def _stiff_strands(
     return sorted(name for name, mask in made.region.items() if (coarse & mask).any())
 
 
-type SeamSelection = bool | str | ArrayLike | Mapping[str, Any]
+type SeamSelection = bool | str | ArrayLike | selection.Selector
 
 
 @register(id="bind_chains")
@@ -693,7 +695,7 @@ def bind_chains(  # noqa: PLR0913
     max_influences: PositiveInt = _INFLUENCES,
     ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Skin hair, ribbons or a skirt to chains of bones, each strand to its own chain only.
 
@@ -805,7 +807,7 @@ def bind_chains(  # noqa: PLR0913
     return bound, report
 
 
-type Turns = Mapping[str, Mapping[str, Any]]
+type Turns = Mapping[str, Turn | EulerTurn]
 
 
 def _bare(geometry: Geometry) -> Geometry:
@@ -1123,9 +1125,6 @@ def _wide_share(
     geometry: Geometry, name: str, blend: Mapping[str, Any], line: NDArray[np.intp], beyond: NDArray[np.bool_]
 ) -> NDArray[np.float64]:
     """The share of each point before a line, falling over a width and up to points that have none."""
-    if unknown := blend.keys() - Blend.__annotations__.keys():
-        message = f"lines[{name!r}] has unknown fields {sorted(unknown)}; a blend takes {list(Blend.__annotations__)}"
-        raise ValueError(message)
     ramp = np.ones(len(beyond))
     if "widths" in blend:
         seeds = geometry.point["position"][np.unique(line)]
@@ -1166,9 +1165,6 @@ def _blend_of(name: str, given: Any, rows: int | Mapping[str, int]) -> Mapping[s
     fields = Blend.__annotations__.keys()
     if not isinstance(given, Mapping) or not given.keys() & fields:
         return {"all_past": given}
-    if "all_past" not in given:
-        message = f"lines[{name!r}] gives {sorted(given)} without all_past, the line that the blend leads to"
-        raise ValueError(message)
     if not isinstance(rows, int) and name in rows and len(given) > 1:
         message = f"rows are for a hinge, and lines[{name!r}] is a wide blend; its width is in widths and none_at"
         raise ValueError(message)
@@ -1457,8 +1453,17 @@ def _expand_paint_rows(geometry: Geometry, rows: Sequence[Mapping[str, Any]]) ->
     return expanded
 
 
+class PaintRow(TypedDict):
+    """The bones of a point, or of all points of a name or a list, and how much each has of it."""
+
+    point: int | str | Sequence[int | str]
+    weights: Mapping[str, float]
+
+
 @register(id="skin_paint")
-def skin_paint(geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Sequence[Mapping[str, Any]]) -> Geometry:
+def skin_paint(
+    geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Sequence[PaintRow | Mapping[str, Any]]
+) -> Geometry:
     """Set skin weights by hand: which bones chosen points belong to, and how much.
 
     Replace rows by stable ID. Use joint names with a skeleton (setting whole["joints"]) or indices without one.
@@ -1520,7 +1525,7 @@ def extend_joints(geometry: Geometry, skeleton: Skeleton) -> Geometry:
 
 
 def _smooth_selection(
-    geometry: Geometry, ids: str | ArrayLike | Mapping[str, Any] | None, region: str | None
+    geometry: Geometry, ids: str | ArrayLike | selection.Selector | None, region: str | None
 ) -> NDArray[np.bool_]:
     if ids is not None and region is not None:
         message = "Choose ids or region"

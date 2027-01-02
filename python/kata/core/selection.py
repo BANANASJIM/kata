@@ -5,9 +5,10 @@ from __future__ import annotations
 import difflib
 import fnmatch
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal, TypedDict, TypeGuard, overload
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, TypeGuard, overload
 
 import numpy as np
+from numpy.typing import NDArray  # noqa: TC002 - read to check arguments
 
 from kata.core import packing
 from kata.core.packing.topology import TRIANGLE_SIZE
@@ -16,7 +17,7 @@ from kata.core.value import is_int_element
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from numpy.typing import ArrayLike, NDArray
+    from numpy.typing import ArrayLike
 
     from kata.core.value import Geometry
 
@@ -525,6 +526,15 @@ class Selector(TypedDict, total=False):
     exclude: Sequence[str | int | Sequence[int] | Row | Selector]
 
 
+class PointWeights(TypedDict):
+    """A weight for each of the points `ids`, as `soft_select` and `proximity_weights` return them."""
+
+    ids: str | Sequence[int | str] | NDArray[np.uint64] | Selector
+    weights: Sequence[float] | NDArray[np.float32]
+    mirror_share: NotRequired[Sequence[float] | NDArray[np.float32]]
+    distances_m: NotRequired[Sequence[float] | NDArray[np.float32]]
+
+
 def is_selector(value: Any) -> bool:
     """Whether `value` is a non-empty mapping sharing at least one `Selector` operator key."""
     return isinstance(value, Mapping) and bool(value) and bool(value.keys() & Selector.__annotations__.keys())
@@ -1005,9 +1015,6 @@ def _scatter_mapping_weights(
     allow_missing: bool,
     require_unique: bool,
 ) -> tuple[NDArray[np.float64], list[int]]:
-    if "ids" not in weights or "weights" not in weights:
-        message = "weights mapping must contain 'ids' and 'weights'"
-        raise ValueError(message)
     ids, values = point_ids_of(
         geometry,
         weights["ids"],
@@ -1045,7 +1052,7 @@ def resolve_point_weights(
     *,
     ids: str | Sequence[int] | NDArray[np.uint64] | Row | Selector | None = None,
     region: str | None = None,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: PointWeights | Mapping[str, Any] | ArrayLike | None = None,
     default_all: Literal[True] = True,
     allow_missing_ids: bool = False,
     allow_missing_mapping: bool = False,
@@ -1062,7 +1069,7 @@ def resolve_point_weights(
     *,
     ids: str | Sequence[int] | NDArray[np.uint64] | Row | Selector | None = None,
     region: str | None = None,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: PointWeights | Mapping[str, Any] | ArrayLike | None = None,
     default_all: Literal[False],
     allow_missing_ids: bool = False,
     allow_missing_mapping: bool = False,
@@ -1078,7 +1085,7 @@ def resolve_point_weights(  # noqa: PLR0913
     *,
     ids: str | Sequence[int] | NDArray[np.uint64] | Row | Selector | None = None,
     region: str | None = None,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: PointWeights | Mapping[str, Any] | ArrayLike | None = None,
     default_all: bool = True,
     allow_missing_ids: bool = False,
     allow_missing_mapping: bool = False,

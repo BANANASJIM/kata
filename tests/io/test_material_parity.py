@@ -171,7 +171,7 @@ _INVALID_TOON = pytest.mark.parametrize(
 @_NONFINITE_TOON
 def test_nonfinite_toon_fields_fail_at_creation_and_data(section: str, bad: object) -> None:
     toon = {section: bad}
-    with pytest.raises(ValueError, match=rf"kata_toon\.{section}.*allowed:"):
+    with pytest.raises(ValueError, match=rf"kata_toon\.{section}.*(allowed:|It takes)"):
         shading.material_set(kata_toon=toon)
     with pytest.raises(ValueError, match="plain data requires finite numbers"):
         Data({"kata_toon": toon})
@@ -180,7 +180,7 @@ def test_nonfinite_toon_fields_fail_at_creation_and_data(section: str, bad: obje
 @_INVALID_TOON
 def test_nested_toon_validation_at_creation_and_export(section: str, bad: object) -> None:
     toon = {section: bad}
-    error = rf"kata_toon\.{section}.*allowed:"
+    error = rf"kata_toon\.{section}.*(allowed:|It takes)"
     with pytest.raises(ValueError, match=error):
         shading.material_set(kata_toon=toon)
     values = _humanoid_values(material_data={"kata_toon": toon})
@@ -261,7 +261,7 @@ def test_hybrid_rejects_invalid_raw_toon_fields(section: str, bad: object) -> No
     box = shading.assign_material(_box(), material="material/ink")[0]
     material = Data({"kata_toon": {section: bad}})
     values = {"box": box, "material/ink": material, "image/shift": _humanoid_values()["image/shift"]}
-    error = rf"kata_toon\.{section}.*allowed:"
+    error = rf"kata_toon\.{section}.*(allowed:|It takes)"
     with pytest.raises(ValueError, match=error):
         kata.render(values, [0, 0], look={"shader": "hybrid"}, size=(32, 32))
 

@@ -330,7 +330,7 @@ def test_pose_skeleton_local_multi_axis_euler_drivers_and_validation() -> None:
         rig.pose_skeleton(s, transforms={"mid": {"move": [0, 0.1, 0]}}, space="local")
     for bad in ({}, {"w": 10}, {"x": True}, {"axis": "w", "degrees": 10}, {"axis": [1, 0, 0], "degrees": True}):
         bad_turns: dict[str, Any] = {"mid": bad}
-        with pytest.raises(ValueError, match=r"turns\['mid'\]"):
+        with pytest.raises(ValueError, match=r"turns\W+mid"):
             rig.pose_skeleton(s, turns=bad_turns, space="local")
 
 

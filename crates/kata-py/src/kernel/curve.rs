@@ -45,7 +45,7 @@ pub(super) fn kernel_curve_resample<'py>(
     curves: &Part,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: ResampleSpec = from_python(spec, "spec")?;
+    let spec: ResampleSpec = from_python(spec, "")?;
     let (mesh, report) = py.detach(|| curve_resample(&curves.0, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
@@ -56,7 +56,7 @@ pub(super) fn kernel_curve_field_deform<'py>(
     curves: &Part,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: FieldDeformSpec = from_python(spec, "spec")?;
+    let spec: FieldDeformSpec = from_python(spec, "")?;
     let (mesh, report) = py.detach(|| curve_field_deform(&curves.0, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
@@ -67,7 +67,7 @@ pub(super) fn kernel_curve_helix<'py>(
     curves: &Part,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: HelixSpec = from_python(spec, "spec")?;
+    let spec: HelixSpec = from_python(spec, "")?;
     let (mesh, report) = py.detach(|| curve_helix(&curves.0, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
@@ -79,7 +79,7 @@ pub(super) fn kernel_curve_braid<'py>(
     spec: &Bound<'py, PyAny>,
     surface: Option<&Part>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: BraidSpec = from_python(spec, "spec")?;
+    let spec: BraidSpec = from_python(spec, "")?;
     let surface_mesh = surface.map(|part| &part.0);
     let (mesh, report) = py
         .detach(|| curve_braid(&curves.0, surface_mesh, &spec))
@@ -93,7 +93,7 @@ pub(super) fn kernel_curve_gather<'py>(
     curves: &Part,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: GatherSpec = from_python(spec, "spec")?;
+    let spec: GatherSpec = from_python(spec, "")?;
     let (mesh, report) = py.detach(|| curve_gather(&curves.0, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
@@ -104,7 +104,7 @@ pub(super) fn kernel_curve_sub_strands<'py>(
     curves: &Part,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: SubStrandsSpec = from_python(spec, "spec")?;
+    let spec: SubStrandsSpec = from_python(spec, "")?;
     let (mesh, report) = py.detach(|| curve_sub_strands(&curves.0, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
@@ -115,7 +115,7 @@ pub(super) fn kernel_curve_clump_bundle<'py>(
     curves: &Part,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: ClumpBundleSpec = from_python(spec, "spec")?;
+    let spec: ClumpBundleSpec = from_python(spec, "")?;
     let (mesh, report) = py.detach(|| curve_clump_bundle(&curves.0, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
@@ -127,7 +127,7 @@ pub(super) fn kernel_curve_resolve_overlap<'py>(
     spec: &Bound<'py, PyAny>,
     surface: Option<PyRef<'py, Part>>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: ResolveOverlapSpec = from_python(spec, "spec")?;
+    let spec: ResolveOverlapSpec = from_python(spec, "")?;
     let surface_mesh: Option<Mesh> = surface.map(|s| s.0.clone());
     let (mesh, report) = py
         .detach(|| curve_resolve_overlap(&curves.0, surface_mesh.as_ref(), &spec))
@@ -141,7 +141,7 @@ pub(super) fn kernel_curve_fair<'py>(
     curves: &Part,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: FairSpec = from_python(spec, "spec")?;
+    let spec: FairSpec = from_python(spec, "")?;
     let (mesh, report) = py.detach(|| curve_fair(&curves.0, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
@@ -160,7 +160,7 @@ pub(super) fn kernel_curve_indent_by_collider<'py>(
     pressers: Vec<PyRef<'py, Part>>,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: IndentSpec = from_python(spec, "spec")?;
+    let spec: IndentSpec = from_python(spec, "")?;
     let presser_meshes: Vec<Mesh> = pressers.iter().map(|p| p.0.clone()).collect();
     let (mesh, report) = py
         .detach(|| curve_indent_by_collider(&curves.0, &surface.0, &presser_meshes, &spec))
@@ -174,7 +174,7 @@ pub(super) fn kernel_curve_wrap_surface<'py>(
     surface: &Part,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: WrapSpec = from_python(spec, "spec")?;
+    let spec: WrapSpec = from_python(spec, "")?;
     let (mesh, report) = py.detach(|| curve_wrap_surface(&surface.0, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
@@ -185,7 +185,7 @@ pub(super) fn kernel_curve_knot<'py>(
     spec: &Bound<'py, PyAny>,
     surface: Option<&Part>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: KnotSpec = from_python(spec, "spec")?;
+    let spec: KnotSpec = from_python(spec, "")?;
     let surface_mesh = surface.map(|part| &part.0);
     let (mesh, report) = py.detach(|| curve_knot(surface_mesh, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
@@ -199,7 +199,7 @@ pub(super) fn kernel_curve_interpolate_guides<'py>(
     surface: &Part,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: InterpolateGuidesSpec = from_python(spec, "spec")?;
+    let spec: InterpolateGuidesSpec = from_python(spec, "")?;
     let (mesh, report) = py
         .detach(|| curve_interpolate_guides(&guides.0, &roots.0, &surface.0, &spec))
         .map_err(input)?;
@@ -213,7 +213,7 @@ pub(super) fn kernel_curve_clump<'py>(
     spec: &Bound<'py, PyAny>,
     clump_guides: Option<&Part>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: ClumpSpec = from_python(spec, "spec")?;
+    let spec: ClumpSpec = from_python(spec, "")?;
     let guides_mesh = clump_guides.map(|p| &p.0);
     let (mesh, report) = py
         .detach(|| curve_clump(&curves.0, guides_mesh, &spec))
@@ -229,7 +229,7 @@ pub(super) fn kernel_curve_align_normal<'py>(
     spec: &Bound<'py, PyAny>,
     outer_shell: Option<&Part>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: AlignNormalSpec = from_python(spec, "spec")?;
+    let spec: AlignNormalSpec = from_python(spec, "")?;
     let outer_mesh = outer_shell.map(|p| &p.0);
     let (mesh, report) = py
         .detach(|| curve_align_normal(&curves.0, &surface.0, outer_mesh, &spec))

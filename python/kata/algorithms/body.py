@@ -434,9 +434,6 @@ def muscle_shape(
     >>> float(shaped.point["position"][2,2])
     1.0
     """
-    if "origin" in shape or "insertion" in shape:
-        message = "Supply endpoints through origin_ids and insertion_ids outside shape"
-        raise ValueError(message)
     origin_resolved = selection.point_ids(geometry, origin_ids, label="origin_ids", allow_face_regions=True)
     origin_rows, _ = selection.lookup_ids(
         geometry.point["id"], origin_resolved, name="origin_ids", label="origin point"

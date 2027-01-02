@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Required, TypedDict
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -2138,8 +2138,6 @@ _BAKE_MAP_NAMES = frozenset({"normal", "ao", "thickness", "curvature", "bent_nor
 _TANGENT_SPACE_MAPS = frozenset({"normal", "bent_normal"})
 _RampInterpolation = Literal["linear", "smooth", "step"]
 _ROW_INTERPOLATION = Constraint.literal(_RampInterpolation)
-_RAMP_STOP_KEYS = frozenset({"at", "color"})
-_RAMP_ROW_KEYS = frozenset({"stops", "interpolation"})
 
 
 def _validate_bake_maps_list(maps: Sequence[str]) -> list[str]:
@@ -2341,13 +2339,21 @@ def bake_maps(  # noqa: PLR0913
     return out_images, report
 
 
-def _parse_ramp_stop(raw: Any, row_idx: int, stop_idx: int) -> tuple[float, NDArray[np.float64]]:
-    if not isinstance(raw, Mapping):
-        message = f"rows[{row_idx}][{stop_idx}] must be a mapping with 'at' and 'color'"
-        raise TypeError(message)
-    if set(raw) != _RAMP_STOP_KEYS:
-        message = f"rows[{row_idx}][{stop_idx}] must have keys {{'at', 'color'}}, got {sorted(raw)}"
-        raise ValueError(message)
+class RampStop(TypedDict):
+    """A color of a ramp at a place from 0 to 1."""
+
+    at: float
+    color: Sequence[float]
+
+
+class RampRow(TypedDict, total=False):
+    """One row of a ramp with an interpolation of its own."""
+
+    stops: Required[Sequence[RampStop]]
+    interpolation: _RampInterpolation
+
+
+def _parse_ramp_stop(raw: RampStop, row_idx: int, stop_idx: int) -> tuple[float, NDArray[np.float64]]:
     at = real(raw["at"], f"rows[{row_idx}][{stop_idx}]['at']", UNIT)
     raw_color = raw["color"]
     if isinstance(raw_color, str | bytes | bytearray) or not isinstance(raw_color, Sequence):
@@ -2380,7 +2386,7 @@ def _parse_ramp_stops(raw_stops: Any, row_idx: int) -> list[tuple[float, NDArray
 
 
 def _parse_ramp_rows(
-    rows: Sequence[Sequence[Mapping[str, Any]] | Mapping[str, Any]],
+    rows: Sequence[Any],
     default_interp: str,
 ) -> list[tuple[list[tuple[float, NDArray[np.float64]]], str]]:
     if isinstance(rows, str | bytes | bytearray) or not isinstance(rows, Sequence) or len(rows) == 0:
@@ -2392,10 +2398,6 @@ def _parse_ramp_rows(
     parsed: list[tuple[list[tuple[float, NDArray[np.float64]]], str]] = []
     for row_idx, entry in enumerate(rows):
         if isinstance(entry, Mapping):
-            extra = set(entry) - _RAMP_ROW_KEYS
-            if extra or "stops" not in entry:
-                message = f"rows[{row_idx}] mapping must contain 'stops' (and optional 'interpolation')"
-                raise ValueError(message)
             row_interp = _ROW_INTERPOLATION.check(
                 f"rows[{row_idx}]['interpolation']", entry.get("interpolation", default_interp)
             )
@@ -2426,7 +2428,7 @@ def _evaluate_ramp_row(
 
 @register(id="image_ramp")
 def image_ramp(  # noqa: PLR0913
-    rows: Sequence[Sequence[Mapping[str, Any]] | Mapping[str, Any]],
+    rows: Sequence[RampStop | RampRow | Mapping[str, Any] | Sequence[RampStop | Mapping[str, Any]]],
     *,
     width: PositiveInt = 256,
     row_height: PositiveInt = 16,

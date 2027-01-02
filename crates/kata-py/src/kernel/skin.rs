@@ -285,7 +285,7 @@ pub(super) fn kernel_skin_fit<'py>(
     frames: Vec<Frame>,
     settings: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let spec: Settings = super::from_python(settings, "fit")?;
+    let spec: Settings = super::from_python(settings, "")?;
     let matrices: Vec<_> = frames.iter().map(|f| transforms(&f.0)).collect();
     let samples = frames
         .iter()
@@ -417,7 +417,7 @@ pub(super) fn kernel_fit_bone_transforms<'py>(
         lock_m,
         lock_w,
     )?;
-    let spec: BoneFitSettings = super::from_python(settings, "fit_bone_transforms")?;
+    let spec: BoneFitSettings = super::from_python(settings, "")?;
     let params = kata_rig::bone_fit::Params {
         iterations: spec.iterations,
         transform_iterations: spec.transform_iterations,

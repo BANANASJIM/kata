@@ -254,7 +254,10 @@ fn bundled<T: serde::de::DeserializeOwned>(name: &str, text: &str) -> Result<T, 
 }
 
 fn typed<T: serde::de::DeserializeOwned>(name: &str, value: &Value) -> Result<T, Error> {
-    serde_json::from_value(value.clone()).map_err(|e| input(format!("{name}: {e}")))
+    serde_path_to_error::deserialize(value).map_err(|e| match e.path().to_string() {
+        path if path == "." => input(format!("{name}: {}", e.inner())),
+        path => input(format!("{name}.{path}: {}", e.inner())),
+    })
 }
 fn parse(path: &str) -> Result<SemanticPath, Error> {
     path.parse().map_err(input)

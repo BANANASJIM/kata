@@ -119,6 +119,13 @@ class EulerTurn(TypedDict, total=False):
     z: float
 
 
+class Plane(TypedDict):
+    """A plane by a point on it and its normal."""
+
+    origin: Sequence[float]
+    normal: Sequence[float]
+
+
 def _wrong(name: str, expected: str, given: Any, *, wrong_type: bool = False) -> Never:
     message = f"{name} must be {expected}, got {reprlib.repr(given)}"
     if wrong_type:

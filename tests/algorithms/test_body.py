@@ -356,7 +356,7 @@ def test_shape_requires_distinct_points_at_each_end(origin: list[int], insertion
 
 @pytest.mark.parametrize("key", ["origin", "insertion"])
 def test_shape_rejects_nested_endpoints(key: str) -> None:
-    with pytest.raises(ValueError, match="outside shape"):
+    with pytest.raises(ValueError, match=f"has no key {key!r}"):
         body.muscle_shape(
             STRIP, origin_ids=[10, 11], insertion_ids=[14, 15], shape={"width_axis": [1, 0, 0], key: [12]}
         )

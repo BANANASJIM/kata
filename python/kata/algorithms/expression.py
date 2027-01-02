@@ -4,16 +4,32 @@ import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from graphlib import TopologicalSorter
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
 
 from kata.core import packing
 from kata.core.algorithm import query, register
-from kata.core.arguments import Finite, NonNegativeInt, real
+from kata.core.arguments import Finite, NonNegativeInt, Turn, real
 from kata.core.value import Data, Geometry
 from kata.kernels import native
+
+
+class MorphWeight(TypedDict):
+    """How much of a morph an expression has, on the geometry of one `slot` or on all that have it."""
+
+    morph: str
+    weight: float
+    slot: NotRequired[str]
+
+
+class ExpressionPose(TypedDict):
+    """One expression: the morphs and the turns of joints that make it."""
+
+    morphs: Sequence[MorphWeight]
+    joints: NotRequired[Mapping[str, Turn]]
+
 
 type Profile = Mapping[str, Mapping[str, Any]]
 type Mixes = Mapping[str, Mapping[str, Finite]]
@@ -101,15 +117,6 @@ def _blend(poses: Profile, weights: Mapping[str, float]) -> dict[str, Any]:
 
 
 def _validate_bind_pose(name: str, pose: Any) -> dict[str, Any]:
-    if not isinstance(pose, Mapping):
-        message = f"expression {name!r} bind must be a mapping with key 'morphs', got {type(pose).__name__}"
-        raise TypeError(message)
-    if "morphs" not in pose:
-        message = (
-            f"expression {name!r} bind is missing required key 'morphs'; "
-            "expected {'morphs': [{'morph': str, 'weight': float, 'slot'?: str}, ...], 'joints'?: {...}}"
-        )
-        raise ValueError(message)
     morphs = pose["morphs"]
     if isinstance(morphs, str | bytes | bytearray) or not isinstance(morphs, Sequence):
         message = f"expression {name!r} 'morphs' must be a sequence of morph binds, got {type(morphs).__name__}"
@@ -193,7 +200,7 @@ def _expand(poses: dict[str, Any], mixes: Mixes, *, compounds: bool | Mixes) -> 
 def expression_mix(
     expressions: Data | Sequence[Data] | None = None,
     *,
-    binds: Profile | None = None,
+    binds: Mapping[str, ExpressionPose | Mapping[str, Any]] | None = None,
     mixes: Mixes | None = None,
     options: Mapping[str, Mapping[str, Any]] | None = None,
     compounds: bool | Mapping[str, Mapping[str, float]] = False,

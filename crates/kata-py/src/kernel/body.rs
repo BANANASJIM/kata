@@ -99,7 +99,7 @@ pub(super) fn kernel_soft_solve<'py>(
     meshes: Parts,
     volumes: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let settings: simulate::Settings = from_python(settings, "settings")?;
+    let settings: simulate::Settings = from_python(settings, "")?;
     let volumes = extract_volumes(volumes)?;
     let parts = meshes.iter().map(|(k, v)| (k.clone(), &v.0)).collect();
     to_python(py, &py.detach(|| settings.solve(&parts, &volumes)).map_err(input)?)

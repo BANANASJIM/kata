@@ -326,7 +326,7 @@ def test_envelope_relief_recipe_cold_replay_determinism_and_validation(tmp_path:
         deform.envelope_relief(sheet, obs_a, groups=[{"obstacles": [obs_b]}])
     with pytest.raises(ValueError, match="at least one group"):
         deform.envelope_relief(sheet, groups=[])
-    with pytest.raises(ValueError, match="unknown key"):
+    with pytest.raises(ValueError, match="has no key 'bogus'"):
         deform.envelope_relief(sheet, groups=[{"obstacles": [obs_a], "bogus": 1.0}])
     with pytest.raises(ValueError, match="unknown obstacle"):
         deform.envelope_relief(sheet, groups=[{"obstacles": ["missing"]}], obs_a=obs_a)

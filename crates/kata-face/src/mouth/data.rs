@@ -303,14 +303,7 @@ impl Data {
         let mut merged = known.unwrap_or(&standard).clone();
         match given {
             None | Some(Value::Null) => {}
-            Some(patch @ Value::Object(own)) => {
-                if let Some(key) = own.keys().find(|key| !self.design.contains_key(*key)) {
-                    let known: Vec<_> = self.design.keys().map(String::as_str).collect();
-                    return Err(input(format!(
-                        "design has no {key}. The keys of mouth design are {}",
-                        known.join(", ")
-                    )));
-                }
+            Some(patch @ Value::Object(_)) => {
                 kata_lib::json::merge(&mut merged, patch);
             }
             Some(_) => return Err(input("design is an object of mouth dimensions")),

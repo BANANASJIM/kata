@@ -20,7 +20,7 @@ ALLOWED = {
     "record": {"core.events", "core.value", "core.packing", "kernels"},
     "search": set(),
     "core.error": set(),
-    "core.material_schema": set(),
+    "core.material_schema": {"core.fields"},
     "core.standard": set(),
     "core.buffer": set(),
     "core.value": {"core.standard", "core.buffer"},
@@ -30,7 +30,8 @@ ALLOWED = {
     "core.code": set(),
     "core.asset": {"core.value", "core.error", "core.code"},
     "core.arguments": set(),
-    "core.algorithm": {"core.arguments", "core.value", "core.asset", "core.code"},
+    "core.fields": set(),
+    "core.algorithm": {"core.arguments", "core.fields", "core.value", "core.asset", "core.code"},
     "core.recipe": {"core.error", "core.buffer"},
     "core.evaluate": {
         "core.recipe",
@@ -76,7 +77,7 @@ ALLOWED = {
         "geometry",
         "kernels",
     },
-    "geometry": {"core.standard", "core.value", "core.packing", "core.selection", "kernels"},
+    "geometry": {"core.fields", "core.standard", "core.value", "core.packing", "core.selection", "kernels"},
     "kernels": {"_kata"},
 }
 ORCHESTRATION = ["core.events", "core.recipe", "core.evaluate", "core.receipt", "core.character", "core.store"]

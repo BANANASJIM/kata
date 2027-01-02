@@ -67,7 +67,31 @@ impl FromPyObject<'_, '_> for Geometry {
 }
 
 pub fn input(message: impl ToString) -> PyErr {
-    PyValueError::new_err(message.to_string())
+    let text = message.to_string();
+    Python::attach(|py| told(py, &text)).map_or_else(|error| error, PyValueError::new_err)
+}
+
+/// A message of serde about a key, in the words of `kata.core.fields`. Any other message stays as it is.
+fn told(py: Python<'_>, text: &str) -> PyResult<String> {
+    if let Some((place, field)) = text.split_once(": missing field `") {
+        return Ok(format!("{place} needs '{}'", field.trim_end_matches('`'))
+            .trim_start()
+            .to_owned());
+    }
+    let Some((place, fields)) = text.split_once(": unknown field `") else {
+        return Ok(text.to_owned());
+    };
+    // What a tool adds to the message of serde stands after the last of the names.
+    let (fields, note) = fields.rsplit_once('`').unwrap_or((fields, ""));
+    let mut names = fields.split('`').step_by(2);
+    let key = names.next().unwrap_or_default();
+    let known: Vec<_> = names.collect();
+    let place = place.strip_suffix(&format!(".{key}")).unwrap_or(place);
+    let words: String = py
+        .import("kata.core.fields")?
+        .call_method1("no_key", (key, known))?
+        .extract()?;
+    Ok(format!("{place} {words}{note}").trim_start().to_owned())
 }
 
 #[pyfunction]
@@ -95,13 +119,15 @@ pub fn from_python<T: serde::de::DeserializeOwned>(value: &Bound<'_, PyAny>, wha
     let text = dumps(value, what)?;
     let mut de = serde_json::Deserializer::from_str(&text);
     serde_path_to_error::deserialize(&mut de).map_err(|err| {
-        let path = err.path().to_string();
-        let location = if path == "." {
-            what.to_owned()
-        } else {
-            format!("{what}.{path}")
+        let path = match err.path().to_string() {
+            path if path == "." => what.to_owned(),
+            path if what.is_empty() => path,
+            path if path.starts_with('[') => format!("{what}{path}"),
+            path => format!("{what}.{path}"),
         };
-        PyValueError::new_err(format!("{location}: {}", err.into_inner()))
+        let text = err.into_inner().to_string();
+        // The line and column are those of the JSON text that the caller never sees.
+        input(format!("{path}: {}", text.split(" at line ").next().unwrap_or(&text)))
     })
 }
 

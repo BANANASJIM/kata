@@ -551,9 +551,9 @@ def test_a_reach_says_what_it_needs() -> None:
     assert "out of reach: hand.L by" in report["warnings"][0]
     with pytest.raises(ValueError, match="straight at rest; give bends"):
         rig.reach_turns(s, g, reaches={"hand.L": {"at": [0.3, 0.9, 0.3]}})
-    with pytest.raises(TypeError, match=r"is a mapping with at, such as \{'at': 'navel.L'\}"):
+    with pytest.raises(TypeError, match=r"'reaches.hand.L' .* is a mapping with at, toward.*, got 'navel.L'"):
         rig.reach_turns(s, g, reaches={"hand.L": "navel.L"})  # type: ignore[dict-item]
-    with pytest.raises(ValueError, match="needs at and takes"):
+    with pytest.raises(ValueError, match=r"has no key 'place'.* It takes at, toward"):
         rig.reach_turns(s, g, reaches={"hand.L": {"at": [0.3, 0.9, 0.3], "place": 1}})  # type: ignore[typeddict-unknown-key]
     with pytest.raises(ValueError, match="not the end of a limb"):
         rig.reach_turns(s, g, reaches={"elbow.L": {"at": [0.3, 0.9, 0.3]}})
@@ -1015,8 +1015,8 @@ def test_fit_colliders_unskinned_subset_matches_full_skeleton_voronoi() -> None:
 @pytest.mark.parametrize(
     ("turn", "message"),
     [
-        ({"mid": ["z", 90]}, r"turns\['mid'\] is \{\"axis\": \[x, y, z\], \"degrees\": 30\}"),
-        ({"mid": {"axis": [0, 0, 1], "angle": 90}}, r"turns\['mid'\] is"),
+        ({"mid": ["z", 90]}, "'turns.mid' .* is a mapping with axis, degrees or x, y, z, got"),
+        ({"mid": {"axis": [0, 0, 1], "angle": 90}}, "'turns.mid' .* has no key 'angle'. It takes axis, degrees"),
         ({"mid": {"axis": [0, 0, 0], "degrees": 90}}, r"turns\['mid'\] is"),
         ({"mid": {"axis": [0, 0, 1], "degrees": np.nan}}, r"turns\['mid'\] is"),
         ({"midd": {"axis": [0, 0, 1], "degrees": 90}}, "no joint 'midd'.*did you mean 'mid'"),
@@ -1025,7 +1025,7 @@ def test_fit_colliders_unskinned_subset_matches_full_skeleton_voronoi() -> None:
 )
 def test_a_wrong_turn_is_answered_with_the_right_form(turn: dict[str, Any], message: str) -> None:
     s = rig.append_chains(chains=[CHAIN])
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises((TypeError, ValueError), match=message):
         rig.pose_skeleton(s, turns=turn, drivers={"tip": {"source": "root", "weight": 0.5}})
 
 

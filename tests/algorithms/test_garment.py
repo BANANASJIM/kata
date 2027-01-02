@@ -548,7 +548,7 @@ def test_garment_selectors_prefix_normalization_and_spec() -> None:
     draft_top, _ = garment.draft_from_body(sheet_body, panels={"exclude": ["right"]}, offset_m=0.01)
     assert draft_top.face["id"].tolist() == [10]
     assert draft_top.face["region/panel"].tolist() == [True]
-    with pytest.raises(ValueError, match="cannot mix Selector keys"):
+    with pytest.raises(ValueError, match="has no key 'front'"):
         garment.draft_from_body(sheet_body, panels={"exclude": ["right"], "front": "left"}, offset_m=0.01)
 
     # garment_align accepts single-point Selector mappings in pairs and rejects hybrid/extra/missing keys.

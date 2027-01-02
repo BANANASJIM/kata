@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from kata.core import code, value
 from kata.core.arguments import Constraint, Length, Range
+from kata.core.fields import Record, Shape, find_wrong
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -297,6 +298,49 @@ def _field_type(hint: Any) -> Any:
     return hint
 
 
+def _shape(hint: Any, globalns: dict[str, Any] | None, known: dict[type, Record]) -> Shape | None:
+    """Where a type has records, None if it has none. `known` has the records met so far, as one can hold itself.
+
+    Beside a record, `Mapping[str, Any]` only lets a type checker accept a plain dict for it, and is not another choice.
+    """
+    shape, plain_items = Shape(), False
+    for branch in _flatten_hint(hint):
+        origin, args = typing.get_origin(branch), typing.get_args(branch)
+        if typing.is_typeddict(branch):
+            shape.records.append(_record(branch, globalns, known))
+        elif origin in (Mapping, dict) and args and args[1] is not Any:
+            shape.named = _shape(args[1], globalns, known)
+            shape.names |= shape.named is None
+        elif origin is tuple and args[-1] is not Ellipsis:
+            places = tuple(_shape(arg, globalns, known) for arg in args)
+            shape.places = places if any(places) else ()
+        elif origin in (Sequence, list, tuple) and args:
+            items = _shape(args[0], globalns, known)
+            plain_items |= items is None
+            shape.items = items or shape.items
+        shape.others |= (
+            branch is not types.NoneType and not typing.is_typeddict(branch) and origin not in (Mapping, dict)
+        )
+    if shape.items and plain_items:
+        shape.items.others = True
+    return shape if shape.records or shape.named or shape.items or shape.places else None
+
+
+def _record(hint: type, globalns: dict[str, Any] | None, known: dict[type, Record]) -> Record:
+    if hint not in known:
+        known[hint] = record = Record()
+        hints = _typeddict_hints(hint, globalns)
+        record.fields.update({name: _shape(_field_type(raw), globalns, known) for name, raw in hints.items()})
+        record.required = frozenset(name for name, raw in hints.items() if _is_required(hint, name, raw))
+    return known[hint]
+
+
+def _is_required(hint: type, name: str, raw: Any) -> bool:
+    origin = typing.get_origin(raw)
+    required: frozenset[str] = getattr(hint, "__required_keys__", frozenset())
+    return origin is typing.Required or (origin is not typing.NotRequired and name in required)
+
+
 type _Records = dict[type, dict[str, Constraint]]
 
 
@@ -410,15 +454,13 @@ def _collect_typeddict_schemas(
         if hint in seen:
             return
         seen.add(hint)
-        required_keys: frozenset[str] = getattr(hint, "__required_keys__", frozenset())
         field_hints = _typeddict_hints(hint, globalns)
         fields: dict[str, Any] = {}
         for field_name, raw in field_hints.items():
             field_type = _field_type(raw)
             entry: dict[str, Any] = {
                 "type": format_annotation(field_type),
-                "required": typing.get_origin(raw) is typing.Required
-                or (typing.get_origin(raw) is not typing.NotRequired and field_name in required_keys),
+                "required": _is_required(hint, field_name, raw),
             }
             if rule := _constraint(field_type):
                 _describe_rule(entry, field_type, rule)
@@ -619,7 +661,16 @@ class _Registered:
                 rules[name] = rule
         return rules
 
+    @cached_property
+    def _shapes(self) -> dict[str, Shape]:
+        globalns = self.function.__globals__
+        found = {name: _shape(self._type_hints.get(name), globalns, {}) for name in self.signature.parameters}
+        return {name: shape for name, shape in found.items() if shape}
+
     def check_argument(self, name: str, given: Any) -> Any:
+        if wrong := find_wrong(self._shapes.get(name), given, name):
+            message = f"parameter {wrong.place!r} of {self.id!r} {wrong.text}"
+            raise wrong.error(message)
         if rule := self._constraints.get(name):
             return rule.check(name, given, owner=self.id)
         return given

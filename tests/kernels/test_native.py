@@ -33,7 +33,7 @@ def test_vertex_normals_smooth_across_equal_position_seams() -> None:
 
 
 def test_invalid_inputs() -> None:
-    with pytest.raises(ValueError, match="settings"):
+    with pytest.raises(ValueError, match="needs 'bodies'"):
         native.kernel_soft_solve({}, {})
 
 

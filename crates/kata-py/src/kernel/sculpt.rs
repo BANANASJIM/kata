@@ -92,7 +92,7 @@ pub(super) fn kernel_sculpt_stroke<'py>(
     pin_free: &Bound<'py, PyAny>,
     region_faces: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
-    let spec: StrokeSpec = from_python(spec, "stroke")?;
+    let spec: StrokeSpec = from_python(spec, "")?;
     let pin_free = array::<f32>(pin_free, "pin_free", "float32", &[])?;
     let region_faces = region_faces
         .filter(|v| !v.is_none())

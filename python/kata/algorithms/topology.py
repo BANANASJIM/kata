@@ -14,6 +14,7 @@ from kata.core.arguments import (
     Finite,
     NonNegative,
     NonNegativeInt,
+    Plane,
     Positive,
     PositiveInt,
     Range,
@@ -22,7 +23,7 @@ from kata.core.arguments import (
     Vec3,
 )
 from kata.core.value import Geometry, checked_int_array
-from kata.geometry import inspection, transfer
+from kata.geometry import curve_schema, inspection, transfer
 from kata.kernels import native
 from kata.kernels import normals as normals_kernel
 from kata.kernels import symmetry as symmetry_kernel
@@ -39,7 +40,7 @@ type Edges = str | Sequence[Edge | str]
 type Chain = str | Sequence[int | str]
 type Faces = str | Sequence[int | str]
 type Point = int | str
-type Ring = tuple[str, Mapping[str, Any]]
+type Ring = tuple[str, curve_schema.CurveSpec | Mapping[str, Any]]
 _EDGE_ARITY = 2
 _QUAD_SIZE = 4
 _MAX_SUBDIVIDE_LEVELS = 3
@@ -1561,11 +1562,11 @@ def curve_bind(  # noqa: PLR0913
     cage: Geometry,
     *,
     vertices: Chain,
-    curve: Mapping[str, Any],
+    curve: curve_schema.CurveSpec | Mapping[str, Any],
     t: Sequence[UnitInterval] | None = None,
     marks: Mapping[str, Point] | None = None,
     pins: str | Sequence[Point] = (),
-    plane: Mapping[str, Any] | None = None,
+    plane: Plane | Mapping[str, Any] | None = None,
     divisions: PositiveInt = 1,
     level: PositiveInt = 1,
     tolerance_m: Positive | None = None,

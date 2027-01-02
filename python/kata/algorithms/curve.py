@@ -39,7 +39,7 @@ def _resolve_curve_weights(
     *,
     ids: str | Sequence[int] | NDArray[np.uint64] | None,
     region: str | None,
-    weights: Mapping[str, Any] | ArrayLike | None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None,
 ) -> list[float] | None:
     if sum(item is not None for item in (ids, region, weights)) > 1:
         message = "give at most one of ids, region, or weights"
@@ -700,7 +700,7 @@ def curve_fair(  # noqa: PLR0913
     pin_tangents: bool = False,
     ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None = None,
     fair_attributes: bool = True,
     preserve_length: bool = True,
     transport: Literal["rmf", "none"] = "rmf",

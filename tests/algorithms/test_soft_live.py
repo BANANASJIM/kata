@@ -35,7 +35,7 @@ def test_live_signed_hinge_schema_and_material() -> None:
     cfg = simulate.oriented_hinges(geometry, bending_nm=0.01, body={"bending_regions": {"base": 3}})
     assert isinstance(cfg, Data)
     (hinge,) = cfg.value["hinges"]
-    assert set(hinge) == set(spec["schemas"]["SoftHingeSpec"])
+    assert set(hinge) == set(registered("soft_solve").spec["schemas"]["SoftHingeSpec"])
     assert list(hinge["verts"]) == IDS
     assert hinge["rest_angle"] == pytest.approx(-math.pi / 4)
     assert hinge["edge_over_height"] == pytest.approx(6 / (1 + math.sqrt(2)))
@@ -56,7 +56,7 @@ def test_hinge_refuses_invalid_topology_and_body() -> None:
         simulate.oriented_hinges(sheet.replace(corner={"point": [0, 1, 2, 0, 1, 3]}), bending_nm=1)
     with pytest.raises(ValueError, match="degenerate"):
         simulate.oriented_hinges(sheet.replace(point={"position": np.zeros((4, 3))}), bending_nm=1)
-    with pytest.raises(ValueError, match="unsupported"):
+    with pytest.raises(ValueError, match="has no key 'stiffness'"):
         simulate.oriented_hinges(sheet, bending_nm=1, body={"stiffness": 1})
     with pytest.raises(TypeError, match="bending_regions"):
         simulate.oriented_hinges(sheet, bending_nm=1, body={"bending_regions": {"base": False}})
@@ -120,8 +120,14 @@ def test_a_recipe_refuses_a_value_inside_a_parameter(tmp_path: Path) -> None:
         ({"start": {"sheet": c["sheet"]}}, reads.format("start", "Geometry")),
         ({"volumes": {"sheet": Data()}}, reads.format("volumes", "Data")),
         ({"bodies": {"sheet": Data({})}}, reads.format("bodies", "Data")),
-        ({"bodies": {"sheet": {"goal": Live("sheet")}}}, plain.format(r"bodies\['sheet'\]\['goal'\]", "Live")),
-        ({"bodies": {"sheet": {"goal": [Data()]}}}, plain.format(r"bodies\['sheet'\]\['goal'\]\[0\]", "Data")),
+        (
+            {"bodies": {"sheet": {"thickness_m": Live("sheet")}}},
+            plain.format(r"bodies\['sheet'\]\['thickness_m'\]", "Live"),
+        ),
+        (
+            {"bodies": {"sheet": {"loads_n": {"a": Data()}}}},
+            plain.format(r"bodies\['sheet'\]\['loads_n'\]\['a'\]", "Data"),
+        ),
     ]
     for given, match in cases:
         with pytest.raises(kata.Refused, match=match):

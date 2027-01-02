@@ -659,6 +659,7 @@ def material_set(
     merged_pbr = _merge_section(current.get("open_pbr") or {}, open_pbr)
     merged_toon = _merge_section(current.get("kata_toon") or {}, kata_toon)
     merged_draw = _merge_section(current.get("draw") or {}, draw)
+    check_keys("open_pbr", merged_pbr, frozenset(materialx.open_pbr_schema()))
     pbr_errors = materialx.validate_open_pbr(merged_pbr)
     if pbr_errors:
         message = "; ".join(pbr_errors)
@@ -1097,7 +1098,7 @@ def transfer_proxy_normals(  # noqa: PLR0913
     transfer_tangent: bool = False,
     ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
-    weights: Mapping[str, Any] | ArrayLike | None = None,
+    weights: selection.PointWeights | Mapping[str, Any] | ArrayLike | None = None,
     write_outline: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Clean up anime shading on a face or hair, with no ugly nose shadow: take normals from a simpler shape.

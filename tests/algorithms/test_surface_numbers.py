@@ -45,7 +45,13 @@ def _rejects(field: str, function: Callable[..., object], *args: object, **kwarg
 def test_boolean_cannot_be_a_level(grid: kata.Geometry, *, flag: bool | np.bool_) -> None:
     _rejects("level", surface.subd_evaluate, grid, level=flag)
     _rejects("level", surface.subd_measure, grid, at=12, level=flag)
-    _rejects("level", surface.subd_fair, grid, level=flag, settings={"vertices": [12], "max_move_m": 0.001})
+    _rejects(
+        "level",
+        surface.subd_fair,
+        grid,
+        level=flag,
+        settings={"vertices": [12], "fair": 1, "hinge": 0, "max_move_m": 0.001},
+    )
 
 
 def test_boolean_cannot_be_a_coordinate(grid: kata.Geometry, *, flag: bool | np.bool_) -> None:
@@ -80,7 +86,13 @@ def test_nested_numbers_distinguish_flags_from_numeric_fields(grid: kata.Geometr
         "weight", surface.subd_fit, grid, grid, settings={"regions": {"unmarked": {"weight": flag, "feature": True}}}
     )
     _rejects("coverage", surface.subd_fit, grid, grid, settings={"coverage": {"samples": flag}})
-    _rejects("separate", surface.subd_fit, grid, grid, settings={"separate": {"passes": flag}})
+    _rejects(
+        "separate",
+        surface.subd_fit,
+        grid,
+        grid,
+        settings={"separate": {"region": "a", "clearance_m": 0.1, "passes": flag}},
+    )
     _rejects(
         "at",
         surface.subd_fit,

@@ -1213,7 +1213,7 @@ def test_subd_fit_target_region_closed_loop_and_errors() -> None:
     rejected("exactly one of .* got \\['start'\\]", {"start": mid_loop_ids})
     rejected("fold: invalid type", {**line, "fold": "yes"})
     rejected("curve c: a fold runs along cage edges", {**line, "fold": True})
-    rejected("has no setting 'vertices'; it takes curve, .*start", {**line, "vertices": mid_loop_ids})
+    rejected("has no key 'vertices'. It takes start, .*curve", {**line, "vertices": mid_loop_ids})
     rejected("no target is given", {"target_region": "mid"}, None)
 
 

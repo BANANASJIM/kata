@@ -305,9 +305,9 @@ def test_look_keys_are_all_known_and_a_wrong_one_is_told() -> None:
         kata.render(panel, look={"cull": True})
     with pytest.raises(ValueError, match=r"'cull'\] must be 'back'.* got \['back'\]"):
         kata.render(panel, look={"cull": ["back"]})
-    with pytest.raises(ValueError, match="unknown field") as told:
+    with pytest.raises(ValueError, match=r"has no key 'nonsense'\. It takes ") as told:
         native.render({"meshes": {}}, look={"nonsense": 1})
-    assert set(re.findall(r"`(\w+)`", str(told.value))) - {"nonsense"} == set(view._NATIVE_LOOK_KEYS)  # noqa: SLF001
+    assert set(str(told.value).partition("It takes ")[2].split(", ")) == set(view._NATIVE_LOOK_KEYS)  # noqa: SLF001
 
 
 def test_an_attribute_left_on_the_cage_is_told() -> None:

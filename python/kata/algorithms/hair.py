@@ -5,7 +5,7 @@ import itertools
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -58,9 +58,21 @@ _MIRROR_X = (-1.0, 1.0, 1.0)
 # A mirrored guide nearer to the middle than this share of its width lies on the one it is made from.
 _ON_ITSELF = 0.25
 _DEFAULT_WIDTH_M = 0.02
-_GUIDE_SPEC_KEYS = frozenset(
-    {"points", "parent", "branch_at", "width", "thickness", "twist", "normal", "taper_from", "tip_width", "cut"}
-)
+
+
+class Guide(TypedDict, total=False):
+    """One lock of `hair_guides`, or what is different on the other side of a mirrored one."""
+
+    points: Sequence[Sequence[float]] | NDArray[np.floating[Any]]
+    parent: str
+    branch_at: int
+    width: float | Sequence[float]
+    thickness: float | Sequence[float]
+    twist: float | Sequence[float]
+    normal: Sequence[float] | Sequence[Sequence[float]]
+    taper_from: float | None
+    tip_width: float | None
+    cut: str | Sequence[Sequence[float]] | None
 
 
 # What a guide says of its own tip, and the point column that holds 1 more than it, or 0 where a guide says nothing: so
@@ -83,17 +95,6 @@ def _cut_column(cuts: Sequence[Any], counts: Sequence[int]) -> dict[str, NDArray
         if cut is not None:
             row[: 2 * len(cut)] = np.ravel(cut)
     return {"curve_cut": np.repeat(rows, counts, axis=0)}
-
-
-def _validate_guide_spec_keys(name: str, spec: Mapping[str, Any]) -> None:
-    if not isinstance(spec, Mapping):
-        message = f"{name}: guide spec must be a mapping, got {type(spec).__name__}"
-        raise TypeError(message)
-    unknown = sorted(set(spec.keys()) - _GUIDE_SPEC_KEYS)
-    if unknown:
-        allowed = sorted(_GUIDE_SPEC_KEYS)
-        message = f"{name}: unknown guide spec key(s) {unknown}; allowed keys: {allowed}"
-        raise ValueError(message)
 
 
 def _stable_guide_point_id(name: str, sample_index: int) -> int:
@@ -353,7 +354,7 @@ def _mirrored_guide(spec: Mapping[str, Any], _name: str) -> dict[str, Any]:
 
 
 @register(id="hair_guides")
-def hair_guides(*, guides: Mapping[str, Mapping[str, Any] | None], mirror: bool = False) -> Geometry:
+def hair_guides(*, guides: Mapping[str, Guide | Mapping[str, Any] | None], mirror: bool = False) -> Geometry:
     """Draw hair by its center lines: named guide curves with points, width and twist, for bangs, side locks, back.
 
     Build directed-tree edge-curve `Geometry` IR with standard curve attributes and region masks.
@@ -378,9 +379,6 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any] | None], mirror: bool 
     if not guides:
         message = "Give at least one guide"
         raise ValueError(message)
-    for name, spec in guides.items():
-        if spec is not None:
-            _validate_guide_spec_keys(name, spec)
     checked = strands.outlined(guides)
     if mirror:
         mesh_mirror.need_sides(guides)

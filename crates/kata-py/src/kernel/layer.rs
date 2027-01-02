@@ -13,7 +13,7 @@ pub(super) fn kernel_layer_seat<'py>(
     settings: &Bound<'_, PyAny>,
     region: Option<&str>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let seat: Seat = from_python(settings, "seat")?;
+    let seat: Seat = from_python(settings, "")?;
     let mut mesh = geometry.0;
     seat.apply(&mut mesh, &driver.0, region).map_err(input)?;
     let pins = seat.inspect(&mesh, &driver.0, region).map_err(input)?;

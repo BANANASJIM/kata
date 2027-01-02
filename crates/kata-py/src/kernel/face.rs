@@ -197,7 +197,7 @@ pub(super) fn kernel_face_measure<'py>(
         meshes(parts)?,
         skeleton.map(|s| s.inner.clone()),
         from_python(mapping, "mapping")?,
-        from_python(options, "options")?,
+        from_python(options, "")?,
     )
     .map_err(input)?;
     to_python(py, &report)

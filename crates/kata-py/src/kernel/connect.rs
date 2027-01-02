@@ -48,7 +48,7 @@ pub(super) fn kernel_connect_bind<'py>(
         connections,
         policy,
         cover,
-    } = from_python(spec, "spec")?;
+    } = from_python(spec, "")?;
     let connections = policy
         .bind(
             &driven.0,

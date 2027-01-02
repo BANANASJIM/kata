@@ -190,7 +190,7 @@ def test_fair_invalid_arguments_raise(tmp_path: Path) -> None:
         shape.fair(grid, radius_m=0.1, weights={"ids": [10], "weights": [-0.1]})
     with pytest.raises(ValueError, match="shape"):
         shape.fair(grid, radius_m=0.1, weights=[1.0, 0.5])
-    with pytest.raises(ValueError, match="'ids' and 'weights'"):
+    with pytest.raises(ValueError, match="needs 'weights'"):
         shape.fair(grid, radius_m=0.1, weights={"ids": [10]})
     with pytest.raises(ValueError, match="length"):
         shape.fair(grid, radius_m=0.1, weights={"ids": [10, 11], "weights": [1.0]})
@@ -1149,8 +1149,8 @@ def test_a_mesh_turns_as_a_joint_does(turn: Turn | EulerTurn) -> None:
         ({"matrix": np.eye(4), "scale": 2}, ValueError, "give a matrix, or one or more"),
         ({"move_m": [1, 0, 0], "pivot": "*"}, ValueError, "pivot goes with turn or scale"),
         ({"matrix": np.eye(4), "pivot": "*"}, ValueError, "pivot goes with turn or scale"),
-        ({"turn": {"yaw": 3}}, ValueError, "turn is"),
-        ({"turn": 90}, ValueError, "turn is"),
+        ({"turn": {"yaw": 3}}, ValueError, "has no key 'yaw'. It takes axis, degrees or x, y, z"),
+        ({"turn": 90}, TypeError, "is a mapping with axis, degrees or x, y, z, got 90"),
         ({"scale": 0}, ValueError, "scale"),
         ({"scale": [1, 2]}, ValueError, "3 components"),
         ({"move_m": [1, 2]}, ValueError, "3 components"),

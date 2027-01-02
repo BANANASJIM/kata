@@ -48,11 +48,11 @@ impl Data {
         if let Some(given) = patch {
             kata_lib::json::merge(&mut merged, given);
         }
-        let design: Design = typed("brow design", &merged)?;
+        let design: Design = typed("design", &merged)?;
         for key in self.design.keys() {
             let value = merged[key].as_f64().expect("numeric design");
             if value < 0.0 || value > f64::from(f32::MAX) {
-                return Err(input(format!("brow design {key} must be finite and nonnegative")));
+                return Err(input(format!("design.{key} must be finite and nonnegative")));
             }
         }
         if design.spread == 0.0 || design.cheek_spread == 0.0 {

@@ -216,7 +216,7 @@ def test_reflected_handle_pivot_translation_and_rotation(*, named: bool) -> None
 
 
 @pytest.mark.parametrize("ids", [[True], [10.0], [10, False], np.array([10.0]), np.True_, 10.5])
-def test_seed_ids_are_strict_integers(ids: object) -> None:
+def test_seed_ids_are_strict_integers(ids: Any) -> None:  # noqa: ANN401
     with pytest.raises(TypeError, match="integer"):
         deform.geodesic_weights(_seam(), {"bad": ids})
 

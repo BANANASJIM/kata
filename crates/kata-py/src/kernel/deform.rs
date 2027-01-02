@@ -194,7 +194,7 @@ pub(super) fn kernel_patch_sculpt<'py>(
 ) -> PyResult<(Bound<'py, PyAny>, Vec<[f64; 4]>)> {
     let positions = column::<f32, 3>(positions, "positions", "float32")?;
     let external = array::<bool>(external, "external", "bool", &[])?;
-    let options = from_python(options, "options")?;
+    let options = from_python(options, "")?;
     let edit = py
         .detach(|| patch_sculpt::offsets(&positions, cols, &external, forward, &options))
         .map_err(input)?;

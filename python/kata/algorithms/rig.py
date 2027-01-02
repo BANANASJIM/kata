@@ -160,7 +160,7 @@ class Anchor(TypedDict, total=False):
 
 def _check_anchor(spec: Anchor | Settings, refs: Mapping[str, Geometry], pivots: Settings) -> None:
     ways = {"point", "joint", "mix", "center", "points", "landmark"}
-    if len(spec.keys() & ways) != 1 or spec.keys() - ways - {"toward", "share"}:
+    if len(spec.keys() & ways) != 1:
         message = f"an anchor takes one of {sorted(ways)}, got {sorted(spec)}"
         raise ValueError(message)
     if ("toward" in spec) != ("share" in spec) or ("toward" in spec and "points" not in spec):
@@ -502,9 +502,6 @@ def _strands_of_chains(
         raise ValueError(message)
     masks: dict[str, NDArray[np.bool_]] = {}
     for name, spec in chains.items():
-        if unknown := sorted(set(spec) - ChainSpec.__annotations__.keys()):
-            message = f"chain {name!r} has unknown keys {unknown}; it takes {sorted(ChainSpec.__annotations__)}"
-            raise ValueError(message)
         found, missed = selection.names_like(spec.get("strands", ()), regions)
         if missed:
             near = selection.did_you_mean(missed[0], regions)
@@ -1992,18 +1989,6 @@ def _below(parents: NDArray[Any], joint: int) -> NDArray[np.bool_]:
         out = grown
 
 
-def _check_touch(name: str, touch: Any) -> None:
-    takes = sorted(Touch.__annotations__)
-    if not isinstance(touch, Mapping):
-        message = (
-            f"reaches[{name!r}] is a mapping with at, such as {{'at': {touch!r}}}; kata.spec('Touch') has the rest"
-        )
-        raise TypeError(message)
-    if "at" not in touch or touch.keys() - Touch.__annotations__.keys():
-        message = f"reaches[{name!r}] needs at and takes {takes}, got {sorted(touch)}"
-        raise ValueError(message)
-
-
 def _carried(geometry: Geometry, posed: Skeleton) -> Geometry:
     """A skin whose joints are those of the skeleton, in its pose."""
     matrices = skin_kernel.skin_matrices(packing.from_skeleton(posed), None)
@@ -2080,7 +2065,6 @@ def reach_turns(  # noqa: PLR0913
     parents = skeleton.joint["parent"]
     limbs: dict[str, dict[str, Any]] = {}
     for name, touch in wanted.items():
-        _check_touch(name, touch)
         limb = _limb(skeleton, name)
         start, middle, end = limb.rows
         for row in limb.rows:
