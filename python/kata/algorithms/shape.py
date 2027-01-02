@@ -753,15 +753,20 @@ def _polygon_edges(geometry: Geometry) -> NDArray[np.uint32]:
     return symmetry_kernel.polygon_edges(geometry.corner["point"], geometry.face["size"])
 
 
-def _parse_fair_operator(mode: str, radius_m: float | None, relax: float | None) -> tuple[str, float, float]:
+def _default_fair_radius_m(geometry: Geometry, triangles: NDArray[Any]) -> float:
+    edges = relief_kernel.edge_pairs(triangles, _polygon_edges(geometry))
+    return _DEFAULT_RADIUS_MULT * relief_kernel.mean_edge_length(geometry.point["position"].astype(np.float64), edges)
+
+
+def _parse_fair_operator(
+    geometry: Geometry, triangles: NDArray[Any], mode: str, radius_m: float | None, relax: float | None
+) -> tuple[str, float, float]:
     if mode == "cotangent":
-        if radius_m is None:
-            message = "radius_m is required when mode='cotangent'"
-            raise ValueError(message)
         if relax is not None:
             message = "relax is only valid when mode='uniform'; omit relax for mode='cotangent'"
             raise ValueError(message)
-        return mode, float(radius_m), 0.5
+        radius = _default_fair_radius_m(geometry, triangles) if radius_m is None else float(radius_m)
+        return mode, radius, 0.5
     if radius_m is not None:
         message = "radius_m is only valid when mode='cotangent'; omit radius_m for mode='uniform'"
         raise ValueError(message)
@@ -769,10 +774,16 @@ def _parse_fair_operator(mode: str, radius_m: float | None, relax: float | None)
     return mode, 0.0, relax_val
 
 
-def _around(geometry: Geometry, near: Any, widths: float) -> NDArray[np.float64]:
+def _around(geometry: Geometry, near: Any, widths: float, *, is_region: bool = False) -> NDArray[np.float64]:
     """Weights of one near some points, falling to nothing at a distance along the surface in widths of these points."""
-    wanted = selection.point_ids(geometry, near, allow_face_regions=isinstance(near, Mapping))
-    rows, _ = selection.lookup_ids(geometry.point["id"], wanted, allow_empty=False)
+    if is_region:
+        rows = np.flatnonzero(selection.region_point_mask(geometry, near))
+        if len(rows) == 0:
+            message = f"region {near!r} has no vertices"
+            raise ValueError(message)
+    else:
+        wanted = selection.point_ids(geometry, near, allow_face_regions=isinstance(near, Mapping))
+        rows, _ = selection.lookup_ids(geometry.point["id"], wanted, allow_empty=False)
     far = widths * reach.width(geometry.point["position"][rows])
     if not far > 0:
         message = "reach_widths goes by how wide the points of ids are, and these have no width; name a line around it"
@@ -781,27 +792,32 @@ def _around(geometry: Geometry, near: Any, widths: float) -> NDArray[np.float64]
     return np.asarray(fade * fade * (3 - 2 * fade))
 
 
-def _resolve_fair_weights(
+def _resolve_fair_weights(  # noqa: PLR0913
     geometry: Geometry,
     ids: str | Sequence[int] | selection.Row | selection.Selector | None,
+    region: str | None,
     weights: Mapping[str, Any] | ArrayLike | None,
     reach_widths: float | None,
     *,
     mirror: bool,
 ) -> tuple[NDArray[np.float32], list[int]]:
-    if ids is not None and weights is not None:
-        message = "give ids or weights, not both"
+    if sum(item is not None for item in (ids, region, weights)) > 1:
+        message = "give at most one of ids, region, or weights"
         raise ValueError(message)
-    if (reach_widths is not None or mirror) and ids is None:
-        message = "reach_widths and mirror go with ids, such as the name of a line"
+    if (reach_widths is not None or mirror) and ids is None and region is None:
+        message = "reach_widths and mirror go with ids or region, such as the name of a line or face region"
         raise ValueError(message)
-    sides = [ids, mesh_mirror.swap_sides(ids)] if mirror else [ids]
+    target: Any = region if region is not None else ids
+    sides = [target, mesh_mirror.swap_sides(target)] if mirror else [target]
     if reach_widths is not None:
-        return np.max([_around(geometry, side, reach_widths) for side in sides], axis=0).astype(np.float32), []
+        return np.max(
+            [_around(geometry, side, reach_widths, is_region=region is not None) for side in sides], axis=0
+        ).astype(np.float32), []
     found = [
         selection.resolve_point_weights(
             geometry,
-            ids=side,
+            ids=None if region is not None else side,
+            region=side if region is not None else None,
             weights=weights,
             default_all=True,
             allow_missing_ids=True,
@@ -822,6 +838,7 @@ def fair(  # noqa: PLR0913
     mode: Literal["cotangent", "uniform"] = "cotangent",
     relax: UnitInterval | None = None,
     ids: str | Sequence[int] | selection.Row | selection.Selector | None = None,
+    region: str | None = None,
     reach_widths: Positive | None = None,
     mirror: bool = False,
     weights: Mapping[str, Any] | ArrayLike | None = None,
@@ -835,9 +852,10 @@ def fair(  # noqa: PLR0913
 
     Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation.
 
-    In `mode="cotangent"` (default), `radius_m` sets the implicit smoothing length scale in meters. In
-    `mode="uniform"`, each iteration applies a simultaneous Jacobi step of factor `relax` (default `0.5`, in
-    `[0, 1]`) toward the average of original polygon 1-ring neighbors (without triangulation diagonals).
+    In `mode="cotangent"` (default), `radius_m` sets the implicit smoothing length scale in meters (defaulting to
+    `1.5` times the mean polygon edge length, as in `shape.capture_relief`). In `mode="uniform"`, each iteration
+    applies a simultaneous Jacobi step of factor `relax` (default `0.5`, in `[0, 1]`) toward the average of
+    original polygon 1-ring neighbors (without triangulation diagonals).
     Passing `radius_m` with `mode="uniform"` or `relax` with `mode="cotangent"` raises `ValueError`. When
     `preserve_volume > 0`, a second pass restores low-frequency volume in both modes. In `mode="uniform"`,
     `solver_iters` records the explicit iteration count and `solver_residual` is `0.0`.
@@ -847,14 +865,15 @@ def fair(  # noqa: PLR0913
     names, IDs, groups of IDs or nested selectors, resolved on the current geometry. `mirror=True` takes those of
     the other side too, by the `.L` and `.R` in names.
 
-    With `reach_widths`, the surface around `ids` is smoothed as well, in full near them and less farther off, up to
-    that many times the width of the line in `ids`. So a shoulder or a hip is made round in a pose, for
-    `skin.skin_correctives`: `fair(posed, mode="uniform", iterations=30, ids="arm_top.L", reach_widths=1.6)`.
+    With `reach_widths`, the surface around `ids` or `region` is smoothed as well, in full near them and less
+    farther off, up to that many times the width of the selected region. So a shoulder or a hip is made round in a
+    pose, for `skin.skin_correctives`: `fair(posed, mode="uniform", iterations=30, ids="arm_top.L", reach_widths=1.6)`.
 
-    Give at most one of `ids` (stable point IDs or names of lines and landmarks, weighted at 1) or `weights` (`{ids,
-    weights}` as returned by `soft_select`, or a dense 1D array of length N in `[0, 1]`); omit both to fair the whole
-    geometry. Welds UV seams before solving so split seams never tear, preserves `morph/*`, `corner["normal"]`, and
-    soft-body `point["rest"]`, and reports moved/active counts, volume delta, solver stats, missing IDs, and folds.
+    Give at most one of `ids` (stable point IDs or names of lines and landmarks, weighted at 1), `region` (a face
+    region name, weighted at 1), or `weights` (`{ids, weights}` as returned by `soft_select`, or a dense 1D array of
+    length N in `[0, 1]`); omit all three to fair the whole geometry. Welds UV seams before solving so split seams
+    never tear, preserves `morph/*`, `corner["normal"]`, and soft-body `point["rest"]`, and reports moved/active
+    counts, volume delta, solver stats, missing IDs, and folds.
     For a subdivision cage whose smooth surface has to lose its dents while named lines stay, use `surface.subd_fair`.
     See also: `sculpt.sculpt`.
 
@@ -869,8 +888,9 @@ def fair(  # noqa: PLR0913
     >>> bool(0.0 <= out.point["position"][4, 2] < 0.2), report["moved"]
     (True, 1)
     """
-    fair_mode, radius, relax_f = _parse_fair_operator(mode, radius_m, relax)
-    dense_w, missing = _resolve_fair_weights(geometry, ids, weights, reach_widths, mirror=mirror)
+    triangles = packing.triangles_if_any(geometry)
+    fair_mode, radius, relax_f = _parse_fair_operator(geometry, triangles, mode, radius_m, relax)
+    dense_w, missing = _resolve_fair_weights(geometry, ids, region, weights, reach_widths, mirror=mirror)
     warnings: list[str] = []
     if missing:
         warnings.append(f"{len(missing)} selected point(s) no longer exist; see report['missing']")
@@ -878,7 +898,7 @@ def fair(  # noqa: PLR0913
     polygon_sizes = geometry.face["size"] if packing.has_faces(geometry) else None
     deltas_f32, stats = native.fair(
         geometry.point["position"],
-        packing.triangles_if_any(geometry),
+        triangles,
         dense_w,
         radius_m=radius,
         mode=fair_mode,
@@ -1161,7 +1181,7 @@ def symmetrize(  # noqa: PLR0913
 _RELIEF_KIND = "relief"
 _RELIEF_VERSION = 1
 _RELIEF_FRAMES = frozenset({"tangent", "normal", "world"})
-_RELIEF_DEFAULT_RADIUS_MULT = 1.5
+_DEFAULT_RADIUS_MULT = 1.5
 _RELIEF_DEFAULT_SMOOTH_ITERS = 2
 _RELIEF_MM_PER_M = 1000.0
 _VEC3_SHAPE = (3,)
@@ -1279,7 +1299,7 @@ def capture_relief(  # noqa: PLR0913
             raise ValueError(message)
         if radius_m is None:
             edges = relief_kernel.edge_pairs(mesh.triangles, mesh.polygon_edges)
-            radius_m = _RELIEF_DEFAULT_RADIUS_MULT * relief_kernel.mean_edge_length(mesh.positions, edges)
+            radius_m = _DEFAULT_RADIUS_MULT * relief_kernel.mean_edge_length(mesh.positions, edges)
         iters = _RELIEF_DEFAULT_SMOOTH_ITERS if smooth_iters is None else smooth_iters
         settings.update(source="fair", radius_m=radius_m, smooth_iters=iters, preserve_volume=preserve_volume)
         base_pos = mesh.positions

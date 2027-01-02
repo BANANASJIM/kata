@@ -166,7 +166,7 @@ def test_fair_missing_ids_warning_and_noop_cases() -> None:
 
 def test_fair_invalid_arguments_raise(tmp_path: Path) -> None:
     grid = tri_grid(side=3, spacing=0.1)
-    with pytest.raises(ValueError, match="not both"):
+    with pytest.raises(ValueError, match="at most one"):
         shape.fair(grid, radius_m=0.1, ids=[10], weights=[1.0] * 9)
     with pytest.raises(ValueError, match="radius_m"):
         shape.fair(grid, radius_m=-0.1)
@@ -396,8 +396,6 @@ def test_fair_uniform_validation_and_recipe_roundtrip(tmp_path: Path) -> None:
     quads = quad_grid(side=5, spacing=0.1)
     with pytest.raises(ValueError, match="mode"):
         shape.fair(quads, mode="bicubic")
-    with pytest.raises(ValueError, match="radius_m"):
-        shape.fair(quads)
     with pytest.raises(ValueError, match="radius_m"):
         shape.fair(quads, mode="uniform", radius_m=0.1)
     with pytest.raises(ValueError, match="relax"):
@@ -1587,3 +1585,31 @@ def test_place_validates_result_arrays_and_documents_data_arrays() -> None:
         shape.place(tri, kata.Data({}, arrays={"id": [0], "position": [[0, 0, 1], [1, 0, 0]]}))
     assert "arrays" in kata.spec("place")["doc"]
     assert ">>>" in kata.spec("place")["doc"]
+
+
+def test_fair_defaults_radius_and_accepts_region() -> None:
+    base = quad_grid(side=5, spacing=0.1)
+    pos = base.point["position"].copy()
+    pos[12, 2] = 0.05
+    fmask = np.zeros(len(base.face["size"]), dtype=bool)
+    fmask[5] = True  # quad touching vertex 12
+    bumped = base.replace(point={"position": pos}, face={"region/center": fmask})
+
+    # All-default cotangent fair succeeds using 1.5 * mean_edge_length.
+    out, rep = shape.fair(bumped)
+    assert rep["moved"] > 0
+    assert out.point["position"][12, 2] < 0.05
+
+    # region= selects a face region directly, matching the selector equivalent.
+    out_reg, rep_reg = shape.fair(bumped, radius_m=0.1, region="center", preserve_volume=0.0)
+    out_sel, _ = shape.fair(bumped, radius_m=0.1, ids={"union": ["center"]}, preserve_volume=0.0)
+    assert rep_reg["moved"] > 0
+    np.testing.assert_array_equal(out_reg.point["position"], out_sel.point["position"])
+
+    # region= also works with reach_widths and mirror.
+    out_reach, rep_reach = shape.fair(bumped, mode="uniform", region="center", reach_widths=1.0, preserve_volume=0.0)
+    assert rep_reach["moved"] >= rep_reg["moved"]
+    assert out_reach.point["position"][12, 2] < 0.05
+
+    with pytest.raises(ValueError, match="at most one"):
+        shape.fair(bumped, radius_m=0.1, ids=[12], region="center")
