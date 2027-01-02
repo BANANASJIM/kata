@@ -188,14 +188,8 @@ def test_a_chain_between_two_bunches_is_told_and_one_inside_a_bunch_is_not() -> 
     assert rigged(cards(**{f"t{k}": at for k, at in enumerate(round_)}), {"t": {}})[2]["warnings"] == []
 
 
-def test_more_chains_than_strands_and_strands_of_a_canopy_are_counted_right() -> None:
-    guides = {
-        name: {"points": [[x, 0.5 - 0.05 * k, 0] for k in range(9)], "width": 0.04, "normal": [0, 0, 1]}
-        for name, x in (("a", 0.05), ("b", 0.09), ("c", 0.13))
-    }
-    canopy, _ = hair.hair_canopy(hair.hair_guides(guides=guides), split_u=0.35)
-    _, _, report = rigged(canopy, {"h": {"count": 5}})
-    # The strand in the middle is grown into both others, and its two walls are still one strand.
+def test_more_chains_than_strands_is_told() -> None:
+    _, _, report = rigged(cards(a=(0.05, 0), b=(0.09, 0), c=(0.13, 0)), {"h": {"count": 5}})
     assert sorted(row["strands"] for row in report["chains"].values()) == [["a"], ["b"], ["c"]]
     assert report["warnings"] == ["h has 3 chains and not 5: that is all its strands give"]
 
@@ -687,25 +681,6 @@ def test_rings_are_found_on_forks_and_where_strands_are_grown_together() -> None
     at, _, rings = strands.sections(grown, sheet)
     assert at[:, 0].tolist() == [0.5, 1, 1.5, 0.5, 1, 1.5]
     assert len(np.unique(rings)) == len(sheet)
-
-
-def test_the_crown_of_a_canopy_is_not_taken_for_one_wide_strand() -> None:
-    angles = np.linspace(-1.2, 1.2, 6)
-    guides = {
-        f"s{k}": {"points": [[0.12 * math.sin(a), 0.5 - 0.04 * i, 0.12 * math.cos(a)] for i in range(9)], "width": 0.05}
-        for k, a in enumerate(angles)
-    }
-    canopy, _ = hair.hair_canopy(hair.hair_guides(guides=guides), split_u=0.4)
-    chains = {f"s{k}": {"strands": f"s{k}"} for k in range(6)}
-    skeleton, table, _ = rigged(canopy, chains)
-    for k, a in enumerate(angles):
-        root = pivot(skeleton, f"spring.hair.s{k}.01")
-        assert math.atan2(root[0], root[2]) == pytest.approx(a, abs=0.1)
-    bound, _ = skin.bind_chains(canopy, skeleton, chains=table)
-    tips = canopy.point["position"][:, 1] < 0.25
-    for k in range(6):
-        own = np.setdiff1d(points_of(bound, f"s{k}"), np.flatnonzero(~tips))
-        assert weight_of(bound, list(table.value[f"s{k}"]["joints"]))[own].min() > 0.99
 
 
 def test_part_tags_do_not_move_unmatched_strands_even_after_another_combine() -> None:

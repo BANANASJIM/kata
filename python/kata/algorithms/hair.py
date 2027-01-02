@@ -1,4 +1,4 @@
-"""Hair meshes from guide curves: locks between three lines, locks along one line, joined pieces."""
+"""Hair meshes from guide curves: locks between three lines, locks along one line."""
 
 import hashlib
 import itertools
@@ -31,7 +31,6 @@ from kata.kernels.mesh import mirror as mesh_mirror
 _MAX_GROOVES = strands.CONFIG["grooves"]["max_grooves"]
 _Grooves = Annotated[int, Range(ge=0, le=_MAX_GROOVES)]
 _Profile = float | Sequence[float]
-_FluteDepth = float | Sequence[_Profile] | Mapping[str | int, _Profile]
 _Rail = int | str
 _RailGroup = tuple[_Rail, _Rail] | tuple[_Rail, _Rail, _Rail]
 _Section = Literal["flat", "crescent", "diamond", "blade", "m_ridge", "wedge"]
@@ -97,23 +96,6 @@ def _stable_guide_point_id(name: str, sample_index: int) -> int:
     return int.from_bytes(digest, "little", signed=False)
 
 
-def _flute_profile(raw: Any, label: str) -> list[float]:
-    values = [raw] if isinstance(raw, float) else list(raw)
-    if not values:
-        message = f"{label} must not be empty"
-        raise ValueError(message)
-    return values
-
-
-def _parse_seam_index_key(key: Any) -> int:
-    if isinstance(key, str):
-        if not key.isdigit():
-            message = f"unknown flute_depth mapping key {key!r}; use integer seam indices, 'default', or 'root'/'split'"
-            raise ValueError(message)
-        return int(key)
-    return integer(key, "flute_depth seam index", AT_LEAST_ZERO)
-
-
 def _parse_custom_section(raw: Sequence[Sequence[float]] | None) -> list[list[float]] | None:
     if raw is None:
         return None
@@ -122,108 +104,6 @@ def _parse_custom_section(raw: Sequence[Sequence[float]] | None) -> list[list[fl
             message = f"custom_section[{idx}] must be a 2-element [x, y] sequence"
             raise ValueError(message)
     return [list(pt) for pt in raw]
-
-
-def _parse_flute_depth_mapping(raw: Mapping[Any, Any]) -> dict[str, Any]:
-    if not raw:
-        message = "flute_depth mapping must not be empty"
-        raise ValueError(message)
-    keys = set(raw.keys())
-    if keys <= {"root", "mid", "split"}:
-        if "root" not in raw or "split" not in raw:
-            message = "flute_depth profile mapping requires both 'root' and 'split' keys"
-            raise ValueError(message)
-        prof = [raw[key] for key in ("root", "mid", "split") if key in raw]
-        if not all(isinstance(depth, float) for depth in prof):
-            message = "flute_depth root, mid and split each take one depth"
-            raise TypeError(message)
-        return {
-            "flute_depth": prof[0],
-            "flute_depth_values": None,
-            "flute_depth_profile": prof,
-            "flute_depth_per_seam": None,
-            "flute_depth_overrides": None,
-        }
-    if keys == {"profile"}:
-        prof = _flute_profile(raw["profile"], "flute_depth['profile']")
-        return {
-            "flute_depth": prof[0],
-            "flute_depth_values": None,
-            "flute_depth_profile": prof,
-            "flute_depth_per_seam": None,
-            "flute_depth_overrides": None,
-        }
-    default_prof: list[float] | None = None
-    overrides: dict[int, list[float]] = {}
-    for key, val in raw.items():
-        if key == "default":
-            default_prof = _flute_profile(val, "flute_depth['default']")
-            continue
-        seam_idx = _parse_seam_index_key(key)
-        overrides[seam_idx] = _flute_profile(val, f"flute_depth[{seam_idx}]")
-    return {
-        "flute_depth": 0.25 if default_prof is None else default_prof[0],
-        "flute_depth_values": None,
-        "flute_depth_profile": default_prof,
-        "flute_depth_per_seam": None,
-        "flute_depth_overrides": overrides,
-    }
-
-
-def _parse_flute_depth(flute_depth: _FluteDepth) -> dict[str, Any]:
-    if isinstance(flute_depth, float):
-        return {
-            "flute_depth": flute_depth,
-            "flute_depth_values": None,
-            "flute_depth_profile": None,
-            "flute_depth_per_seam": None,
-            "flute_depth_overrides": None,
-        }
-    if isinstance(flute_depth, Mapping):
-        return _parse_flute_depth_mapping(flute_depth)
-    items = list(flute_depth)
-    if not items:
-        message = "flute_depth sequence must not be empty"
-        raise ValueError(message)
-    has_nested = any(isinstance(it, Sequence) for it in items)
-    if has_nested:
-        per_seam = [_flute_profile(it, f"flute_depth[{idx}]") for idx, it in enumerate(items)]
-        return {
-            "flute_depth": 0.25,
-            "flute_depth_values": None,
-            "flute_depth_profile": None,
-            "flute_depth_per_seam": per_seam,
-            "flute_depth_overrides": None,
-        }
-    if isinstance(flute_depth, tuple):
-        return {
-            "flute_depth": items[0],
-            "flute_depth_values": None,
-            "flute_depth_profile": items,
-            "flute_depth_per_seam": None,
-            "flute_depth_overrides": None,
-        }
-    return {
-        "flute_depth": items[0],
-        "flute_depth_values": items,
-        "flute_depth_profile": None,
-        "flute_depth_per_seam": None,
-        "flute_depth_overrides": None,
-    }
-
-
-def _parse_bank(bank: Sequence[int] | str | None) -> tuple[list[int] | None, str | None]:
-    if bank is None:
-        return None, None
-    if isinstance(bank, str):
-        if not bank:
-            message = "bank attribute name must be non-empty"
-            raise ValueError(message)
-        return None, bank
-    if isinstance(bank, (bool, np.bool_)):
-        message = "bank must be a sequence of ints or attribute name, not bool"
-        raise TypeError(message)
-    return [integer(item, f"bank[{i}]") for i, item in enumerate(bank)], None
 
 
 def _surface_whole(curves: Geometry) -> dict[str, Any]:
@@ -497,60 +377,6 @@ def _validate_uv_slot_attr(curves: Geometry, uv_slot_attr: str | None) -> str | 
     return uv_slot_attr
 
 
-def _shared_cards_spec(  # noqa: PLR0913
-    guides: Geometry,
-    *,
-    section: str,
-    custom_section: Sequence[Sequence[float]] | None,
-    custom_closed: bool,
-    custom_creases: Sequence[int] | None,
-    grooves: int,
-    groove_depth: float,
-    groove_open_u: float,
-    tip: str | None,
-    tip_width: float | None,
-    tip_thickness: float | None,
-    taper_from: float | None,
-    root_flatness: float,
-    cut_tip: str,
-    max_turn_deg: float | None,
-    root_thickness_floor: float,
-    uv_pad: float,
-    uv_layout: str,
-    uv_density: str,
-    uv_slots: int,
-    uv_slot_attr: str | None,
-    cap_roots: bool,
-    release_aspect: float,
-    release_rings: int,
-) -> dict[str, Any]:
-    return {
-        "section": section,
-        "custom_section": _parse_custom_section(custom_section),
-        "custom_closed": custom_closed,
-        "custom_creases": custom_creases,
-        "grooves": grooves,
-        "groove_depth": groove_depth,
-        "groove_open_u": groove_open_u,
-        "tip": tip,
-        "tip_width": tip_width,
-        "tip_thickness": tip_thickness,
-        "taper_from": taper_from,
-        "root_flatness": root_flatness,
-        "cut_tip": cut_tip,
-        "max_turn_deg": max_turn_deg,
-        "root_thickness_floor": root_thickness_floor,
-        "uv_pad": uv_pad,
-        "uv_layout": uv_layout,
-        "uv_density": uv_density,
-        "uv_slots": uv_slots,
-        "uv_slot_attr": _validate_uv_slot_attr(guides, uv_slot_attr),
-        "cap_roots": cap_roots,
-        "release_aspect": release_aspect,
-        "release_rings": release_rings,
-    }
-
-
 @register(id="hair_cards", live=("guides", "body", "cover"), point_sources=points_from("guides"))
 def hair_cards(  # noqa: PLR0913
     guides: Geometry,
@@ -650,7 +476,7 @@ def hair_cards(  # noqa: PLR0913
 
     `report["diagnostics"]` measures the swept mesh without judging it: `max_segment_turn_deg` of the guides,
     `max_normal_step_m` and `max_lateral_step_m` of one section column across one station interval, `zones`
-    (`"body"`, `"crown"`, `"fork_stitch"`, `"release"`, `"root_cap"`, `"tip"`) with `max_fold_deg`,
+    (`"body"`, `"fork_stitch"`, `"release"`, `"root_cap"`, `"tip"`) with `max_fold_deg`,
     `min_ring_dihedral_deg`, `inverted_faces` and `first_inverted`, and `open_boundary_loops`,
     `open_boundary_edges` and `nonmanifold_edges`. Every extreme holds its `value` and its place: `strand` (-1 when
     nothing qualified), `segment`, `station`, `curve_u` and `column`. `report["forks"]` has one record per Y-split
@@ -664,183 +490,34 @@ def hair_cards(  # noqa: PLR0913
     >>> [zone["zone"] for zone in report["diagnostics"]["zones"]], report["diagnostics"]["open_boundary_edges"]
     (['body', 'root_cap', 'tip'], 0)
     """
-    spec = _shared_cards_spec(
-        guides,
-        section=section,
-        custom_section=custom_section,
-        custom_closed=custom_closed,
-        custom_creases=custom_creases,
-        grooves=grooves,
-        groove_depth=groove_depth,
-        groove_open_u=groove_open_u,
-        tip=tip,
-        tip_width=tip_width,
-        tip_thickness=tip_thickness,
-        taper_from=taper_from,
-        root_flatness=root_flatness,
-        cut_tip=cut_tip,
-        max_turn_deg=max_turn_deg,
-        root_thickness_floor=root_thickness_floor,
-        uv_pad=uv_pad,
-        uv_layout=uv_layout,
-        uv_density=uv_density,
-        uv_slots=uv_slots,
-        uv_slot_attr=uv_slot_attr,
-        cap_roots=cap_roots,
-        release_aspect=release_aspect,
-        release_rings=release_rings,
-    )
+    spec: dict[str, Any] = {
+        "section": section,
+        "custom_section": _parse_custom_section(custom_section),
+        "custom_closed": custom_closed,
+        "custom_creases": custom_creases,
+        "grooves": grooves,
+        "groove_depth": groove_depth,
+        "groove_open_u": groove_open_u,
+        "tip": tip,
+        "tip_width": tip_width,
+        "tip_thickness": tip_thickness,
+        "taper_from": taper_from,
+        "root_flatness": root_flatness,
+        "cut_tip": cut_tip,
+        "max_turn_deg": max_turn_deg,
+        "root_thickness_floor": root_thickness_floor,
+        "uv_pad": uv_pad,
+        "uv_layout": uv_layout,
+        "uv_density": uv_density,
+        "uv_slots": uv_slots,
+        "uv_slot_attr": _validate_uv_slot_attr(guides, uv_slot_attr),
+        "cap_roots": cap_roots,
+        "release_aspect": release_aspect,
+        "release_rings": release_rings,
+    }
     skin = None if body is None else packing.surface(body)
     over = None if cover is None else packing.surface(cover)
     mesh, report = native.hair_cards(packing.lines(guides), spec, body=skin, cover=over)
-    return packing.to_geometry(mesh, _surface_whole(guides)), report
-
-
-@register(id="hair_canopy", live=("guides", "body", "cover"), point_sources=points_from("guides"))
-def hair_canopy(  # noqa: PLR0913
-    guides: Geometry,
-    *,
-    body: Geometry | None = None,
-    cover: Geometry | None = None,
-    split_u: Annotated[float | Sequence[float], Range(gt=0, lt=1)] = 0.30,
-    wrap: bool = False,
-    flute_depth: Annotated[_FluteDepth, UNIT] = 0.25,
-    root_seam: Geometry | None = None,
-    bank: Sequence[int] | str | None = None,
-    seam_depth_m: NonNegative | None = None,
-    section: _Section = "crescent",
-    grooves: _Grooves = 0,
-    groove_depth: UnitInterval = 0.5,
-    groove_open_u: UnitInterval = 0.5,
-    tip: _Tip | None = None,
-    tip_width: UnitInterval | None = None,
-    tip_thickness: UnitInterval | None = None,
-    taper_from: _TaperFrom | None = None,
-    root_flatness: UnitInterval = 0.0,
-    cut_tip: _CutTip = "feathered",
-    max_turn_deg: _MaxTurn | None = 10.0,
-    root_thickness_floor: UnitInterval = 0.01,
-    uv_pad: _UvPad = 0.005,
-    uv_layout: _UvLayout = "atlas_rows",
-    uv_density: _UvDensity = "area",
-    uv_slots: PositiveInt = 8,
-    uv_slot_attr: str | None = None,
-    cap_roots: bool = True,
-    release_aspect: Positive = 1.0,
-    release_rings: _ReleaseRings = 4,
-    custom_section: Sequence[Sequence[Finite]] | None = None,
-    custom_closed: bool = True,
-    custom_creases: Sequence[NonNegativeInt] | None = None,
-) -> tuple[Geometry, dict[str, Any]]:
-    """Join guide curves side by side into one smooth piece that splits lower down.
-
-    Sweep a canopy that splits into locks at `split_u` and check it against optional `body` and `cover` surfaces.
-
-    As in `hair_cards`, check the middle and both edges of each strand against `body` underneath and
-    `cover` above. These checks populate `report["warnings"]` and, with a cover, `report["cover"]`.
-
-    For `u in [0, split_u]`, adjacent strands share welded outer and inner seam vertices bridged along
-    normal-projected cubic Hermite dome arcs with C1 cosine-sculpted `flute_depth` (scalar float, 1D `list`
-    of per-seam weights, `tuple` longitudinal profile `(root, ..., split)` applied across every seam even
-    when its length matches `seams_welded`, nested per-seam `(root, mid, split)` tuples, or mapping
-    `{"root": ..., "mid": ..., "split": ...}` / `{seam_index: depth_or_profile, "default": ...}`). At
-    `u == split_u` (uniform scalar or per-strand sequence), each seam starts to open: over `release_aspect` times
-    the distance between the two strands, in `release_rings` rings, the welded section turns smoothly into each
-    lock's own section while two side walls close the cleft. A larger `release_aspect` opens the seam more slowly.
-    Below that the locks are independent closed volumes with continuous outer normals, supporting all `hair_cards`
-    cross-sections (`"crescent"`, `"diamond"`, `"blade"`, `"m_ridge"`, `"wedge"`, `"flat"`, `custom_section` +
-    `custom_creases`), parameterized `grooves`, independent `tip_thickness`/`root_flatness`, `cut_tip`, tips, and
-    downstream `out_degree >= 2` Y-splits below `split_u`. Pass `root_seam` (an open
-    edge-curve parting line) with optional `bank` (explicit 2-bank sequence, integer attribute name such as
-    `"curve_group"`, or automatic geometric classification) and `seam_depth_m` to weld two opposing guide banks
-    along a recessed curved parting valley instead of a single-point radial apex. The ridge follows a smooth curve
-    through the points of `root_seam`, with two spans per authored one. Strands rooted beyond a seam end fan around
-    it, and the valley fades out there. With `wrap=True` the ridge ends inside the ring of roots, even if
-    `root_seam` reaches further. Place the bank roots to either side of `root_seam`, not on it: the shoulders need
-    that width, and `report["warnings"]` names strands whose sideways clearance is too small for `seam_depth_m`. Set
-    `wrap=True` to close a 360-degree crown ring. Emits the full `hair_cards` attribute contract (`uv`, zero-overlap
-    `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `curve_index`, `region/outer`, `region/inner`, discrete
-    curve integer attributes, `morph/*`, and `whole["materials"]`).
-
-    Strips of a surface that lie side by side make good guides: a smooth crown with grooves from `split_u` on.
-    `tip_width`, `tip_thickness`, `taper_from`, `root_flatness`, `cut_tip`, `grooves`, `groove_depth`,
-    `groove_open_u`, and `max_turn_deg` work as in `hair_cards`; no lock narrows above its `split_u`.
-
-    `report["diagnostics"]` and `report["forks"]` hold the raw measurements that `hair_cards` describes.
-    `report["seams"]` has one record per welded seam, in per-seam `flute_depth` order, with `split_u`,
-    `release_end_u`, `release_clamped` (the guides end before the full release), `rings_in_release`,
-    `gap_at_release_end_m` (negative where the free rims overlap), `max_fold_deg`, `max_normal_step_m` and
-    `max_lateral_step_m`. With `root_seam`, `report["parting"]` measures the crown:
-    `pole_strands` rooted beyond the front and back seam ends, `seam_inset_m` cut off those ends,
-    `min_owned_seam_len_m`, `max_ridge_step_m`, `valley_depth_m`, `min_root_clearance_m` and `depth_clamped`;
-    otherwise it is `None`.
-
-    >>> from kata.algorithms.hair import hair_guides
-    >>> g = hair_guides(guides={
-    ...     "a": {"points": [[-0.03, 1, 0], [-0.03, 0.5, 0.01], [-0.03, 0, 0]], "width": 0.03},
-    ...     "b": {"points": [[0.03, 1, 0], [0.03, 0.5, 0.01], [0.03, 0, 0]], "width": 0.03},
-    ... })
-    >>> canopy, report = hair_canopy(g, split_u=0.35, flute_depth=0.25)
-    >>> report["strands"], report["seams_welded"], {"uv", "uv1", "tangent", "flow"} <= canopy.corner.keys()
-    (2, 1, True)
-    >>> report["seams"][0]["strands"], report["seams"][0]["gap_at_release_end_m"] > 0, report["parting"]
-    ([0, 1], True, None)
-    """
-    if isinstance(split_u, float):
-        split_scalar = split_u
-        split_per_strand: list[float] | None = None
-    else:
-        split_scalar = 0.30
-        split_per_strand = list(split_u)
-    if root_seam is not None and not isinstance(root_seam, Geometry):
-        message = f"root_seam must be a Geometry or None, got {type(root_seam).__name__}"
-        raise TypeError(message)
-
-    flute_spec = _parse_flute_depth(flute_depth)
-    bank_per_strand, bank_attr = _parse_bank(bank)
-    spec: dict[str, Any] = {
-        "split_u": split_scalar,
-        "split_u_per_strand": split_per_strand,
-        "wrap": wrap,
-        **flute_spec,
-        "bank_per_strand": bank_per_strand,
-        "bank_attr": bank_attr,
-        "seam_depth_m": seam_depth_m,
-        **_shared_cards_spec(
-            guides,
-            section=section,
-            custom_section=custom_section,
-            custom_closed=custom_closed,
-            custom_creases=custom_creases,
-            grooves=grooves,
-            groove_depth=groove_depth,
-            groove_open_u=groove_open_u,
-            tip=tip,
-            tip_width=tip_width,
-            tip_thickness=tip_thickness,
-            taper_from=taper_from,
-            root_flatness=root_flatness,
-            cut_tip=cut_tip,
-            max_turn_deg=max_turn_deg,
-            root_thickness_floor=root_thickness_floor,
-            uv_pad=uv_pad,
-            uv_layout=uv_layout,
-            uv_density=uv_density,
-            uv_slots=uv_slots,
-            uv_slot_attr=uv_slot_attr,
-            cap_roots=cap_roots,
-            release_aspect=release_aspect,
-            release_rings=release_rings,
-        ),
-    }
-    packed_seam = None if root_seam is None else packing.lines(root_seam)
-    mesh, report = native.hair_canopy(
-        packing.lines(guides),
-        spec,
-        root_seam=packed_seam,
-        body=None if body is None else packing.surface(body),
-        cover=None if cover is None else packing.surface(cover),
-    )
     return packing.to_geometry(mesh, _surface_whole(guides)), report
 
 
@@ -915,7 +592,7 @@ def hair_sheet(  # noqa: PLR0913
     custom_closed: bool = True,
     custom_creases: Sequence[NonNegativeInt] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Make hair lock by lock, as bangs, a bob, a ponytail or twin tails, each from two edge curves and a crest.
+    """Make hair lock by lock, as bangs, a bob, long hair, a ponytail or twin tails, each from two edges and a crest.
 
     Loft two edge rails and an optional third crest rail for varying thickness and ridge position.
 

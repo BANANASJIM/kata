@@ -65,14 +65,8 @@ pub struct Guides {
 ///
 /// A strand narrows if its width is one number or that of a surface it was cut from. Widths that were given point by
 /// point are kept, unless `spec` or the strand itself asks for a tip. What a strand says of its own tip goes first.
-/// `held[k]` is the parameter down to which the `k`-th strand keeps its full width in any case. All run in the middle of
-/// their strands.
-pub fn guides(
-    curves: &Mesh,
-    spec: &CardsSpec,
-    resolved: &ResolvedSpec,
-    held: impl Fn(usize) -> f64,
-) -> Result<Guides, String> {
+/// All run in the middle of their strands.
+pub fn guides(curves: &Mesh, spec: &CardsSpec, resolved: &ResolvedSpec) -> Result<Guides, String> {
     let taper_cfg = hair_config().taper;
     let tip = resolved.tip;
     let from = spec.taper_from.unwrap_or(taper_cfg.full_share);
@@ -102,7 +96,7 @@ pub fn guides(
         from,
         asked: spec.tip_width.is_some() || spec.tip_thickness.is_some() || spec.taper_from.is_some(),
     };
-    let tips = taper.apply(&mut graph, &held)?;
+    let tips = taper.apply(&mut graph)?;
     if resolved.section.closed {
         // QuadChisel scales tip thickness by chisel_height during sweep, so sink the tip by that height.
         let mut restore = Vec::new();
@@ -135,7 +129,7 @@ struct Taper {
 }
 
 impl Taper {
-    fn apply(&self, graph: &mut CurveGraph, held: &impl Fn(usize) -> f64) -> Result<BTreeMap<usize, TipMode>, String> {
+    fn apply(&self, graph: &mut CurveGraph) -> Result<BTreeMap<usize, TipMode>, String> {
         let taper_cfg = hair_config().taper;
         let (_, u) = graph.vertex_arc_parameters();
         if self.root_flatness > 0.0 {
@@ -200,10 +194,7 @@ impl Taper {
             if !(asked || whole || wide - narrow <= SAME * wide) {
                 continue;
             }
-            let start = own_from
-                .unwrap_or(self.from)
-                .max(u[segment.vertices[0]])
-                .max(held(strand[i]));
+            let start = own_from.unwrap_or(self.from).max(u[segment.vertices[0]]);
             let chisel = mode == TipMode::QuadChisel;
             let w_end = if chisel { left.max(taper_cfg.chisel_width) } else { left };
             let th_end = if chisel {

@@ -582,7 +582,7 @@ pub fn cut(
     if courses.is_empty() {
         return Err("give at least one strip".into());
     }
-    // Side by side as they lie on the surface, which is how a canopy sews them.
+    // Side by side as they lie on the surface.
     let place = |course: &Course| {
         if sheet.is_closed() {
             course.middle().rem_euclid(sheet.span)

@@ -11,7 +11,7 @@ use crate::builder::{
     subset_discrete_ints,
 };
 use crate::cut::{Outline, columns, draw_back, draw_back_feathered, finish_feathered_cut};
-use crate::diag::{Event, Measurement};
+use crate::diag::Measurement;
 use crate::fork::{Trunk, emit_fork};
 use crate::report::{ForkRecord, Zone};
 use crate::section::{CutTip, SectionProfile, TipMode, Wall};
@@ -345,7 +345,7 @@ pub struct BranchState {
     pub uv1_inner_v_range: [f64; 2],
     pub uv1_root_cap_v: [f64; 2],
     pub uv1_tip_cap_v: [f64; 2],
-    /// Pre-emitted first ring when this segment begins at a manifold Y-split or canopy detachment.
+    /// Pre-emitted first ring when this segment begins at a manifold Y-split.
     pub start: Option<SweepRing>,
     /// Index of the first segment vertex to emit after `start` (1 for full segments).
     pub start_vertex_idx: usize,
@@ -541,7 +541,7 @@ pub fn sweep_segment(
             ring: last_ring,
             frame: frames[n - 1],
             regions: &end_edge_regions,
-            event: Event::Fork(u32::try_from(totals.forks.len()).unwrap_or(u32::MAX)),
+            index: u32::try_from(totals.forks.len()).unwrap_or(u32::MAX),
         };
         let (branches, record) = emit_fork(ctx, builder, &trunk, children, clefts);
         totals.forks.push(record);

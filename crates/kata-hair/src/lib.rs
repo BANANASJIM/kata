@@ -1,11 +1,10 @@
-//! Anime hair card sweeping, continuous canopy detachment, and paired-rail lofting from unified edge-curve IR.
+//! Anime hair card sweeping and paired-rail lofting from unified edge-curve IR.
 
 pub mod builder;
 pub mod loft;
 pub mod section;
 
 mod blend;
-mod canopy;
 mod cards;
 mod cover;
 mod cut;
@@ -20,10 +19,7 @@ mod sweep;
 mod taper;
 mod uv;
 
-pub use canopy::canopy;
 pub use cards::cards;
 pub use findings::Around;
-pub use report::{
-    CanopyReport, CardsReport, Extreme, ForkRecord, PartingRecord, SeamRecord, SweepDiagnostics, Zone, ZoneFold,
-};
-pub use spec::{CanopySpec, CardsSpec};
+pub use report::{CardsReport, Extreme, ForkRecord, SweepDiagnostics, Zone, ZoneFold};
+pub use spec::CardsSpec;

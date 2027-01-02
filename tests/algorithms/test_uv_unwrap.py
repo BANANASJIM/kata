@@ -914,7 +914,6 @@ def test_canonical_top_left_v_down_upright_render_bake_and_inspect(tmp_path: Pat
     )
     cards, _ = hair.hair_cards(guides, section="flat", tip="blunt_cap", uv_layout="single_row")
     sheet, _ = hair.hair_sheet(guides, section="flat", tip="blunt_cap", uv_layout="single_row")
-    canopy, _ = hair.hair_canopy(guides, split_u=0.35, section="flat", tip="blunt_cap", uv_layout="single_row")
 
     lib = kata.Library(tmp_path / "lib")
     tex_asset = lib.add("red_blue", red_top_blue_bot, kind="image", **toy.ABOUT)
@@ -925,7 +924,6 @@ def test_canonical_top_left_v_down_upright_render_bake_and_inspect(tmp_path: Pat
         ("uv_project_cylindrical", cyl_panel),
         ("hair_cards", cards),
         ("hair_sheet", sheet),
-        ("hair_canopy", canopy),
     ):
         stats = texture.uv_inspect(geom, uv="uv", resolution=1024)
         assert stats["flipped_triangles"] == 0, f"{label}: {stats}"

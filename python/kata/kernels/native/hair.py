@@ -30,24 +30,6 @@ def strand_thickness(widths: NDArray[Any], shares: NDArray[Any]) -> NDArray[np.f
     return np.asarray(_kata.kernel_strand_thickness(widths.tolist(), shares.tolist()), dtype=np.float32)
 
 
-def hair_canopy(
-    curves: Mesh,
-    spec: Mapping[str, Any],
-    *,
-    root_seam: Mesh | None = None,
-    body: Mesh | None = None,
-    cover: Mesh | None = None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    part, report = _kata.kernel_hair_canopy(
-        _part(curves),
-        spec,
-        root_seam=None if root_seam is None else _part(root_seam),
-        body=None if body is None else _part(body),
-        cover=None if cover is None else _part(cover),
-    )
-    return _mesh(part), report
-
-
 def hair_sheet(rails: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     part, report = _kata.kernel_hair_sheet(_part(rails), spec)
     return _mesh(part), report

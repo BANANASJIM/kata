@@ -4,14 +4,14 @@ use serde::Serialize;
 
 use crate::section::TipMode;
 
-/// An extreme value and its place; `segment` is 0 on the canopy shell and `column` is a section vertex index.
+/// An extreme value and its place; `column` is a section vertex index.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Extreme {
     pub value: f64,
     /// Index as in `face["curve_index"]`, or -1 when nothing qualified.
     pub strand: i32,
     pub segment: u32,
-    /// Ring index within the strand, counted from its root and including crown rows.
+    /// Ring index within the strand, counted from its root.
     pub station: u32,
     pub curve_u: f64,
     pub column: u32,
@@ -23,10 +23,9 @@ pub struct Extreme {
 pub enum Zone {
     #[default]
     Body,
-    Crown,
     /// Fan from a parent ring to its children's merged ring.
     ForkStitch,
-    /// The rings over which neighbors separate, below a canopy seam or a fork, with the side walls of the cleft.
+    /// The rings over which neighbors separate, below a fork, with the side walls of the cleft.
     Release,
     RootCap,
     Tip,
@@ -87,43 +86,6 @@ pub struct ForkRecord {
     pub max_normal_step_m: Extreme,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
-pub struct SeamRecord {
-    /// Seam index as in a per-seam `flute_depth`.
-    pub seam: u32,
-    pub strands: [i32; 2],
-    pub split_u: f64,
-    pub release_end_u: f64,
-    pub release_len_m: f64,
-    /// Whether the guides are too short for the full `release_aspect`.
-    pub release_clamped: bool,
-    pub rings_in_release: u32,
-    /// Signed transverse distance between the two free rims at `release_end_u`; negative where they overlap.
-    pub gap_at_release_end_m: f64,
-    pub max_fold_deg: Extreme,
-    /// Largest column steps on the halves of the two strands that face this seam.
-    pub max_normal_step_m: Extreme,
-    pub max_lateral_step_m: Extreme,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct PartingRecord {
-    pub ridge_vertices: u32,
-    /// Strands rooted beyond the front and back end of the seam.
-    pub pole_strands: [Vec<i32>; 2],
-    /// How far a wrapped crown's ridge ends inside the front and back end of `root_seam`, to stay within the roots.
-    pub seam_inset_m: [f64; 2],
-    /// Shortest seam arc owned by a strand rooted beside the seam.
-    pub min_owned_seam_len_m: Extreme,
-    /// Largest height change between adjacent ridge vertices, at the strand that shapes them most.
-    pub max_ridge_step_m: Extreme,
-    /// Smallest and largest height of a strand's first ring above the ridge, along the ridge normal.
-    pub valley_depth_m: [Extreme; 2],
-    pub min_root_clearance_m: Extreme,
-    /// Ridge vertices where the least wall thickness reduced `seam_depth_m`.
-    pub depth_clamped: u32,
-}
-
 /// Report returned by [`cards`](crate::cards).
 #[derive(Clone, Debug, Serialize)]
 pub struct CardsReport {
@@ -155,30 +117,4 @@ pub struct CoverReport {
     /// How many run under it somewhere, and how many lie outside it somewhere.
     pub under: usize,
     pub outside: usize,
-}
-
-/// Report returned by [`canopy`](crate::canopy()).
-#[derive(Clone, Debug, Serialize)]
-pub struct CanopyReport {
-    pub strands: usize,
-    pub seams_welded: usize,
-    pub splits: usize,
-    pub wrap: bool,
-    pub parted: bool,
-    pub section: String,
-    pub tip: TipMode,
-    pub uv_layout: String,
-    pub uv_density: String,
-    pub polygons: usize,
-    pub outer_faces: usize,
-    pub inner_faces: usize,
-    pub min_uv_width_px_at_1k: f64,
-    pub min_uv1_width_px_at_1k: f64,
-    pub warnings: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cover: Option<CoverReport>,
-    pub diagnostics: SweepDiagnostics,
-    pub seams: Vec<SeamRecord>,
-    pub forks: Vec<ForkRecord>,
-    pub parting: Option<PartingRecord>,
 }

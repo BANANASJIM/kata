@@ -449,7 +449,6 @@ def _strand_lines(curves: Geometry) -> _StrandLines:
             curves.face["size"],
             strand=curves.face.get("curve_index", np.zeros(len(curves.face["size"]), dtype=np.int32)),
             regions={name: curves.face[f"{selection.REGION_PREFIX}{name}"] for name in names},
-            inner=curves.face.get(f"{selection.REGION_PREFIX}inner"),
         )
         rings = np.full(len(made.position), -1, dtype=np.int32)
         rings[made.ring] = structure[made.member]
