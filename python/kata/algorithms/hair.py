@@ -736,7 +736,7 @@ def hair_canopy(  # noqa: PLR0913
     custom_closed: bool = True,
     custom_creases: Sequence[NonNegativeInt] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Join guide curves side by side into one smooth piece that splits into tips lower down, as for a tail or fur.
+    """Join guide curves side by side into one smooth piece that splits lower down.
 
     Sweep a canopy that splits into locks at `split_u` and check it against optional `body` and `cover` surfaces.
 
@@ -868,7 +868,7 @@ def hair_sheet(  # noqa: PLR0913
     custom_closed: bool = True,
     custom_creases: Sequence[NonNegativeInt] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Make hair, bangs or a ponytail lock by lock, each between two edge curves, with or without a third for its crest.
+    """Make hair lock by lock, as bangs, a bob, a ponytail or twin tails, each from two edge curves and a crest.
 
     Loft two edge rails and an optional third crest rail for varying thickness and ridge position.
 

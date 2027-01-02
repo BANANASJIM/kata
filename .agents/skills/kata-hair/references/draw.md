@@ -2,81 +2,105 @@
 
 Scripts use millimetres and degrees: +Y up, the face looks along +Z, the character's left is +X.
 
+## The head to draw on
+
+```python
+import sys
+from pathlib import Path
+
+KATA = Path("path/to/kata")
+sys.path += [str(KATA / ".agents/skills" / name / "scripts") for name in ("kata-head", "kata-hair")]
+import kata
+from head_kit import start
+from lines import Scalp, apply_layer, axis, stroke
+
+library = kata.Library(KATA / "library")
+c = start(library)  # the head of Nelly, smooth in "head/skin"; start(library, "head.start_haniel") opens another
+rim = [(0, 32), (45, 25), (90, 0), (135, -30), (180, -46)]
+scalp = Scalp(c["head/skin"], center=(0, 115, -35), rim=rim)
+```
+
+`center` is a place in the middle of the skull. `rim` is the hairline from the forehead over the ear to the nape. Each of its places is a direction from `center`: first degrees from the front (90 is the character's left), then degrees up. These numbers fit the start heads roughly. Check them: `scalp.on(0, 32)` is where the hair of the forehead begins, in millimetres.
+
+- `scalp.on(azimuth, elevation, lift)` is a place on the head, or `lift` above it.
+- `scalp.along(start, end, lifts)` is a line over the head from one direction to another.
+- `scalp.fall(azimuth, y, lift)` is a place for hair that hangs. `scalp.hairline(count, side)` gives directions evenly along the hairline.
+- `axis(points, radii, out)` gives places round the shaft of a ponytail.
+
 ## Which tool
 
 | You see | Use |
 | --- | --- |
-| A lock whose two sides and crest run differently | Three lines: `stroke`, then `apply_layer` |
-| One line with an even cross section, or a fork | `hair.hair_guides`, then `hair.hair_cards` |
-| A large smooth part with shallow grooves | Several locks of three lines that [share their edges](#locks-that-share-an-edge) |
-| A braid, a spiral, a knot | `curve.curve_braid`, `curve.curve_helix`, `curve.curve_knot` |
+| Any lock | Three lines: `stroke`, then `apply_layer` |
+| A large smooth part with shallow grooves | Several locks of three lines that [share their edges](#large-parts-locks-that-share-an-edge) |
+| A braid, a spiral, a knot, which repeat along one line | `curve.curve_braid`, `curve.curve_helix` or `curve.curve_knot`, then `hair.hair_cards` |
 
-Look at the reference from the front, the side, behind and above with fixed cameras, one set for the head and one for the whole length. Note the parting, the widest place, the eye line, where locks cross and where the groups of tips end.
+Look at the reference from the front, the side, behind and above with fixed cameras, one set for the head and one for the whole length. Note the parting, the widest place, the eye line, where locks cross and where the groups of tips end. Most of all, note the large parts: from which line to which line each one runs, how many locks it has, and where they come apart.
 
 ## One lock
 
-```python
-import kata
-from lines import apply_layer, stroke
+This one hangs over the forehead:
 
-lock = stroke(
-    [(0, 164, 31), (3, 148, 57), (10, 112, 67), (8, 86, 64), (-3, 65, 58)],
-    width=24,
-    height=7,
-    out=(0, 0.7, 1),
-    bias=[-0.3, -0.1, 0.3],
-    roll=[0, 8, -10],
-)
-c = apply_layer(kata.Character(kata.Library("library")), "front", {"forelock": lock})
-kata.sheet({"lock": c["hair/front"]}, {"front": (0, 0), "side": (90, 0)}).save("lock.png")
+```python
+path = [scalp.on(-2, 54, -3), scalp.on(1, 38, 5), scalp.on(4, 22, 6), scalp.on(4, 5, 6), scalp.on(-1, -10, 5)]
+lock = stroke(path, width=24, height=6, out=(0, 0.8, 0.6), bias=[-0.3, -0.1, 0.3], roll=[0, 6, -8])
+c = apply_layer(c, "key", {"forelock": lock})
+worn = {"head": c["head/skin"], "hair": c["hair/key"]}
+kata.sheet({"lock": worn}, {"front": (0, 0), "turn": (40, 5), "side": (90, 0)}).save("lock.png")
 ```
 
+- The root begins 3 mm inside the head. A fringe lies 5 to 6 mm off the forehead: nearer, its underside cuts into the skin, and much farther, it looks like a visor from the side.
 - One number for `width` or `height` narrows by itself at both ends. A list is spread evenly along the lock, and then the ends are up to you.
 - `bias` moves the crest to one edge, and `roll` turns the lock slowly. Without both, all locks look like leaves of one plant.
-- `Scalp` gives places on the head: `on(azimuth, elevation, lift)`, `fall(azimuth, y, lift)` for hair that hangs, `hairline(count, side)`. `axis(points, radii, out)` gives places round the shaft of a ponytail.
 - `emerge(lock, 0.15)` keeps a lock thin until it comes out from under its neighbour. `shift` moves a part of it. `Scalp.clear` lifts what lies in the head.
 
 If Kata says that a section twists or a crest is outside the rims, it names a pair and a station. The pair is the number in `sorted(locks)`. Two points are usually too close to each other, or the path turns back near the root.
 
-## From the head outwards
+## Large parts: locks that share an edge
 
-1. **Inner.** Short locks close to the head. They should already pass for short hair, with no skin between them. Spread the roots along the parting. If all start at one point, you see a star from above.
-2. **Middle.** The mass and its direction. Each lock runs narrow under its neighbour for a while, comes out, rises and then widens.
-3. **Outer.** The locks people remember. For a fringe, set three main tips against the eye line first. Leave gaps, and let sides of the parting cross a little at different heights.
-4. **Fine.** A few thin locks that leave a large one and end away from it. If both ends sink into the same lock, it looks like wire. Make left and right differ.
-
-Look after every layer. Name locks by place and side (`side3.L`): a good review needs names.
-
-## Locks that share an edge
-
-Hair that is combed back, or the back of a head, looks like one smooth surface with a few shallow grooves. It is a row of locks. Let edge B of each be edge A of the next, from the hairline to the tie or to where they part, and make the grooves with the height of the crests alone:
-
-<!-- shared edges -->
+The back of a head, hair combed back, a bob or a wide fringe looks like one smooth surface with a few shallow grooves. It is a row of locks from one line to another. Edge B of each is edge A of the next, and the height of the crests alone makes the grooves. Here they run from the hairline all round to a tie behind:
 
 ```python
 import numpy as np
-import kata
-from lines import apply_layer
 
-down = np.linspace(0.3, 2.2, 9)  # from the crown to the nape
-
-
-def line(angle, height):
-    """A line down the back of a round head, some millimetres above it."""
-    r = 95 + height
-    return np.stack([r * np.sin(down) * np.sin(angle), 110 + r * np.cos(down), -r * np.sin(down) * np.cos(angle)], 1)
+tie = (180, 22)  # the direction of the tie
+shaft = axis([scalp.on(*tie, 14), scalp.on(*tie, 50)], radii=7, out=(0, 1, 0))  # where the ponytail begins
+ring = scalp.hairline(25, side=-1)[::-1] + scalp.hairline(25)[1:]  # once round, from the nape over the right side
 
 
-edges = [line(angle, 0) for angle in (-0.6, -0.25, 0, 0.35, 0.6)]
-crests = [line(angle, height) for angle, height in ((-0.4, 5), (-0.15, 3), (0.2, 6), (0.45, 4))]
-locks = {f"back{i}": (edges[i], edges[i + 1], crest) for i, crest in enumerate(crests)}
-c = apply_layer(kata.Character(kata.Library("library")), "outer", locks)
-kata.sheet({"back": c["hair/outer"]}, {"behind": (180, 0), "above": (140, 30)}).save("back.png")
+def line(i, lift):
+    """From place `i` of the hairline over the head and into the tie."""
+    over = scalp.along(ring[i], tie, [-3, *[lift] * 6])[:-2]
+    angle = 180 - 7.5 * i
+    return np.vstack([over, shaft(0, angle, 1), shaft(1, angle, 0.5)])
+
+
+cuts = [0, 3, 8, 12, 15, 20, 23, 27, 33, 36, 41, 44, 48]  # where one lock ends and the next begins
+edges = [line(i, 7) for i in cuts]
+crests = [line((a + b) // 2, 9 + k % 3) for k, (a, b) in enumerate(zip(cuts, cuts[1:]))]
+locks = {f"back{k}": (edges[k], edges[k + 1], crest) for k, crest in enumerate(crests)}
+c = apply_layer(c, "sheets", locks)
+worn = {"head": c["head/skin"], "hair": c["hair/sheets"]}
+kata.sheet({"tied": worn}, {"turn": (30, 10), "side": (90, 0), "behind": (150, 15), "above": (180, 60)}).save(
+    "tied.png"
+)
 ```
 
-- Vary the widths and the heights, or it looks like a pumpkin.
-- Each lock still narrows at its tip, and the gaps open there. Run locks that end in a tie on into it, so that no tip shows on the head.
-- To move a shared edge, change it in both locks: B of the one and A of the other.
+- **Height.** Keep the edges 7 to 8 mm above the head and the crests 2 to 4 mm above the edges. The underside of a lock is flat from edge to edge, so lower edges let the skin through.
+- **Roots** go 3 mm into the head, along the line where the part begins, or under another part. A root halfway down a smooth part is the first thing one sees.
+- **Ends.** They end together on a line, here in the tie. The last two places lie on and in the shaft, so that the tips are inside the ponytail. Begin the locks of the tail on the same `shaft`, and wind one or two locks round it to cover the place. For hair that hangs, let the edges part near the end: give each of two neighbours its own last places, and tips of different length.
+- **Widths.** Vary them in `cuts`, and the heights, or it looks like a pumpkin.
+- **To move a shared edge**, change it in both locks: B of the one and A of the other.
+- `root_warnings` says that such locks start wide. They have to, side by side. Pass over it for these, and heed it for locks that come out from under others.
+
+## In which order
+
+1. **Large parts.** The back, the crown, the sides, the mass of the fringe: each a row of locks with shared edges. Look at the whole form before you go on. If it is wrong here, no lock on top will save it.
+2. **Key locks.** The few that people remember, drawn one by one over the large parts. For a fringe, set three main tips against the eye line first. Leave gaps, and let sides of the parting cross a little at different heights. Each runs narrow under its neighbour for a while, comes out, rises and then widens.
+3. **Fine.** A few thin locks that leave a large one and end away from it. If both ends sink into the same lock, it looks like wire. Make left and right differ.
+4. **Gaps.** Look from above, from below behind, and behind the ears. Only where the scalp shows, put a short lock close to the head under the others. Do not line the whole head first.
+
+Look after every step. Name locks by place and side (`side3.L`): a good review needs names.
 
 ## Where locks cross
 

@@ -317,8 +317,8 @@ def render_skill() -> str:
         ),
         (
             "| Hair | three lines for each lock, two edges and a crest -> `hair.hair_guides` -> "
-            "`hair.hair_sheet(rails, pairs=[(left, right, crest), ...])`, one slot for each layer "
-            "from the head outwards. Do not cut locks out of a cap or a sheet. "
+            "`hair.hair_sheet(rails, pairs=[(left, right, crest), ...])`, large parts first as locks "
+            "that share an edge, then single locks on top. Do not cut locks out of a cap or a sheet. "
             "[The hair skill](../kata-hair/SKILL.md) draws and changes them |"
         ),
         (

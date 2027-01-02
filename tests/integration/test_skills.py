@@ -205,16 +205,20 @@ def test_the_slit_in_the_skill_is_open_and_clean() -> None:
     assert hem[0] != hem[1]
 
 
-def test_locks_in_the_skill_share_their_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.gpu
+def test_the_steps_for_drawing_hair_run_one_after_another(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     text = (SKILLS / "kata-hair/references/draw.md").read_text(encoding="utf-8")
-    snippet = text.split("<!-- shared edges -->")[1].split("```python\n")[1].split("```")[0]
+    steps = [block.split("```")[0] for block in text.split("```python\n")[1:]]
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "path", [*sys.path])
     made: dict[str, Any] = {}
-    exec(snippet, made)  # noqa: S102
-    for name, beside in itertools.pairwise(f"back{i}" for i in range(4)):
-        shared = lines.read_lock(made["c"], "outer", name)["B"]
-        np.testing.assert_allclose(shared, lines.read_lock(made["c"], "outer", beside)["A"])
-    assert (tmp_path / "back.png").exists()
+    exec("\n".join(steps).replace("path/to/kata", SKILLS.parents[1].as_posix()), made)  # noqa: S102
+    c = made["c"]
+    assert not c.warnings
+    assert (tmp_path / "lock.png").exists()
+    assert (tmp_path / "tied.png").exists()
+    for one, other in itertools.pairwise(made["locks"]):
+        np.testing.assert_allclose(lines.read_lock(c, "sheets", one)["B"], lines.read_lock(c, "sheets", other)["A"])
 
 
 def test_hair_covers_the_head_and_one_lock_changes_alone(tmp_path: Path) -> None:
