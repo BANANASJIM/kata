@@ -1547,9 +1547,6 @@ def _as_real_array(raw: Any, label: str) -> NDArray[np.float64]:
 
 
 def _parse_plane_slide(idx: int, entry: Mapping[str, Any], resolved_ids: list[int]) -> dict[str, Any]:
-    if "closed" in entry:
-        message = f"slides[{idx}]: 'closed' is only valid for 'curve' constraints"
-        raise ValueError(message)
     plane = _as_real_array(entry["plane"], f"slides[{idx}]['plane']")
     if plane.shape != _PLANE_SHAPE or not bool(np.isfinite(plane).all()):
         message = f"slides[{idx}]['plane'] must be finite [origin, normal] with shape (2, 3)"
@@ -1600,12 +1597,6 @@ def _parse_target_region_slide(
     entry: Mapping[str, Any],
     resolved_ids: list[int],
 ) -> dict[str, Any]:
-    if "closed" in entry:
-        message = (
-            f"slides[{idx}]: 'closed' is inferred from 'target_region' topology and is only valid for literal "
-            "'curve' constraints"
-        )
-        raise ValueError(message)
     poly, closed = selection.region_edge_polyline(
         target,
         entry["target_region"],
@@ -1626,10 +1617,6 @@ def _parse_slide_entry(
     entry: Any,
     seen_ids: set[int],
 ) -> dict[str, Any]:
-    kinds = [key for key in ("plane", "curve", "target_region") if key in entry]
-    if len(kinds) != 1:
-        message = f"slides[{idx}] must specify exactly one of 'plane', 'curve', or 'target_region'"
-        raise ValueError(message)
     rows, _ = selection.lookup_ids(
         geometry.point["id"],
         selection.point_ids(geometry, entry["ids"], label=f"slides[{idx}]['ids']", allow_face_regions=True),
@@ -1644,10 +1631,9 @@ def _parse_slide_entry(
         message = f"point ID(s) appear in multiple slide constraints: {sorted(overlap)[:8]}"
         raise ValueError(message)
     seen_ids.update(resolved_ids)
-    kind = kinds[0]
-    if kind == "plane":
+    if "plane" in entry:
         return _parse_plane_slide(idx, entry, resolved_ids)
-    if kind == "curve":
+    if "curve" in entry:
         return _parse_curve_slide(idx, entry, resolved_ids)
     return _parse_target_region_slide(target, idx, entry, resolved_ids)
 
