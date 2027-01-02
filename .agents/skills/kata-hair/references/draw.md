@@ -178,13 +178,14 @@ previous example's mesh. Substitute your own geometry. For an upright style put 
 This moves the first tip of `row0` by 8 mm and keeps the root fixed.
 
 ```python
-_, read = surface.extract_strands(c["hair/rows"], surface=c["head/skin"], rows=True, root_direction=(0, 1, 0), samples=20, row_spacing_m=.04)
-rows = read["rows"]
-rows["row0"]["end"][0][0] += .008
-edited = c.apply(surface.surface_trace_guides, "fitted", id="fit", surface=kata.Live("head/skin"), rows=rows, step_m=.007)
-edited = edited.apply(hair.hair_sheet, "locks", id="locks", rails=kata.Live("fitted"), pairs="named")
+skin = c["head/skin"]
+_, read = surface.extract_strands(c["hair/rows"], surface=skin, rows=True, root_direction=(0, 1, 0), samples=20)
+read["rows"]["row0"]["end"][0][0] += 0.008
+demo = c.apply(surface.surface_trace_guides, "fit", id="fit", surface=kata.Live("head/skin"), rows=read["rows"])
+demo = demo.apply(hair.hair_sheet, "locks", id="locks", rails=kata.Live("fit"), pairs="named")
 ```
 
+For long strips, add `row_spacing_m=0.04` when reading to get more stations.
 Only the fitted rows go into the new steps. For a separate character, use its aligned skin and omit the
 source steps. Inspect `read["unresolved"]` before choosing a strip. A welded mass or a braid may have no
 usable rows. `topology` identifies pieces read by tracing paired triangles and those needing geometric
