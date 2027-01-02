@@ -1,0 +1,79 @@
+# Kata on Windows: does it compile, and do the tests of the core pass. It tells what is missing and holds nothing back: it
+# is no required check. It takes long, so a pull request runs it only if it changes what differs between systems.
+name: Windows
+
+on:
+  push:
+    branches: [main, windows]
+    paths:
+      - crates/**
+      - python/**
+      - tests/**
+      - library/**
+      - third_party/**
+      - Cargo.*
+      - pixi.*
+      - pyproject.toml
+      - .gitattributes
+      - .github/workflows/windows.yml
+  pull_request:
+    paths:
+      - crates/kata-system/**
+      - crates/*/build.rs
+      - crates/*/cpp/**
+      - python/kata/system.py
+      - third_party/**
+      - pixi.toml
+      - .gitattributes
+      - .github/workflows/windows.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  RUSTC_WRAPPER: sccache
+  SCCACHE_DIR: ${{ github.workspace }}/.cache/sccache
+  SCCACHE_CACHE_SIZE: 1G
+
+jobs:
+  windows:
+    name: Build and core tests
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      # Assets in `library/` are checked by their bytes.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with:
+          pixi-version: v0.84.2
+          cache-write: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/sccache
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'crates/**') }}
+          restore-keys: sccache-windows-
+      # Without the solver, which compiles on Windows only on the branch `windows`. There this is `pixi run develop`.
+      - run: pixi run maturin develop --locked --release --no-default-features
+      - run: pixi run sccache --show-stats
+      - if: github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/sccache
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'crates/**') }}
+      # The runner has no graphics card. A process with administrator rights finds a driver only in the registry.
+      - run: |
+          $driver = Resolve-Path .pixi/envs/default/Library/share/vulkan/icd.d/lvp_icd.x86_64.json
+          reg add HKLM\SOFTWARE\Khronos\Vulkan\Drivers /v $driver /t REG_DWORD /d 0 /f
+      # The process and file code that differs between systems has its tests in Rust.
+      - run: pixi run cargo test --locked --package kata-system
+      - run: pixi run --skip-deps test-fast "tests/architecture tests/core tests/io tests/kernels"

@@ -112,6 +112,16 @@ libvulkan-loader = "==1.4.363.0"
 [target.linux-64.activation.env]
 VK_ADD_DRIVER_FILES = "$CONDA_PREFIX/share/vulkan/icd.d/lvp_icd.x86_64.json"
 
+[target.win-64.dependencies]
+sccache = "==0.22.0"
+ninja = "==1.13.2"
+mesa-lavapipe = "==26.3.1"
+libvulkan-loader = "==1.4.363.0"
+
+# Visual Studio as the generator takes its newest compiler, which Rust does not link with if several are installed.
+[target.win-64.activation.env]
+CMAKE_GENERATOR = "Ninja"
+
 [feature.cross]
 platforms = ["linux-64", "osx-arm64", "osx-64", "win-64"]
 
