@@ -292,6 +292,19 @@ class Anchors:
         return np.asarray(np.einsum("nk,nkc->nc", self.weights, values[self.points]))
 
 
+def nearest_share(line: Array, points: Array, at: Array | None = None) -> Array:
+    """Project points onto segments and return the corresponding fractions of length."""
+    if at is None:
+        at = share_along(line)
+
+    start, step = line[:-1, : points.shape[1]], np.diff(line, axis=0)[:, : points.shape[1]]
+    length = np.maximum((step * step).sum(axis=1), np.finfo(float).tiny)
+    share = np.clip(np.einsum("nsc,sc->ns", points[:, None] - start, step) / length, 0, 1)
+    off = np.linalg.norm(points[:, None] - start - share[..., None] * step, axis=2)
+    k = off.argmin(axis=1)
+    return np.asarray(at[k] + share[np.arange(len(k)), k] * np.diff(at)[k])
+
+
 @dataclass(frozen=True)
 class Curve:
     """A line of the driver, in order."""
@@ -318,13 +331,7 @@ class Curve:
 
     def nearest(self, points: Array) -> Array:
         """How far along the line the places closest to some points are, for points of two or three numbers."""
-        line = self.points(REST)
-        start, step = line[:-1, : points.shape[1]], np.diff(line, axis=0)[:, : points.shape[1]]
-        length = np.maximum((step * step).sum(axis=1), np.finfo(float).tiny)
-        share = np.clip(np.einsum("nsc,sc->ns", points[:, None] - start, step) / length, 0, 1)
-        off = np.linalg.norm(points[:, None] - start - share[..., None] * step, axis=2)
-        k = off.argmin(axis=1)
-        return np.asarray(self.at[k] + share[np.arange(len(k)), k] * np.diff(self.at)[k])
+        return nearest_share(self.points(REST), points, self.at)
 
     def carried(self, offsets: Array, t: Array, state: str) -> Array:
         """Offsets from places on the line, turned with the skin as it slides."""

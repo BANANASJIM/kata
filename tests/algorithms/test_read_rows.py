@@ -140,6 +140,13 @@ def test_final_loft_views_discriminate_bare_skin_and_a_view_through_a_hole() -> 
     read = {
         "inner_to_outer": {},
         "sources": {"pair": [0, 1]},
+        "rows": {
+            "pair": {
+                "start": [[-0.02, 0, 0.02], [0.02, 0.06, 0.02]],
+                "through": [],
+                "end": [[-0.02, 0.06, 0.02], [0.02, 0, 0.02]],
+            }
+        },
         "peak_width_m": {"0": 0.04, "1": 0.04},
         "max_deviation_m": 0.025,
         "max_deviation": 0.25,
@@ -156,6 +163,12 @@ def test_final_loft_views_discriminate_bare_skin_and_a_view_through_a_hole() -> 
 
     openings = gaps(ref)
     assert openings[0]["pair"] == loft["names"]
+    widths = [v["width_m"] for v in openings]
+    assert widths == sorted(widths, reverse=True)
+    assert max(widths) == pytest.approx(0.006, abs=0.0011)
+    for opening in openings:
+        left, right = opening["u"].values()
+        assert left == pytest.approx([1 - right[1], 1 - right[0]])
     assert any(v["bare"] for v in openings)
     assert not gaps(actual)
 

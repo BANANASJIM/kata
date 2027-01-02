@@ -8,13 +8,13 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.kernels import native
+from kata.kernels import strip_rays
 from kata.kernels.stroke.line import Array, read_at, share_along, unit
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-    from kata.kernels.row_coverage import Mesh
+    from kata.kernels.strip_rays import Mesh
 
 _PAIR = 2
 type Borders = dict[tuple[int, ...], list[tuple[int, ...]]]
@@ -51,7 +51,6 @@ def _joint(xyz: Array, edges: list[tuple[int, ...]], pair: Array, rims: Array) -
     spans = np.linalg.norm(np.diff(pair, axis=0), axis=2).sum(0)
     if length * _MIN_SPAN > spans.min():
         return None
-    end = len(pair)
     if length < _MIN_SPAN * spans.max():
         along = np.linalg.norm(rims - points[-1], axis=2).argmin(0)
         end = int(min(along)) + 1
@@ -62,11 +61,9 @@ def _joint(xyz: Array, edges: list[tuple[int, ...]], pair: Array, rims: Array) -
     # Fit a smooth border to arc-length samples, including both ends.
     along = share_along(points)
     dense = read_at(points, along, np.linspace(0, 1, 4 * (len(pair) - 1) + 1))
-    # Linear extrapolation at open ends keeps the first station at the parting.
-    extended = np.concatenate((2 * dense[:1] - dense[2:0:-1], dense, 2 * dense[-1:] - dense[-2:-4:-1]))
-    line = np.stack([extended[k : k + 5].mean(0) for k in range(0, len(dense), 4)])
-    line[0] = (line[0] * 2 + dense[1]) / 3
-    line[-1] = (line[-1] * 2 + dense[-2]) / 3
+    line = dense[::4].copy()
+    line[1:-1] = np.mean([dense[i : i + 4 * (len(line) - 2) : 4] for i in range(2, 7)], axis=0)
+    line[[0, -1]] = (2 * line[[0, -1]] + dense[[1, -2]]) / 3
     error = np.linalg.norm(line[:, None] - rims, axis=2)
     span = np.linalg.norm(pair - rims, axis=2) * 2
     good = (error < span).mean(axis=0)
@@ -82,44 +79,45 @@ def _folded(a: Array, b: Array) -> bool:
     return bool(np.any((normal * following).sum(1) <= 0))
 
 
+def _sections(row: Rows) -> tuple[Array, Array]:
+    centres = np.stack([row["start"], *row["through"], row["end"]])
+    half = np.stack([np.asarray(p["width_m"])[:, None] * p["across"] for p in row["profiles"]], axis=1) / 2
+    return centres, half
+
+
 def _join(name: str, row: dict[str, Any], source: list[int], borders: Borders, xyz: Array) -> dict[str, Any]:
-    lines = np.array([row["start"], *row["through"], row["end"]])
-    profiles = row["profiles"]
-    half = np.stack([np.asarray(p["width_m"])[:, None] * p["across"] for p in profiles], axis=1) / 2
-    sides = [lines - half, lines + half]
+    lines, half = _sections(row)
+    a, b = lines - half, lines + half
     joined = {}
     for j in range(1, len(source)):
         key = tuple(sorted(source[j - 1 : j + 1]))
-        rims = np.stack([sides[1][:, j - 1], sides[0][:, j]], axis=1)
+        rims = np.stack([b[:, j - 1], a[:, j]], axis=1)
         edge = _joint(xyz, borders.get(key, []), lines[:, j - 1 : j + 1], rims)
         if edge is None:
             continue
-        left = sides[0][:, j - 1]
-        right = sides[1][:, j]
+        left, right = a[:, j - 1], b[:, j]
         count = min(len(lines) - 1, len(edge))
         if any(
             np.any(((edge[1:count] - outer[1:count]) * side[1:count]).sum(1) <= 0)
             for outer, side in ((left, half[:, j - 1]), (right, -half[:, j]))
         ):
             continue
-        a, b = rims.transpose(1, 0, 2).copy()
-        a[:count] = b[:count] = edge[:count]
-        if _folded(left, a) or _folded(b, right):
+        rims[:count] = edge[:count, None]
+        if _folded(left, rims[:, 0]) or _folded(rims[:, 1], right):
             continue
-        sides[1][:, j - 1] = a
-        sides[0][:, j] = b
+        b[:, j - 1], a[:, j] = rims[:, 0], rims[:, 1]
         stop = (count - 1) / (len(lines) - 1)
         row["split_u"][j - 1] = stop
         joined[f"{name}/edge/{j}"] = {"paths": [f"{name}/{j - 1}/B", f"{name}/{j}/A"], "split_u": stop}
     if joined:
-        middle = (sides[0] + sides[1]) / 2
+        middle = (a + b) / 2
         row["start"] = middle[0].tolist()
         row["through"] = middle[1:-1].tolist()
         row["over"] = [(a, b) for a, b in row["over"] if not row["split_u"][min(a, b)]]
-        for j, p in enumerate(profiles):
+        for j, p in enumerate(row["profiles"]):
             if not any(row["split_u"][max(j - 1, 0) : j + 1]):
                 continue
-            delta = (sides[1] - sides[0])[:, j]
+            delta = b[:, j] - a[:, j]
             p["width_m"] = np.linalg.norm(delta, axis=1).tolist()
             p["across"][:-1] = unit(delta[:-1]).tolist()
     return joined
@@ -203,28 +201,17 @@ def _guard_roots(rows: Rows, before: dict[str, Array], crossed: Rows) -> None:
     """A moved shared rim must keep both sections facing forward along the next segment."""
     for name, original in before.items():
         row = rows[name]
-        centres = np.stack([row["start"], *row["through"], row["end"]])
-        half = np.stack([np.asarray(p["width_m"])[:, None] * p["across"] for p in row["profiles"]], axis=1) / 2
-        at = np.linspace(0, 1, len(centres))
-        while True:
-            moved = False
-            for i in range(row["count"]):
-                if not any(row["split_u"][max(i - 1, 0) : i + 1]):
-                    continue
-                left = centres[:, i] - half[:, i]
-                right = centres[:, i] + half[:, i]
-                if i and row["split_u"][i - 1]:
-                    share = at <= row["split_u"][i - 1]
-                    left[share] = centres[share, i - 1] + half[share, i - 1]
-                if _folded(left, right):
-                    for j in range(max(i - 1, 0), i + 1):
-                        if crossed.pop(f"{name}/{j}", None):
-                            centres[:, j] = original[:, j]
-                            moved = True
-            if not moved:
-                break
-        row["start"] = centres[0].tolist()
-        row["through"] = centres[1:-1].tolist()
+        centers, half = _sections(row)
+        at = np.linspace(0, 1, len(centers))
+        for i, stop in enumerate(row["split_u"]):
+            if not stop:
+                continue
+            edge = np.where((at <= stop)[:, None], centers[:, i] + half[:, i], centers[:, i + 1] - half[:, i + 1])
+            if _folded(edge, centers[:, i + 1] + half[:, i + 1]):
+                for j in (i, i + 1):
+                    if crossed.pop(f"{name}/{j}", None):
+                        centers[:, j] = original[:, j]
+        row.update(start=centers[0].tolist(), through=centers[1:-1].tolist())
 
 
 def _cross(rows: Rows, parts: list[Meeting], origin: Array, tuck: float) -> Rows:
@@ -295,17 +282,12 @@ def _relief(rows: Rows, pieces: Pieces, mesh: Mesh, source: NDArray[Any], origin
     normals = np.stack([s[1] for s in samples])
     widths = np.array([s[2] for s in samples])
     above = widths / 2
-    hits = native.ray_hits(
-        *mesh,
-        (probes + (above[:, None] * normals)[:, None]).reshape(-1, 3),
-        np.repeat(-normals, len(offsets), axis=0),
-        all_hits=True,
+    starts = probes + (above[:, None] * normals)[:, None]
+    own = np.repeat([s[3] for s in samples], len(offsets))
+    depths, _ = strip_rays.depth(
+        mesh, starts.reshape(-1, 3), np.repeat(-normals, len(offsets), axis=0), owners=source, only=own
     )
-    rays = hits["ray"]
-    owners = np.array([s[3] for s in samples])
-    valid = owners[rays // len(offsets)] == source[hits["triangle_row"]]
-    depth = np.full(probes.shape[:2], -np.inf)
-    np.maximum.at(depth.ravel(), rays[valid], above[rays[valid] // len(offsets)] - hits["distance"][valid])
+    depth = above[:, None] - depths.reshape(probes.shape[:2])
     touched = {}
     for values, (_, _, width, _, p, j) in zip(depth, samples, strict=True):
         peak = int(values.argmax())
@@ -321,25 +303,21 @@ def _relief(rows: Rows, pieces: Pieces, mesh: Mesh, source: NDArray[Any], origin
 
 
 def _probes(rows: Rows, pieces: Pieces, tuck: float) -> list[tuple[str, int, int, Array, Array, float]]:
-    """Probe the source through each close pair of rims, then extend only the lower side."""
-    candidates = []
+    """Take opposing rims only across small gaps with room for a tuck."""
+    samples = []
     for name, row in rows.items():
-        centres = np.array([row["start"], *row["through"], row["end"]])
-        half = np.stack([np.asarray(p["width_m"])[:, None] * p["across"] for p in row["profiles"]], axis=1) / 2
-        for j in range(1, len(pieces[name])):
-            if row["split_u"][j - 1] or pieces[name][j] == pieces[name][j - 1]:
-                continue
-            for k in range(1, len(centres) - 1):
-                left = centres[k, j - 1] + half[k, j - 1]
-                right = centres[k, j] - half[k, j]
-                gap = right - left
-                if np.linalg.norm(gap) > tuck * 2:
-                    continue
-                axis = unit(centres[k, j] - centres[k, j - 1])
-                if gap @ axis < -tuck or min(half[k, j - 1] @ axis, half[k, j] @ axis) < tuck:
-                    continue
-                candidates.append((name, j, k, (left + right) / 2, axis, gap @ axis))
-    return candidates
+        centers, half = _sections(row)
+        left = centers[:, :-1] + half[:, :-1]
+        gap = centers[:, 1:] - half[:, 1:] - left
+        axis = unit(np.diff(centers, axis=1))
+        width = (gap * axis).sum(2)
+        room = np.minimum((axis * half[:, :-1]).sum(2), (axis * half[:, 1:]).sum(2)) >= tuck
+        free = (np.asarray(row["split_u"]) == 0) & (np.diff(pieces[name]) != 0)
+        close = (np.linalg.norm(gap, axis=2) <= 2 * tuck) & (width >= -tuck)
+        for j, index in np.argwhere((free & close & room)[1:-1].T):
+            k = index + 1
+            samples.append((name, int(j) + 1, int(k), left[k, j] + gap[k, j] / 2, axis[k, j], width[k, j]))
+    return samples
 
 
 def _underlaps(rows: Rows, pieces: Pieces, mesh: Mesh, source: NDArray[Any], origin: Array, tuck: float) -> Rows:  # noqa: PLR0913,PLR0917
@@ -348,11 +326,10 @@ def _underlaps(rows: Rows, pieces: Pieces, mesh: Mesh, source: NDArray[Any], ori
         return {}
     points = np.stack([c[3] for c in candidates])
     out = unit(points - origin)
-    hits = native.ray_hits(*mesh, points + out * tuck * 2, -out, all_hits=True)
+    _, rays, pieces_hit = strip_rays.layers(mesh, points + out * tuck * 2, -out, source, 4 * tuck)
     layers = defaultdict(list)
-    for ray, face, depth in zip(hits["ray"], hits["triangle_row"], hits["distance"], strict=True):
-        if depth < 4 * tuck:
-            layers[ray].append(source[face])
+    for ray, piece in zip(rays, pieces_hit, strict=True):
+        layers[ray].append(piece)
     tucked: Rows = {}
     for ray, ids in layers.items():
         name, j, k, _, axis, gap = candidates[ray]

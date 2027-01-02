@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.kernels import native, strip_slits
+from kata.kernels import native, strip_rays, strip_slits
 from kata.kernels.mesh.topology import connected_rows
 from kata.kernels.stroke.line import unit
 
@@ -16,21 +16,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-type Mesh = strip_slits.Mesh
-
-
-def _layers(
-    mesh: Mesh, origins: NDArray[Any], directions: NDArray[Any], owners: NDArray[Any], limit: float | NDArray[Any]
-) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any]]:
-    hits = native.ray_hits(*mesh, origins, directions, all_hits=True)
-    maximum = limit[hits["ray"]] if isinstance(limit, np.ndarray) else limit
-    keep = hits["distance"] <= maximum
-    rays = hits["ray"][keep]
-    pieces = owners[hits["triangle_row"][keep]]
-    outer = np.full(len(origins), -1)
-    last = np.r_[rays[:-1] != rays[1:], True][: len(rays)]
-    outer[rays[last]] = pieces[last]
-    return outer, rays, pieces
+    from kata.kernels.strip_rays import Mesh
 
 
 def source_ids(mesh: Mesh, paired: Mapping[str, int]) -> NDArray[Any]:
@@ -73,8 +59,8 @@ def compare(  # noqa: PLR0913
     directions = unit(normals[faces].mean(1).astype(float))
     good = np.any(directions != 0, axis=1)
     origins, directions = origins[good], directions[good]
-    expected, rays, seen = _layers(reference, origins, directions, source, limit)
-    current, _, _ = _layers(result, origins, directions, owner, limit)
+    expected, rays, seen = strip_rays.layers(reference, origins, directions, source, limit)
+    current, _, _ = strip_rays.layers(result, origins, directions, owner, limit)
     lost = np.flatnonzero((expected >= 0) & (current < 0))
     lower = (current[rays] >= 0) & (expected[rays] != seen) & (mapped[current[rays]] == seen)
     above = np.unique(rays[lower])

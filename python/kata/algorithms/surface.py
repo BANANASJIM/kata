@@ -3767,8 +3767,11 @@ def coverage_raycast(  # noqa: PLR0913
 
     With `view_pitch_m`, compare the source and the loft from outside, checking visibility against
     the support too. `openings` groups missed samples by strip pair and viewing direction, including
-    views through an empty head. `inner_rows` suggests removable strips to loft below those openings.
-    Pass the added row names in `read["inner"]` when checking the new loft for `useful_inner` paths.
+    views through an empty head. Widest first. `width_m` estimates the largest clear span across the
+    local flow in the sampled views. With the original `read["rows"]`, `u` gives the start and end
+    fractions along each strip's centre line for `curve_edit`. Allow for the pixel pitch.
+    `inner_rows` suggests removable strips. Pass their row names in `read["inner"]` to check which
+    to keep in `useful_inner`. `inset_m` suggests deeper positions. `blocked` names remaining collisions.
 
     For skin that shows where hair or cloth should hide it, such as a bald spot on a scalp.
     Pure read-only diagnostic returning `total_count`, `covered_count`, `uncovered_count`, `uncovered_ratio`,

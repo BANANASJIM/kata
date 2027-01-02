@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.kernels import native, row_coverage, strands, strip_contacts, strip_topology
+from kata.kernels import native, row_coverage, strands, strip_contacts, strip_rays, strip_topology
 from kata.kernels.mesh.topology import connected_rows
 from kata.kernels.stroke.line import read_at, share_along, unit
 
@@ -158,7 +158,7 @@ def _strip(piece: int, cuts: list[Array], count: int, origin: Array | None, bran
     return Strip(piece, center, across, span, height, np.clip(w @ bias, -_MAX_BIAS, _MAX_BIAS), length, branches)
 
 
-def _section_mesh(parts: list[Strip], origin: Array) -> row_coverage.Mesh:
+def _section_mesh(parts: list[Strip], origin: Array) -> strip_rays.Mesh:
     """Join the measured rims to the crest, keeping disconnected branches separate."""
     points = []
     faces = []
@@ -248,7 +248,7 @@ def measure(  # noqa: PLR0913
     spacing: float | None = None,
     max_deviation: float,
     max_deviation_m: float,
-) -> tuple[list[Strip], strip_contacts.Borders, dict[str, Any]]:
+) -> tuple[list[Strip], strip_contacts.Borders, np.ndarray[Any, Any], dict[str, Any]]:
     parts, paired, boundaries = _outer_parts(xyz, tri, origin)
     strips = []
     unknown = {}
@@ -307,6 +307,7 @@ def measure(  # noqa: PLR0913
     return (
         strips,
         boundaries,
+        owner,
         {
             "deviation": errors,
             "max_deviation": max_deviation,
@@ -339,12 +340,10 @@ def _seat(
     probes = centers[:, None] + across[:, None] * offsets[None, :, None]
     above = widths * 0.6
     starts = probes + out[:, None] * above[:, None, None]
-    hits = native.ray_hits(xyz, tri, starts.reshape(-1, 3), np.repeat(-out, len(offsets), axis=0))
-    ids = hits["ray"]
-    depth = np.full(starts.shape[:2], np.nan)
-    who = np.full(starts.shape[:2], -1, dtype=int)
-    depth.flat[ids] = above[ids // len(offsets)] - hits["distance"]
-    who.flat[ids] = owner[hits["triangle_row"]]
+    distances, faces = strip_rays.depth((xyz, tri), starts.reshape(-1, 3), np.repeat(-out, len(offsets), axis=0))
+    depth = above[:, None] - distances.reshape(starts.shape[:2])
+    depth[~np.isfinite(depth)] = np.nan
+    who = owner[faces].reshape(depth.shape)
     near = np.abs(depth) < widths[:, None] / 2
     own = (who == source[:, None]) & near
     first = 0
@@ -603,7 +602,7 @@ def read(  # noqa: PLR0913
     max_deviation: float,
     max_deviation_m: float,
 ) -> dict[str, Any]:
-    parts, boundaries, report = measure(
+    parts, boundaries, owner, report = measure(
         xyz,
         tri,
         origin,
@@ -642,7 +641,6 @@ def read(  # noqa: PLR0913
         if len(group) == 1:
             prominent.append(name)
         inferred.extend(f"{name}/{i}" for i, p in enumerate(group) if p.branches)
-    owner = row_coverage.source_ids((xyz, tri), report["inner_to_outer"])
     contacts = strip_contacts.settle(rows, pieces, boundaries, xyz, tri, owner, origin, tuck)
     repairs = dict(sorted(repairs.items(), key=lambda item: -max(e["maximum_m"] for e in item[1]["intervals"])))
     return {

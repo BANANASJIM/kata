@@ -202,10 +202,15 @@ Only poor fits without a usable strip layout are omitted. `topology` identifies 
 read by tracing paired triangles and those needing geometric sections.
 
 Check `joined`, `tucked` and `crossed` for measured contacts. Use `tuck_m` for the distance under
-an overlapping strip. For a head with gaps, call `close_slits(reference, skin, read)` from `lines`
-before tracing. Its `rows` include individual inner locks listed in `inner`. Review `openings` from
+an overlapping strip. For a head with gaps, call `read = close_slits(reference, skin, read)`
+from `lines` before tracing. Use the same `step_m` on the helper and on the live trace. Its `rows` include individual inner locks listed in `inner`. Review `openings` from
 the reported angles on the finished loft and inspect the inner rows on their own. Keep intentional
-openings. An inner lock is a separate row that you can remove before replaying the trace.
+openings. An inner lock is a separate row you can remove before replaying the trace.
+
+`read["openings"]` lists the widest remaining gaps first. For a gap, pick a strip from `pair`.
+Use its `u` interval to place the bend. Each strip is measured from its own root to its tip.
+`width_m` is the maximum estimated gap across the flow in the sampled views. Check `seen_from`
+before using this distance. At shallow angles a depth change can look like a gap.
 
 Before editing, compare the finished loft against the source with
 `surface.coverage_raycast(skin, locks, reference=reference, read=read, loft=loft_report)["fit"]`.
