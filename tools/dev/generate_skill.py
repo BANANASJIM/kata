@@ -176,6 +176,29 @@ def render_skill() -> str:
             "[Comparing with a reference](references/compare.md) tells how to judge the result."
         ),
         "",
+        "## Replay a strip from two rails",
+        "",
+        (
+            "Fit only the edges, ridges and turns that define the shape. Spans between curves are straight. "
+            "Use `surface.surface_loft` for smooth interpolation across them. Do not fit a curve to every row "
+            "or column of an existing mesh."
+        ),
+        "",
+        "```python",
+        "from kata.algorithms import mesh, surface",
+        "",
+        'a = surface.curve_fit([[0, 0, 0], [1, 0, 0]], "left")',
+        'b = surface.curve_fit([[0, 1, 0], [1, 1, 0]], "right")',
+        'strip, report = mesh.sheets({"strip": {"rails": [a["curve"], b["curve"]], "count": 16}})',
+        "```",
+        "",
+        (
+            "Use `sections` for cross sections. Their curves must all be open or all closed. Closed sections "
+            "close the seam automatically. Rails must be open and run in the same direction. Unequal arc "
+            "lengths can misalign landmarks. Change `count` to vary density along the curves. Rebuild fixed "
+            "grids such as `states` and UVs at the new density."
+        ),
+        "",
         "## Common Chains",
         "",
         "| Workflow | Chain |",
