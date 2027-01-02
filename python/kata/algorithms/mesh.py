@@ -958,6 +958,8 @@ def combine(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Join meshes into one: attach a head, hands or other parts to a body and weld their open rims.
 
+    For a head and a body of Kata, the shared recipe `rig.character` puts the head in place, does this, and rigs both.
+
     To fit several parts already in place, name the host with `stitch`. Each part's closest pair of open rims
     must have equal counts. Opposite winding and the best cyclic shift determine the weld. Only those points
     are joined. The host comes first and keeps its IDs. The rims meet halfway. The change fades over up to six

@@ -134,7 +134,7 @@ for name, line in lines.items():
 body = body.revise("body_lines", curves=lines)  # hand_lines and foot_lines for the others
 ```
 
-Where lines cross, move the point in all of them. Keep the number of points. To open a recipe later, give `kata.open("body.kata", body_library("library"))` the same folders. A head comes from [kata-head](../kata-head/SKILL.md). `mesh.combine(stitch="body")` can weld it on if its neck ends in a ring of 30 points.
+Where lines cross, move the point in all of them. Keep the number of points. To open a recipe later, give `kata.open("body.kata", body_library("library"))` the same folders. A head comes from [kata-head](../kata-head/SKILL.md). [kata-rig](../kata-rig/SKILL.md#put-a-head-on-it) puts it on the body and makes both move, in one call.
 
 ## Judge it
 
