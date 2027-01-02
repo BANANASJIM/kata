@@ -33,13 +33,28 @@ from kata.kernels.mesh.patch_stitch_tables import PatchStitchOptions
 from kata.kernels.native import topology as native_topology
 from kata.kernels.topology import bridge as topo_bridge
 
-type Edge = tuple[int, int]
-# Stable IDs, or a name: a line of `edge["region/*"]`, a `face["region/*"]`, or a landmark for one point.
-type Edges = str | Sequence[Edge | str]
-type Chain = str | Sequence[int | str]
-type Faces = str | Sequence[int | str]
-type Point = int | str
-type Ring = tuple[str, Mapping[str, Any]]
+type Edge = Annotated[tuple[int, int], "A pair of stable point IDs `(a, b)` for one cage edge."]
+type Edges = Annotated[
+    str | Sequence[Edge | str],
+    'A named line in `edge["region/*"]`, or a sequence of `(a, b)` stable point-ID pairs and line names.',
+]
+type Chain = Annotated[
+    str | Sequence[int | str],
+    'A named line in `edge["region/*"]`, or an ordered sequence of stable point IDs, line names, or landmarks.',
+]
+type Faces = Annotated[
+    str | Sequence[int | str],
+    'A named face region in `face["region/*"]`, or a sequence of stable face IDs and face-region names.',
+]
+type Point = Annotated[
+    int | str,
+    'One stable point ID, or a landmark or region name (`whole["landmarks"]` or `edge["region/*"]`) naming one point.',
+]
+type Ring = Annotated[
+    tuple[str, Mapping[str, Any]],
+    'A `(name, curve)` pair for `roll_in`: the new `edge["region/<name>"]` line name and a closed curve '
+    '`{"order": [...], "controls": {...}, "closed": True}`.',
+]
 _EDGE_ARITY = 2
 _QUAD_SIZE = 4
 _MAX_SUBDIVIDE_LEVELS = 3
