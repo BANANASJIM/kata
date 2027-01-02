@@ -15,6 +15,7 @@
       "curve_twist": {"type": "float32", "transfer": "linear"},
       "curve_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true, "transform": "normal"},
       "curve_untapered": {"type": "float32", "transfer": "linear"},
+      "curve_uncut_offset": {"type": "float32", "width": 3, "transfer": "linear", "space": "vector", "default": 0.0},
       "curve_outside": {"type": "float32", "transfer": "linear"},
       "curve_taper_from": {"type": "float32", "transfer": "linear"},
       "curve_tip_width": {"type": "float32", "transfer": "linear"},

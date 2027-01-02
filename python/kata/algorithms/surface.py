@@ -35,6 +35,7 @@ from kata.geometry import curve_schema
 from kata.kernels import lift as lift_kernel
 from kata.kernels import native, strands
 from kata.kernels import normals as normals_kernel
+from kata.kernels import rows as row_kernel
 from kata.kernels.garment import borders
 from kata.kernels.mesh import hem
 from kata.kernels.mesh import mirror as mesh_mirror
@@ -3059,11 +3060,86 @@ def _carry_root_attributes(traced: Geometry, roots: Geometry) -> Geometry:
     return traced.replace(point=extra_point)
 
 
+_POSITIONS_DIM = 2
+_XYZ = 3
+_ORDERS = ("next", "previous")
+Boundary = str | Sequence[float] | Sequence[Sequence[float]] | NDArray[Any] | CurveSpec
+
+
+class RowSpec(TypedDict, total=False):
+    """Crosswise start and end lines, in matching order. Distances in metres, fractions from root to tip."""
+
+    start: Required[Boundary]
+    end: Required[Boundary]
+    count: Required[PositiveInt]
+    widths: Sequence[Positive]
+    split_u: Annotated[float | Sequence[float], UNIT]
+    crest_m: Annotated[float | Sequence[float], ABOVE_ZERO]
+    lift_profile: Sequence[NonNegative]
+    detach_u: Annotated[float, Range(gt=0, le=1)]
+    through: Sequence[Boundary]
+    asymmetry: UnitInterval
+    width_overlap: Positive
+    accents: bool
+    taper_from: Annotated[float, Range(ge=0, lt=1)]
+    over: Literal["next", "previous"] | Sequence[tuple[int | str, int | str]]
+
+
+def _boundary(surface: Geometry, value: Any, label: str) -> NDArray[np.float64]:
+    if isinstance(value, str):
+        try:
+            line, closed = selection.region_edge_polyline(surface, value, label=label)
+        except ValueError as error:
+            message = f"{error}. Pick points with Picture.points_at and pass them or a fitted curve from curve_trace"
+            raise ValueError(message) from None
+    elif isinstance(value, Mapping):
+        samples = native.curve_sample(value, None, None, None, None)["samples"]
+        line = np.asarray([sample["point"] for sample in samples], dtype=float)
+        closed = value.get("closed", False)
+    else:
+        line = np.atleast_2d(np.asarray(value, dtype=float))
+        closed = False
+    if not line.size or line.ndim != _POSITIONS_DIM or line.shape[1] != _XYZ or not np.isfinite(line).all():
+        message = f"{label} needs an edge name, a point, a line or a curve"
+        raise ValueError(message)
+    return np.vstack([line, line[0]]) if closed and not np.array_equal(line[0], line[-1]) else line
+
+
+def _resolve_rows(surface: Geometry, rows: Mapping[str, RowSpec], *, mirror: bool) -> dict[str, dict[str, Any]]:
+    resolved: dict[str, dict[str, Any]] = {}
+    for name, row in rows.items():
+        if not all(k in row for k in ("start", "end", "count")):
+            message = f"{name} needs start, end and count"
+            raise ValueError(message)
+        if unknown := row.keys() - RowSpec.__annotations__.keys():
+            message = f"{name}: unknown row fields {sorted(unknown)}. See kata.spec('RowSpec')"
+            raise ValueError(message)
+        over = row.get("over")
+        if over is not None and (not isinstance(over, Sequence) or (isinstance(over, str) and over not in _ORDERS)):
+            message = f"{name}.over needs 'next', 'previous' or pairs [above, below], got {over!r}"
+            raise ValueError(message)
+        if "through" in row and len(row["through"]) > 1 and all(np.asarray(x).shape == (_XYZ,) for x in row["through"]):
+            message = f"{name}.through expects a list of lines. Wrap one line as through=[line]"
+            raise ValueError(message)
+        resolved[name] = {
+            k: _boundary(surface, v, f"{name}.{k}") if k in {"start", "end"} else v for k, v in row.items()
+        }
+        if "through" in row:
+            resolved[name]["through"] = [_boundary(surface, line, f"{name}.through") for line in row["through"]]
+    if mirror:
+        mesh_mirror.need_sides(rows)
+        resolved = mesh_mirror.both_sides(resolved, "start", row_kernel.reflect).items
+    return resolved
+
+
 @register(id="surface_trace_guides", point_sources=points_from("roots"))
 def surface_trace_guides(  # noqa: PLR0913
     surface: Geometry,
     *,
-    roots: Geometry | ArrayLike,
+    roots: Geometry | ArrayLike | None = None,
+    rows: Mapping[str, RowSpec] | None = None,
+    mirror: bool = False,
+    smooth_radius_m: NonNegative = 0.0,
     field_constraints: _FieldConstraints | None = None,
     field: Sequence[Vec3] | Sequence[tuple[Vec3, Vec3, Vec3]] | None = None,
     parting_edges: str | Sequence[str | tuple[int, int]] | selection.Selector | None = None,
@@ -3079,7 +3155,36 @@ def surface_trace_guides(  # noqa: PLR0913
     clearance_m: NonNegative = 0.002,
     obstacles: Sequence[Geometry] = (),
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Grow hair guides along a scalp from given roots, lifted off it, along a direction field.
+    """Lay rows of hair locks, feathers or overlapping pleats between lines, or grow guides from roots.
+
+    For a silhouette drawn in space, start with `rows={"side": dict(start=part, through=[widest], end=hem, count=6)}`.
+    Use `surface_grid_curves` when the strips are already laid out on an existing surface grid.
+    Give `rows` instead of `roots` for named left, right and crest paths ready for `hair_sheet(pairs="named")`.
+    Each row has `start`, `end` and `count`. Either line can be a named edge region, a curve from `curve_fit`
+    (its `curve`), rough XYZ points in metres, one point for a fan, or a ring repeating its first point.
+    Follow the same direction on both lines. `widths` are positive ratios across the row. `split_u` tells
+    where neighbours part, one fraction or one per internal edge. At 1 they stay together to the end.
+    Pass `tip="blunt_cap"` to keep the full width there. `back/edge/3` names the shared part of
+    `back/2/B` and `back/3/A`. Round a closed ring the last strip meets the first at `back/edge/0`. All numbering
+    begins at zero. `crest_m` gives a height or a profile along
+    each crest. Otherwise the relief varies across the row with the boundary spacing.
+    `lift_profile` sets the distance from the surface. With `detach_u`, paths leave the surface towards
+    the end. `smooth_radius_m` fairs the support before tracing, to ignore detail such as eye sockets.
+    To set the silhouette directly, give `through=[widest, ...]` between start and end. Each is another
+    crosswise line. The paths pass through these in space, independent of the support and its lift profile.
+    With `mirror=True`, a row called `side.L` gives `side.R` too. Its `asymmetry` varies the reflected
+    spacing by up to that fraction while keeping the same boundaries.
+
+    `width_overlap` multiplies the width of independent strips. `over="next"` lays each over the next,
+    `"previous"` reverses it. Or give [above, below] pairs by strip index or row name. Each strip tilts by
+    `clearance_m` between its rims without stacking the offsets along the row. With overlap or ordering,
+    edges are independent by
+    default. Otherwise they share their first half. `taper_from` sets the earliest narrowing along the
+    path. Width and thickness taper together to a fine point. `step_m` sets sampling. Rows derive
+    their length and width from the lines. Choose `accents=False` to turn off automatic relief variation.
+    On overlapping strips `split_u=1` keeps the full width without joining the sides. For a cut hem, use
+    `tip="blunt_cap"` on the loft. It restores the width and thickness before narrowing.
+    The report gives `end_error_m` by strip name.
 
     Trace directed surface-hugging guide curves with lift profile and obstacle clearance.
 
@@ -3137,7 +3242,15 @@ def surface_trace_guides(  # noqa: PLR0913
     >>> report["curves"], curves.whole["deliver"]
     (1, False)
     """
-    roots_array = roots.point["position"] if isinstance(roots, Geometry) else _POSITIONS.check("roots", roots)
+    if mirror and roots is not None:
+        message = "mirror=True needs named rows, not roots"
+        raise ValueError(message)
+    if (roots is None) == (rows is None) or rows == {}:
+        message = "Give either roots for independent paths or rows with start, end and count"
+        raise ValueError(message)
+    roots_array = roots.point["position"] if isinstance(roots, Geometry) else roots
+    if roots_array is not None:
+        roots_array = _POSITIONS.check("roots", roots_array)
     point_regions, triangle_regions = _resolve_heat_regions(surface, region_attr)
     edges_payload = _parting_edges_payload(surface, parting_edges)
     resolved_field: Any = field
@@ -3166,6 +3279,14 @@ def surface_trace_guides(  # noqa: PLR0913
     packed_surface = packing.surface(surface)
     packed_surface["point_ids"] = surface.point["id"]
     obs_meshes = [packing.surface(obs) for obs in obstacles] if obstacles else None
+    if smooth_radius_m:
+        pos = packed_surface["positions"]
+        delta, _ = native.fair(pos, packed_surface["indices"], np.ones(len(pos)), radius_m=smooth_radius_m)
+        packed_surface["positions"] = (pos + delta).astype(np.float32)
+    if rows is not None:
+        resolved = _resolve_rows(surface, rows, mirror=mirror)
+        point, edge, report = row_kernel.layout(packed_surface, spec, resolved, obs_meshes)
+        return Geometry(point=point, edge=edge, whole={"deliver": False}), report
     mesh, report = native.surface_trace_guides(packed_surface, spec, obstacles=obs_meshes)
     told = {"stuck": "run on the spot, as they find no way past an obstacle", "through": "go through an obstacle"}
     report["warnings"] = [

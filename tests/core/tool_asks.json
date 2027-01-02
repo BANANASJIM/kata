@@ -567,6 +567,8 @@
   "rolled hem on a jacket": ["surface.surface_shell"],
   "solidify a single sided mesh": ["surface.surface_shell", "garment.garment_shell"],
   "sweep a profile along a path": ["surface.surface_sweep"],
+  "overlapping pleats between two lines": ["surface.surface_trace_guides"],
+  "lay a row of feathers between lines": ["surface.surface_trace_guides"],
   "grow hair curves flowing over the head": ["surface.surface_trace_guides"],
   "grow strands over the scalp following a flow direction": ["surface.surface_trace_guides"],
   "scalar field from one end to the other": ["surface.tufted_fiedler"],
