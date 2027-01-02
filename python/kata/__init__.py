@@ -784,6 +784,28 @@ def _spec_one(id: str | Algorithm | Asset, version: int | None, library: Library
 
 # A longer docstring is cut at the end of a sentence or list item.
 _DOC_LETTERS = 3000
+_ABBREV_END = _re.compile(r"\b(?:e\.g|i\.e)\.$")
+_CODE_LINE = _re.compile(r"^(?:>>>|\.\.\.| {4})")
+
+
+def _cut_doc(doc: str, limit: int) -> str:
+    """Cut a long docstring at a clean boundary, without leaving a dangling colon, abbreviation or half-example."""
+    cuts = {
+        match.start() + (1 if match[0].startswith(".") else 0)
+        for match in _re.finditer(r"\n\n|\n- |\.\n|\. ", doc[:limit])
+    }
+    for pos in sorted(cuts, reverse=True):
+        kept = doc[:pos].rstrip()
+        if not kept or kept.endswith(":") or _ABBREV_END.search(kept):
+            continue
+        rest_line = doc[pos:].lstrip("\n").partition("\n")[0]
+        last_line = kept.rpartition("\n")[2]
+        if last_line.startswith((">>>", "...")) or (
+            _CODE_LINE.match(last_line) and ((pos < len(doc) and doc[pos] != "\n") or _CODE_LINE.match(rest_line))
+        ):
+            continue
+        return kept
+    return doc[:limit].rstrip()
 
 
 def _brief(full: dict[str, Any]) -> dict[str, Any]:
@@ -792,11 +814,17 @@ def _brief(full: dict[str, Any]) -> dict[str, Any]:
     name = full.get("id") or full.get("name")
     doc = full.get("doc") or ""
     if len(doc) > _DOC_LETTERS:
-        kept = doc[: max(doc.rfind(end, 0, _DOC_LETTERS) for end in ("\n\n", "\n- ", ".\n", ". ")) + 1].rstrip()
+        kept = _cut_doc(doc, _DOC_LETTERS)
         out["doc"] = kept
         rest = doc[len(kept) :]
-        unsaid = [name for name in (*full.get("inputs", ()), *full.get("parameters", ())) if f"`{name}" not in kept]
-        later = [name for name in unsaid if f"`{name}" in rest] + _re.findall(r"(?m)^\s*- `(\w+)", rest)
+        params = (*full.get("inputs", ()), *full.get("parameters", ()))
+        unsaid = [param for param in params if f"`{param}" not in kept]
+        defined_later = [
+            param for param in params if _re.search(rf"(?m)^`{param}`\s+|`{param}`(?:(?!\n\n)[^.])*:\s*\n\s*-", rest)
+        ]
+        later = (
+            [param for param in unsaid if f"`{param}" in rest] + defined_later + _re.findall(r"(?m)^\s*- `(\w+)", rest)
+        )
         about = f" about {', '.join(dict.fromkeys(later))} and more" if later else ""
         out["more"] = (
             f"{len(rest)} more letters{about}: kata.spec({name!r}, search='...') finds the part about something, "

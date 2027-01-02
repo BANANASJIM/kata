@@ -167,13 +167,30 @@ def rank(question: str, entries: Mapping[str, Entry]) -> Found:
     )
 
 
+def _passage_focus(passage: str, asked: Mapping[str, _Word]) -> tuple[float, float]:
+    """Prefer passages that name a queried term in backticks or a heading, and shorter focused items on ties."""
+    labels = " ".join(
+        group
+        for match in re.finditer(r"`([^`]+)`|^\s*-\s*([^:]{1,80}):|\*\*([^*]+)\*\*", passage)
+        for group in match.groups()
+        if group
+    )
+    named = _share(asked, _stems(labels)) if labels else 0.0
+    tokens = words(passage)
+    hits = sum(word.meaning.get(s, 0.0) for s in map(stem, tokens) for word in asked.values())
+    return named, hits / max(1, len(tokens))
+
+
 def closest_passages(question: str, doc: str) -> list[str]:
     """The passages of a docstring that answer a question best."""
     parts = passages(doc)
     asked = _asked(question, [_stems(part) for part in parts])
     score = {part: _share(asked, _stems(part)) for part in parts}
     most = max(score.values(), default=0.0)
-    return sorted((part for part in parts if score[part] > most / 2), key=lambda part: -score[part])[:_MOST_FOUND]
+    kept = [part for part in parts if score[part] > most / 2]
+    return sorted(kept, key=lambda part: (-round(score[part], 9), *(-v for v in _passage_focus(part, asked))))[
+        :_MOST_FOUND
+    ]
 
 
 def _asked(question: str, texts: Collection[frozenset[str]]) -> dict[str, _Word]:

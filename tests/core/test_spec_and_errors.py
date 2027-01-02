@@ -641,3 +641,29 @@ def test_spec_handles_recursive_generic_and_external_type_aliases() -> None:
     assert "_AnyShape" not in params["arr"]["type"]
     gen_desc = kata.algorithm.describe_type_alias(_RecursiveGeneric)
     assert gen_desc["type_params"] == ["T"]
+
+
+def test_brief_truncation_avoids_dangling_colon_and_keeps_slides_searchable() -> None:
+    brief = kata.spec("deform.surface_relax")
+    assert not brief["doc"].rstrip().endswith(":")
+    assert "slides" in brief["more"]
+
+    indented = "Intro.\n\n    # First sentence. Second sentence.\n    x = 1\n\nAfter."
+    assert kata._cut_doc(indented, 35) == "Intro."  # noqa: SLF001
+
+    for name in kata.spec(summary=True)["steps"] + kata.spec(summary=True)["queries"]:
+        tool_id = name["name"]
+        if tool_id.partition(".")[0] not in kata.algorithms.__all__:
+            continue
+        entry = kata.spec(tool_id)
+        if "more" not in entry:
+            continue
+        doc = entry["doc"] or ""
+        assert not doc.rstrip().endswith(":"), (tool_id, doc[-80:])
+        assert not doc.rstrip().endswith("(e.g."), (tool_id, doc[-80:])
+
+    slides = kata.spec("surface_relax", search="slides")["found"]
+    joined = "\n".join(slides)
+    assert "plane slide" in joined
+    assert "curve slide" in joined
+    assert "target-region curve slide" in joined
