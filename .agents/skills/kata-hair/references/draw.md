@@ -58,10 +58,11 @@ If Kata says that a section twists or a crest is outside the rims, it names a pa
 
 ## Large parts: locks that share an edge
 
-The back of a head, hair combed back, a bob or a wide fringe looks like one smooth surface with a few shallow grooves. It is a row of locks from one line to another. Edge B of each is edge A of the next, and the height of the crests alone makes the grooves. Here they run from the hairline all round to a tie behind:
+The back of a head, hair combed back, a bob or a wide fringe looks like one smooth surface with a few shallow grooves. It is a row of locks from one line to another, and two neighbours have one edge between them. Draw that edge once, as `back/edge/3`, and let the last places of both locks branch from it. Here the locks run from the hairline all round to a tie behind:
 
 ```python
 import numpy as np
+from kata.algorithms import hair
 
 tie = (180, 22)  # the direction of the tie
 shaft = axis([scalp.on(*tie, 14), scalp.on(*tie, 50)], radii=7, out=(0, 1, 0))  # where the ponytail begins
@@ -69,29 +70,36 @@ ring = scalp.hairline(25, side=-1)[::-1] + scalp.hairline(25)[1:]  # once round,
 
 
 def line(i, lift):
-    """From place `i` of the hairline over the head and into the tie."""
+    """From place `i` of the hairline over the head and into the tie, in metres."""
     over = scalp.along(ring[i], tie, [-3, *[lift] * 6])[:-2]
     angle = 180 - 7.5 * i
-    return np.vstack([over, shaft(0, angle, 1), shaft(1, angle, 0.5)])
+    return np.vstack([over, shaft(0, angle, 1), shaft(1, angle, 0.5)]) / 1000
 
 
 cuts = [0, 3, 8, 12, 15, 20, 23, 27, 33, 36, 41, 44, 48]  # where one lock ends and the next begins
-edges = [line(i, 7) for i in cuts]
-crests = [line((a + b) // 2, 9 + k % 3) for k, (a, b) in enumerate(zip(cuts, cuts[1:]))]
-locks = {f"back{k}": (edges[k], edges[k + 1], crest) for k, crest in enumerate(crests)}
-c = apply_layer(c, "sheets", locks)
+guides = {}
+for k, (a, b) in enumerate(zip(cuts, cuts[1:])):
+    edge, after = f"back/edge/{k}", f"back/edge/{(k + 1) % (len(cuts) - 1)}"  # the last lock meets the first
+    guides[edge] = {"points": line(a, 7)[:-1].tolist()}
+    guides[f"back/{k}/A"] = {"parent": edge, "points": line(a, 7)[-1:].tolist()}
+    guides[f"back/{k}/B"] = {"parent": after, "points": line(b, 7)[-1:].tolist()}
+    guides[f"back/{k}/T"] = {"points": line((a + b) // 2, 9 + k % 3).tolist()}
+c = c.apply(hair.hair_guides, "rails/sheets", id="sheets_draw", guides=guides)
+grooves = {"back/edge/3": [0, 0.001, 0]}  # one groove 1 mm deeper, in metres from the root to where the locks part
+rails = kata.Live("rails/sheets")
+c = c.apply(hair.hair_sheet, "hair/sheets", id="sheets_loft", rails=rails, pairs="named", groove_m=grooves)
 worn = {"head": c["head/skin"], "hair": c["hair/sheets"]}
 kata.sheet({"tied": worn}, {"turn": (30, 10), "side": (90, 0), "behind": (150, 15), "above": (180, 60)}).save(
     "tied.png"
 )
 ```
 
+- **Names.** `back/3/A`, `back/3/B` and `back/3/T` are the lines of one lock. Each has the same number of places, those on the shared edge included.
 - **Height.** Keep the edges 7 to 8 mm above the head and the crests 2 to 4 mm above the edges. The underside of a lock is flat from edge to edge, so lower edges let the skin through.
-- **Roots** go 3 mm into the head, along the line where the part begins, or under another part. A root halfway down a smooth part is the first thing one sees.
-- **Ends.** They end together on a line, here in the tie. The last two places lie on and in the shaft, so that the tips are inside the ponytail. Begin the locks of the tail on the same `shaft`, and wind one or two locks round it to cover the place. For hair that hangs, let the edges part near the end: give each of two neighbours its own last places, and tips of different length.
+- **Roots** go 3 mm into the head, along the line where the part begins, or under another part. A root halfway down a smooth part is the first thing one sees. `exposed_roots` in `c.report("sheets_loft")` names those with nothing over them. Give the layer above as `cover`, and look from above too.
+- **Ends.** They end together on a line, here in the tie. The last two places lie on and in the shaft, so that the tips are inside the ponytail. Begin the locks of the tail on the same `shaft`, and wind one or two locks round it to cover the place. For hair that hangs, end the shared edge higher up and give each of the two neighbours its own places from there on, and tips of different length. They narrow to a point by themselves.
 - **Widths.** Vary them in `cuts`, and the heights, or it looks like a pumpkin.
-- **To move a shared edge**, change it in both locks: B of the one and A of the other.
-- `root_warnings` says that such locks start wide. They have to, side by side. Pass over it for these, and heed it for locks that come out from under others.
+- **To move a shared edge**, change `back/edge/3` in `guides` and give them to `c.revise("sheets_draw", guides=guides)`. Both neighbours follow.
 
 ## In which order
 

@@ -2,9 +2,8 @@
 
 import hashlib
 import itertools
-import json
+import re
 from collections.abc import Mapping, Sequence
-from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import numpy as np
@@ -26,14 +25,12 @@ from kata.core.arguments import (
     real,
 )
 from kata.core.value import Geometry
-from kata.kernels import native, strands
+from kata.kernels import native, sheet, strands
 from kata.kernels.mesh import mirror as mesh_mirror
 
-_ROOT = Path(__file__).resolve().parents[2]
-_CONFIG = Path("assets/hair.json")
-_HAIR_FILE = (_ROOT if (_ROOT / _CONFIG).is_file() else _ROOT.parent) / _CONFIG
-_MAX_GROOVES = json.loads(_HAIR_FILE.read_text(encoding="utf-8"))["grooves"]["max_grooves"]
+_MAX_GROOVES = strands.CONFIG["grooves"]["max_grooves"]
 _Grooves = Annotated[int, Range(ge=0, le=_MAX_GROOVES)]
+_Profile = float | Sequence[float]
 _Rail = int | str
 _RailGroup = tuple[_Rail, _Rail] | tuple[_Rail, _Rail, _Rail]
 _Section = Literal["flat", "crescent", "diamond", "blade", "m_ridge", "wedge"]
@@ -524,11 +521,62 @@ def hair_cards(  # noqa: PLR0913
     return packing.to_geometry(mesh, _surface_whole(guides)), report
 
 
-@register(id="hair_sheet", live=("rails",))
+def _named_sheet(
+    rails: Geometry, spec: dict[str, Any], grooves: Mapping[str, _Profile], cover: Geometry | None
+) -> tuple[Geometry, dict[str, Any]]:
+    names, paths = sheet.paths(rails.edge)
+    links = rails.edge["point"]
+    pos, shared = sheet.seams(names, paths, links, rails.point["position"], grooves)
+    points, edges = sheet.expand({**rails.point, "position": pos}, rails.edge, paths)
+    groups = [[f"{name}/{side}" for side in "ABT"] for name in names]
+    counts = [len(paths[group[0]]) + 1 for group in groups]
+    if spec["tip"] == "welded_point":
+        sheet.taper(points, counts, shared, strands.CONFIG["taper"]["full_share"])
+    try:
+        mesh, report = native.hair_sheet(packing.lines(Geometry(point=points, edge=edges)), dict(spec, pairs=groups))
+    except ValueError as error:
+        message = re.sub(r"pair (\d+)", lambda m: names[int(m[1])], str(error))
+        raise ValueError(message) from None
+    result = packing.to_geometry(mesh, _surface_whole(rails))
+    if shared:
+        result = result.replace(
+            corner=sheet.shade(
+                result.point["position"], result.corner, result.face, pos, shared, counts, spec["samples"]
+            )
+        )
+    report["seams"] = {
+        key: {"paths": [groups[i][1], groups[j][0]], "split_u": (len(path) - 1) / (counts[i] - 1)}
+        for key, (i, j, path) in shared.items()
+    }
+    report["names"] = names
+    starts = []
+    for group in groups:
+        paths_at = [paths[k] for k in group]
+        left, right, crest = [pos[np.r_[links[path[0], 0], links[path, 1]]] for path in paths_at]
+        rise = crest - (left + right) / 2
+        # A whorl has no cross-section at the first point. Use the first non-flat station.
+        index = int(np.argmax(np.any(rise != 0, axis=1)))
+        starts.append([left[index], right[index], crest[index]])
+    report["exposed_roots"] = sheet.exposed(
+        names,
+        np.asarray(starts),
+        (
+            result.point["position"],
+            packing.triangles(result),
+            np.repeat(result.face["curve_index"], result.face["size"] - 2),
+        ),
+        None if cover is None else (cover.point["position"], packing.triangles(cover)),
+    )
+    return result, report
+
+
+@register(id="hair_sheet", live=("rails", "cover"))
 def hair_sheet(  # noqa: PLR0913
     rails: Geometry,
     *,
-    pairs: Sequence[_RailGroup | NDArray[Any]] | NDArray[Any] | None = None,
+    pairs: Sequence[_RailGroup | NDArray[Any]] | NDArray[Any] | Literal["named"] | None = None,
+    groove_m: Mapping[str, _Profile] | None = None,
+    cover: Geometry | None = None,
     section: _Section = "crescent",
     tip: _Tip = "welded_point",
     thickness_m: NonNegative | None = None,
@@ -547,6 +595,15 @@ def hair_sheet(  # noqa: PLR0913
     """Make hair lock by lock, as bangs, a bob, long hair, a ponytail or twin tails, each from two edges and a crest.
 
     Loft two edge rails and an optional third crest rail for varying thickness and ridge position.
+
+    With `pairs="named"`, each strip has three paths like `back/2/A`, `back/2/B` and `back/2/T`.
+    They include their ancestors. Fork `back/2/B` and `back/3/A` from `back/edge/3` with `hair_guides(parent=...)`
+    inside the guide specs, or let both paths include the same edges in their regions. Their outer shading
+    stays continuous until release. `groove_m={"back/edge/3": [0, 0.001, 0]}` lowers that shared rim by
+    a profile in metres from root to fork. `seams` reports the paths and split fractions, `names` gives
+    the order of `curve_index`, and `exposed_roots` lists roots whose outward crest ray misses all other
+    strips and optional `cover`. Check oblique views too. Free ends narrow in width and height together
+    after the shared part. Already pointed ends keep their curves. Use `tip="blunt_cap"` for a cut edge.
 
     Give `pairs` by guide name or zero-based chain index. A name must mark exactly one whole edge chain.
     Without `pairs`, consecutive chains form pairs. Specify groups explicitly if the number of chains
@@ -593,7 +650,17 @@ def hair_sheet(  # noqa: PLR0913
     True
     """
     groups = None
-    if pairs is not None:
+    named = isinstance(pairs, str) and pairs == "named"
+    if isinstance(pairs, str) and not named:
+        message = "Give pairs='named' or a sequence of rail groups"
+        raise ValueError(message)
+    if pairs is None and any(k.startswith("region/") and k.endswith("/T") for k in rails.edge):
+        message = "For named A, B and T paths give pairs='named', or pass explicit rail groups"
+        raise ValueError(message)
+    if not named and (groove_m is not None or cover is not None):
+        message = "Use pairs='named' for groove_m or cover"
+        raise ValueError(message)
+    if pairs is not None and not isinstance(pairs, str):
         groups = []
         for i, row in enumerate(pairs):
             group = row.tolist() if isinstance(row, np.ndarray) else row
@@ -618,5 +685,7 @@ def hair_sheet(  # noqa: PLR0913
         "uv_slots": uv_slots,
         "uv_slot_attr": _validate_uv_slot_attr(rails, uv_slot_attr),
     }
+    if named:
+        return _named_sheet(rails, spec, groove_m or {}, cover)
     mesh, report = native.hair_sheet(packing.lines(rails), spec)
     return packing.to_geometry(mesh, _surface_whole(rails)), report

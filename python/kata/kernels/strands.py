@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
+
+_ROOT = Path(__file__).resolve().parents[2]
+_CONFIG = Path("assets/hair.json")
+_HAIR_FILE = (_ROOT if (_ROOT / _CONFIG).is_file() else _ROOT.parent) / _CONFIG
+CONFIG = json.loads(_HAIR_FILE.read_text(encoding="utf-8"))
 
 # Points of one ring have the same place along their strand, but for what is lost in storing and mixing it.
 _SAME_PLACE = 1e-6
