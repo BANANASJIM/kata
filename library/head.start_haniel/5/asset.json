@@ -1,9 +1,9 @@
 {
  "id": "head.start_haniel",
- "version": 4,
+ "version": 5,
  "kind": "recipe",
  "form": "recipe",
- "sha256": "6075feab5c4bf8c2fd364d78ba47e656ca8edca5d513bd000838c5feb287ad56",
+ "sha256": "2e20acfd03dc6098a7424fd7f0f3c868365316690c74ea4c5a06d2051d5ca6f8",
  "source": "head.start, laid on the whole smoothed surface of a game head, Haniel (Neverness to Everness), and pulled by the curves that were read from the surface it then had. No mesh, points, UVs or textures of the game are kept. After fitting, the spacing behind the ears is evened and the lining of the mouth drawn back. Version 3 has the shape of version 2.",
  "author": "Kata; after \"Anime Head Base Mesh\" by MarFab (Coniser)",
  "license": "CC-BY-4.0",
@@ -19,7 +19,7 @@
   ],
   [
    "head.static_clearance",
-   2
+   3
   ]
  ],
  "extra": {},

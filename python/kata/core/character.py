@@ -128,6 +128,7 @@ type StepSpec = (
     Step
     | tuple[Algorithm | asset.Asset, str | Mapping[str, str]]
     | tuple[Algorithm | asset.Asset, str | Mapping[str, str], Mapping[str, Any]]
+    | tuple[asset.Asset, Mapping[str, Any]]
 )
 
 
@@ -825,12 +826,13 @@ class Character:
         )
 
     def apply_steps(self, steps: Iterable[StepSpec]) -> Character:
-        """Run several operations in one go: add many steps with a single evaluation and receipt.
+        """Run several operations in one go: add many steps or presets with a single evaluation and receipt.
 
         Each item is a `Step` (from `step()`) or an `(algorithm, writes[, arguments])` tuple where `arguments` is
-        a mapping of `id`, `note` and algorithm inputs or parameters. In-flight step IDs and written slots are
-        tracked across the batch so later tuples infer implicit `previous` reads and distinct IDs without
-        intermediate evaluations.
+        a mapping of `id`, `note` and algorithm inputs or parameters. A shared recipe goes in as `(asset, arguments)`,
+        with what `use` takes, as `(library.get("rig.on_head"), {"id": "hat", "outer": {"part": "hat"}})`.
+        In-flight step IDs and written slots are tracked across the batch so later items infer implicit `previous`
+        reads and distinct IDs without intermediate evaluations.
 
         >>> import tempfile
         >>> from kata import Character, Geometry, Library
@@ -847,13 +849,26 @@ class Character:
         batch_source = _capture_source()
         taken = {item.id for item in self.recipe.entries}
         written = {slot for step in self.steps for slot in step.writes.values()}
-        built: list[Step] = []
+        built: list[Step | Use] = []
         for item in steps:
-            step = self._spec_to_step(item, taken=taken, written=written, source=batch_source)
-            taken.add(step.id)
-            written.update(step.writes.values())
-            built.append(step)
-        return self.changed(self.recipe.extend(built), op="apply_steps", count=len(built))
+            entry: Step | Use
+            match item:
+                case (asset.Asset(form="recipe") as shared, Mapping() as given):
+                    given = dict(given)
+                    entry_id = self._id(given.pop("id", shared.id), taken=taken)
+                    entry = self._make_use(shared, entry_id, given, source=batch_source)
+                    inside = evaluate.expand(replace(self.recipe, entries=(entry,)), self.library)
+                    written.update(slot for step in inside for slot in step.writes.values())
+                case _:
+                    entry = self._spec_to_step(item, taken=taken, written=written, source=batch_source)
+                    written.update(entry.writes.values())
+            taken.add(entry.id)
+            built.append(entry)
+        made = self.changed(self.recipe.extend(built), op="apply_steps", count=len(built))
+        for entry in built:
+            if isinstance(entry, Use):
+                self._tell_use_overwrites(made, entry)
+        return made
 
     def use(
         self,

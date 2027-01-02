@@ -1,9 +1,9 @@
 {
  "id": "hair.start_changli",
- "version": 3,
+ "version": 4,
  "kind": "recipe",
  "form": "recipe",
- "sha256": "9c2e4afa4b9269ac882ad8fa75091a792eb107ba29a6311c07315455d1197739",
+ "sha256": "a2734fdebefd8064a1690311bba047684df1f9cd3a991f215b315db31d7f5231",
  "source": "High ponytail after Changli (Wuthering Waves). Kata drew the roots against head.start_changli and shaped three rails per lock. Layering and taper after YILING0013, three-line-hair (MIT).",
  "author": "The Kata authors, on the start head based on MarFab (Coniser)",
  "license": "CC-BY-4.0",
@@ -11,7 +11,7 @@
  "uses": [
   [
    "head.start_changli",
-   4
+   5
   ],
   [
    "head.skin",

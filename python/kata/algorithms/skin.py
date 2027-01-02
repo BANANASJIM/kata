@@ -202,8 +202,10 @@ def _pose_skin(
     bake: bool = False,
 ) -> Geometry:
     working, out_whole = _prepare_pose_skin(geometry, skeleton)
-    mesh = native.pose_skin(packing.from_geometry(working), _matrices(skeleton, rest), active or {}, bake=bake)
-    return packing.to_geometry(mesh, out_whole)
+    # A cage has hundreds of named lines, and nothing in them moves. Handed to Rust they take over a gigabyte.
+    plain = working.replace(edge=dict.fromkeys(working.edge))
+    mesh = native.pose_skin(packing.from_geometry(plain), _matrices(skeleton, rest), active or {}, bake=bake)
+    return packing.to_geometry(mesh, out_whole).replace(edge=working.edge)
 
 
 class _Attachment(NamedTuple):
