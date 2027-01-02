@@ -1,5 +1,6 @@
 """The skills in `.agents/skills` work: each example runs from an empty folder, and what it saves opens again."""
 
+import itertools
 import json
 import os
 import subprocess
@@ -202,6 +203,18 @@ def test_the_slit_in_the_skill_is_open_and_clean() -> None:
     assert len(openings(ran["g"])) == 2
     hem = ran["ids"]["front"][-1, -1], ran["ids"]["back"][-1, -1]
     assert hem[0] != hem[1]
+
+
+def test_locks_in_the_skill_share_their_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = (SKILLS / "kata-hair/references/draw.md").read_text(encoding="utf-8")
+    snippet = text.split("<!-- shared edges -->")[1].split("```python\n")[1].split("```")[0]
+    monkeypatch.chdir(tmp_path)
+    made: dict[str, Any] = {}
+    exec(snippet, made)  # noqa: S102
+    for name, beside in itertools.pairwise(f"back{i}" for i in range(4)):
+        shared = lines.read_lock(made["c"], "outer", name)["B"]
+        np.testing.assert_allclose(shared, lines.read_lock(made["c"], "outer", beside)["A"])
+    assert (tmp_path / "back.png").exists()
 
 
 def test_hair_covers_the_head_and_one_lock_changes_alone(tmp_path: Path) -> None:

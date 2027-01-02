@@ -20,6 +20,10 @@ pixi run --manifest-path "$KATA/pixi.toml" python "$KATA/.agents/skills/kata-hai
 - `out/swept.png` shows it again after one lock of the fringe was swept aside, and `out/swept.kata` is that recipe.
 - `out/checks.txt` lists locks that go into the head or touch nothing. Roots go into the head on purpose.
 
+## Everything is a lock
+
+Build all hair from locks: the layer next to the head, the fringe, a ponytail, a braid, the loose strands. Do not begin with a cap, a cage or one wide sheet and cut it up, not even as a step in between. It comes out as a helmet or a tube, and no lock can be changed by itself. If the hair of a reference is one welded piece, draw the locks that you see in it. A large smooth part, such as hair combed back to a tie, is a row of [locks that share their edges](references/draw.md#locks-that-share-an-edge).
+
 ## Draw your own
 
 Open the style and change it lock by lock, or draw on a head of your own. Import [lines.py](scripts/lines.py) for both. `turned_up` in [hair_demo.py](scripts/hair_demo.py) changes a lock, and [draw.md](references/draw.md#one-lock) makes one from nothing.

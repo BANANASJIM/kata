@@ -8,7 +8,7 @@ Scripts use millimetres and degrees: +Y up, the face looks along +Z, the charact
 | --- | --- |
 | A lock whose two sides and crest run differently | Three lines: `stroke`, then `apply_layer` |
 | One line with an even cross section, or a fork | `hair.hair_guides`, then `hair.hair_cards` |
-| A large sheet that only splits towards the tips | `hair.hair_canopy` |
+| A large smooth part with shallow grooves | Several locks of three lines that [share their edges](#locks-that-share-an-edge) |
 | A braid, a spiral, a knot | `curve.curve_braid`, `curve.curve_helix`, `curve.curve_knot` |
 
 Look at the reference from the front, the side, behind and above with fixed cameras, one set for the head and one for the whole length. Note the parting, the widest place, the eye line, where locks cross and where the groups of tips end.
@@ -46,6 +46,37 @@ If Kata says that a section twists or a crest is outside the rims, it names a pa
 4. **Fine.** A few thin locks that leave a large one and end away from it. If both ends sink into the same lock, it looks like wire. Make left and right differ.
 
 Look after every layer. Name locks by place and side (`side3.L`): a good review needs names.
+
+## Locks that share an edge
+
+Hair that is combed back, or the back of a head, looks like one smooth surface with a few shallow grooves. It is a row of locks. Let edge B of each be edge A of the next, from the hairline to the tie or to where they part, and make the grooves with the height of the crests alone:
+
+<!-- shared edges -->
+
+```python
+import numpy as np
+import kata
+from lines import apply_layer
+
+down = np.linspace(0.3, 2.2, 9)  # from the crown to the nape
+
+
+def line(angle, height):
+    """A line down the back of a round head, some millimetres above it."""
+    r = 95 + height
+    return np.stack([r * np.sin(down) * np.sin(angle), 110 + r * np.cos(down), -r * np.sin(down) * np.cos(angle)], 1)
+
+
+edges = [line(angle, 0) for angle in (-0.6, -0.25, 0, 0.35, 0.6)]
+crests = [line(angle, height) for angle, height in ((-0.4, 5), (-0.15, 3), (0.2, 6), (0.45, 4))]
+locks = {f"back{i}": (edges[i], edges[i + 1], crest) for i, crest in enumerate(crests)}
+c = apply_layer(kata.Character(kata.Library("library")), "outer", locks)
+kata.sheet({"back": c["hair/outer"]}, {"behind": (180, 0), "above": (140, 30)}).save("back.png")
+```
+
+- Vary the widths and the heights, or it looks like a pumpkin.
+- Each lock still narrows at its tip, and the gaps open there. Run locks that end in a tie on into it, so that no tip shows on the head.
+- To move a shared edge, change it in both locks: B of the one and A of the other.
 
 ## Where locks cross
 
