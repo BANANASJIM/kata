@@ -6,6 +6,7 @@ import pytest
 
 import kata
 from kata.algorithms import hair, mesh, source, surface
+from kata.kernels import rows as row_kernel
 
 
 def _base() -> kata.Geometry:
@@ -250,3 +251,34 @@ def test_read_both_sides_of_a_parting(count: int, *, overlap: bool) -> None:
         assert loft["pairs"] == 2 * count
         if not overlap:
             assert read["joined"]
+
+
+def test_measured_joined_rims_follow_a_curved_crown() -> None:
+    profile = {
+        "width_m": [0.04, 0.04, 0.0],
+        "across": [[1, 0, 0]] * 3,
+        "bias": [0.0] * 3,
+        "crest_m": [0.002, 0.002, 0.0],
+    }
+    row = {
+        "start": [[0.18, 0.1, 0.02], [0.22, 0.1, 0.02]],
+        "through": [[[0.18, 0.2, 0.08], [0.22, 0.2, 0.08]]],
+        "end": [[0.18, 0.3, 0.02], [0.22, 0.3, 0.02]],
+        "profiles": [profile, profile],
+        "split_u": [0.5],
+        "count": 2,
+    }
+    guides, _ = surface.surface_trace_guides(_base(), rows={"fan": row}, step_m=0.005)
+    seam = _path(guides, "fan/edge/1")
+    np.testing.assert_allclose(seam[:, 2], 0.08 - 6 * (seam[:, 1] - 0.2) ** 2, atol=1e-6)
+    hair.hair_sheet(guides, pairs="named")
+
+
+def test_a_reversing_section_only_straightens_the_folded_interval() -> None:
+
+    left = np.array([[0.0, y, z] for y, z in [(0, 0), (1, 1), (2, 1), (3, 0.8), (4, 0)]])
+    right = left.copy()
+    right[:, 0] = [2, 2, 0.5, -0.1, 0]
+    row_kernel._limit_overshoot(left, right, 2)  # noqa: SLF001
+    np.testing.assert_array_equal(left[:, 2], [0, 1, 1, 0.5, 0])
+    np.testing.assert_array_equal(right[:, 0], [2, 2, 0.5, 0.25, 0])

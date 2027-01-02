@@ -29,13 +29,12 @@ def layers(
     return outer, rays, pieces
 
 
-def depth(  # noqa: PLR0913
+def depth(
     mesh: Mesh,
     start: Array,
     direction: Array,
     *,
     owners: NDArray[Any] | None = None,
-    exclude: NDArray[Any] | None = None,
     only: NDArray[Any] | None = None,
 ) -> tuple[Array, NDArray[Any]]:
     """Return the distance and face of the first matching layer. A miss has infinite depth."""
@@ -44,7 +43,7 @@ def depth(  # noqa: PLR0913
     tri = hits["triangle_row"]
     dist = hits["distance"]
     if owners is not None:
-        keep = owners[tri] != exclude[rays] if exclude is not None else owners[tri] == np.asarray(only)[rays]
+        keep = owners[tri] == np.asarray(only)[rays]
         first = np.flatnonzero(np.diff(rays[keep], prepend=-1))
         rays, tri, dist = rays[keep][first], tri[keep][first], dist[keep][first]
     distance = np.full(len(start), np.inf)
@@ -52,3 +51,8 @@ def depth(  # noqa: PLR0913
     distance[rays] = dist
     face[rays] = tri
     return distance, face
+
+
+def closest(mesh: Mesh, samples: NDArray[Any]) -> dict[str, NDArray[Any]]:
+    p, t = mesh
+    return native.closest_points({"positions": p, "indices": t}, samples, np.arange(len(t)))

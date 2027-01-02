@@ -60,9 +60,6 @@ def compare(  # noqa: PLR0913
                     seams[path] = (key, int(edge[f"region/{key}"].sum()) + 1)
         scan = strip_slits.Scan(base, reference, result, owner, names, mapped < 0, rails, seams)
         views = strip_slits.inspect(scan, read.get("rows", {}), pitch, limit, read.get("tuck_m", 0.0))
-        views["lower_hidden"] = strip_slits.lower_hidden(
-            scan, source, mapped, read.get("rows", {}), read.get("tuck_m", 0.0)
-        )
         exposed = set(loft["exposed_roots"])
         views["useful_inner"] = [name for name in views["useful_inner"] if name not in exposed]
     # Sample the skin between vertices too. Use the outermost layer for each ray, preserving all hits for ordering.
@@ -95,11 +92,6 @@ def _piece(mesh: Mesh, mask: NDArray[Any]) -> Mesh:
     return p[take], inv.reshape(-1, 3).astype(np.uint32)
 
 
-def _closest(mesh: Mesh, samples: NDArray[Any]) -> dict[str, NDArray[Any]]:
-    p, t = mesh
-    return native.closest_points({"positions": p, "indices": t}, samples, np.arange(len(t)))
-
-
 def _dimensions(mesh: Mesh) -> tuple[float, float, float]:
     """Use area over half the outline as a width estimate, with the diagonal for closed pieces."""
     p, t = mesh
@@ -117,8 +109,8 @@ def deviation(
     ref: Mesh, output: Mesh, relative: float, absolute: float
 ) -> tuple[dict[str, float], NDArray[Any], NDArray[Any]]:
     """Keep local outliers separate from the error over the body of a strip."""
-    missing = _closest(output, ref[0])
-    excess = _closest(ref, output[0])["distance"]
+    missing = strip_rays.closest(output, ref[0])
+    excess = strip_rays.closest(ref, output[0])["distance"]
     span, width, compactness = _dimensions(ref)
     peak = np.zeros(len(output[1]))
     np.maximum.at(peak, missing["triangle"], missing["distance"])

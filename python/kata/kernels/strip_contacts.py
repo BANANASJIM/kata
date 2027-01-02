@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from itertools import product
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
 from kata.kernels import strip_rays
-from kata.kernels.stroke.line import Array, read_at, share_along, unit
+from kata.kernels.stroke.line import Array, nearest_segment, read_at, share_along, unit
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -67,7 +67,8 @@ def _joint(xyz: Array, edges: list[tuple[int, ...]], pair: Array, rims: Array) -
     error = np.linalg.norm(line[:, None] - rims, axis=2)
     span = np.linalg.norm(pair - rims, axis=2) * 2
     good = (error < span).mean(axis=0)
-    if min(good) < _MIN_AGREEMENT:
+    # A shared prefix cannot begin a whole strip width away from either root.
+    if max(error[0]) >= max(span[0]) or min(good) < _MIN_AGREEMENT:
         return None
     return line
 
@@ -302,52 +303,125 @@ def _relief(rows: Rows, pieces: Pieces, mesh: Mesh, source: NDArray[Any], origin
             profile[channel][1:-1] = np.convolve(vals, [0.25, 0.5, 0.25], mode="valid").tolist()
 
 
-def _probes(rows: Rows, pieces: Pieces, tuck: float) -> list[tuple[str, int, int, Array, Array, float]]:
-    """Take opposing rims only across small gaps with room for a tuck."""
-    samples = []
+def _foot(points: Array, start: Array, end: Array) -> Array:
+    k, fraction = nearest_segment(start, end, points)
+    return np.asarray(start[k] + fraction[:, None] * (end[k] - start[k]))
+
+
+class Rim(NamedTuple):
+    key: str
+    sign: int
+    point: Array
+    across: Array
+    width: Array
+    free: NDArray[np.bool_]
+
+
+def _rims(rows: Rows, pieces: Pieces) -> dict[int, list[Rim]]:
+    rims = defaultdict(list)
     for name, row in rows.items():
-        centers, half = _sections(row)
-        left = centers[:, :-1] + half[:, :-1]
-        gap = centers[:, 1:] - half[:, 1:] - left
-        axis = unit(np.diff(centers, axis=1))
-        width = (gap * axis).sum(2)
-        room = np.minimum((axis * half[:, :-1]).sum(2), (axis * half[:, 1:]).sum(2)) >= tuck
-        free = (np.asarray(row["split_u"]) == 0) & (np.diff(pieces[name]) != 0)
-        close = (np.linalg.norm(gap, axis=2) <= 2 * tuck) & (width >= -tuck)
-        for j, index in np.argwhere((free & close & room)[1:-1].T):
-            k = index + 1
-            samples.append((name, int(j) + 1, int(k), left[k, j] + gap[k, j] / 2, axis[k, j], width[k, j]))
-    return samples
+        centres, half = _sections(row)
+        cuts = [0.0, *row["split_u"], 0.0]
+        u = np.linspace(0, 1, len(centres))
+        for i, src in enumerate(pieces[name]):
+            along = unit(np.gradient(centres[:, i], axis=0))
+            span = half[:, i]
+            width = np.linalg.norm(2 * span, axis=1)
+            side = unit(span - along * (along * span).sum(1)[:, None])
+            for j, sign in enumerate((-1, 1)):
+                edge = centres[:, i] + sign * span
+                free = (u > cuts[i + j]) & (u < 1)
+                rims[src].append(Rim(f"{name}/{i}", sign, edge, sign * side, width, free))
+    return rims
 
 
-def _underlaps(rows: Rows, pieces: Pieces, mesh: Mesh, source: NDArray[Any], origin: Array, tuck: float) -> Rows:  # noqa: PLR0913,PLR0917
-    candidates = _probes(rows, pieces, tuck)
-    if not candidates:
-        return {}
-    points = np.stack([c[3] for c in candidates])
-    out = unit(points - origin)
-    _, rays, pieces_hit = strip_rays.layers(mesh, points + out * tuck * 2, -out, source, 4 * tuck)
-    layers = defaultdict(list)
-    for ray, piece in zip(rays, pieces_hit, strict=True):
-        layers[ray].append(piece)
+def _tuck_offsets(low: Rim, high: Rim, border: Array, origin: Array, tuck: float) -> tuple[NDArray[Any], Array, Array]:
+    # Register each station to the nearest part of the actual contact. Ignore
+    # along-strand separation and move only the lower edge of a visible gap.
+    p = low.point
+    contact = _foot(p, border[:, 0], border[:, 1])
+    peer = high.point
+    target = _foot(p, peer[:-1], peer[1:])
+    j = np.linalg.norm(target[:, None] - peer, axis=2).argmin(1)
+    near = np.linalg.norm(contact - p, axis=1) < low.width / 2
+    near &= np.linalg.norm(contact - target, axis=1) < high.width[j] / 2
+    # A contact can start halfway between two stations. Include the nearest
+    # station if the source edge actually runs alongside both rims there.
+    ends = border.reshape(-1, 3)
+    k, u = nearest_segment(p[:-1], p[1:], ends)
+    at = k + np.rint(u).astype(int)
+    foot = p[k] + (p[k + 1] - p[k]) * u[:, None]
+    radius = np.minimum(low.width[at], high.width[j[at]]) / 2
+    reached = np.linalg.norm(foot - ends, axis=1) < radius
+    reached &= np.linalg.norm((target - p)[at], axis=1) < radius
+    near[at[reached]] = True
+    facing = (high.across[j] * low.across).sum(1) < 0
+    axis = low.across
+    out = unit(np.cross(np.gradient(p, axis=0), axis))
+    out[((p - origin) * out).sum(1) < 0] *= -1
+    across = ((target - p) * axis).sum(1)
+    depth = ((target - p) * out).sum(1)
+    # Only a border passing between these rims can establish that the gap is accidental.
+    toward = ((contact - p) * axis).sum(1)
+    use = low.free & near & facing & (across > -tuck) & (toward >= -tuck) & (toward <= across + tuck)
+    use &= (j > 0) & (j < len(peer) - 1)
+    offset = axis * (across + tuck)[:, None] - out * np.clip(tuck - depth, 0, tuck)[:, None]
+    return np.flatnonzero(use), offset[use], depth[use]
+
+
+def _underlaps(rows: Rows, pieces: Pieces, borders: Borders, xyz: Array, origin: Array, tuck: float) -> Rows:  # noqa: PLR0913,PLR0917
+    rims = _rims(rows, pieces)
+    moves: dict[tuple[str, int, int], tuple[str, Array]] = {}
+    for (a, b), edges in borders.items():
+        border = xyz[np.asarray(edges)].astype(float)
+        for x, y in product(rims[a], rims[b]):
+            options = []
+            for low, high in ((x, y), (y, x)):
+                indices, offsets, depth = _tuck_offsets(low, high, border, origin, tuck)
+                if len(indices):
+                    options.append((float(np.median(depth)), low, high, indices, offsets))
+            if not options:
+                continue
+            _, low, high, indices, offsets = max(options, key=lambda q: q[0])
+            for k, delta in zip(indices, offsets, strict=True):
+                key = low.key, low.sign, int(k)
+                if key not in moves or np.linalg.norm(delta) < np.linalg.norm(moves[key][1]):
+                    moves[key] = high.key, delta
+    return _apply_tucks(rows, moves, origin)
+
+
+def _apply_tucks(rows: Rows, moves: dict[tuple[str, int, int], tuple[str, Array]], origin: Array) -> Rows:
     tucked: Rows = {}
-    for ray, ids in layers.items():
-        name, j, k, _, axis, gap = candidates[ray]
-        a, b = pieces[name][j - 1 : j + 1]
-        if a not in ids or b not in ids or ids[0] not in (a, b):
-            continue
-        lower, upper, sign = (j - 1, j, 1) if ids[0] == b else (j, j - 1, -1)
+    for (key, sign, k), (other, offset) in moves.items():
+        name, index = key.rsplit("/", 1)
         row = rows[name]
-        p = row["profiles"][lower]
-        width = p["width_m"][k]
-        chord = width * np.array(p["across"][k])
-        offset = sign * (tuck + gap) * axis - out[ray] * tuck
+        i = int(index)
+        p = row["profiles"][i]
+        if any(row["split_u"][max(0, i - 1) : i + 1]):
+            line = np.stack([row["start"], *row["through"], row["end"]])[:, i]
+            half = np.asarray(p["width_m"])[:, None] * p["across"] / 2
+            left, right = line - half, line + half
+            (right if sign == 1 else left)[k] += offset
+            if _folded(left, right):
+                continue
+        chord = p["width_m"][k] * np.array(p["across"][k])
         new = chord + sign * offset
-        row["through"][k - 1][lower] = (row["through"][k - 1][lower] + offset / 2).tolist()
-        p["width_m"][k] = np.linalg.norm(new)
+        # Express the existing crest over the new chord, keeping the visible surface in place.
+        mid = np.array(row["through"][k - 1][i])
+        tangent = np.array((row["through"][k] if k < len(row["through"]) else row["end"])[i]) - np.array(
+            (row["through"][k - 2] if k > 1 else row["start"])[i]
+        )
+        normal = unit(np.cross(tangent, chord))
+        if normal @ (mid - origin) < 0:
+            normal *= -1
+        target = p["bias"][k] * chord + p["crest_m"][k] * normal - offset / 2
+        p["bias"][k] = float(np.clip(target @ new / (new @ new), -0.4, 0.4))
+        p["crest_m"][k] = float(np.linalg.norm(np.cross(target, unit(new))))
+        row["through"][k - 1][i] = (mid + offset / 2).tolist()
+        p["width_m"][k] = float(np.linalg.norm(new))
         p["across"][k] = unit(new).tolist()
-        key = f"{name}/{lower}/" + ("B" if sign == 1 else "A")
-        tucked.setdefault(key, {"under": f"{name}/{upper}", "tuck_m": tuck, "stations": []})["stations"].append(k)
+        rim = key + ("/B" if sign == 1 else "/A")
+        tucked.setdefault(rim, {}).setdefault(other, []).append(k)
     return tucked
 
 
@@ -366,5 +440,5 @@ def settle(  # noqa: PLR0913,PLR0917
         joined.update(_join(name, row, pieces[name], borders, xyz))
     _relief(rows, pieces, (xyz, tri), source, origin)
     crossed = _cross(rows, _partings(rows, pieces, borders, xyz), origin, tuck) if rows and tuck else {}
-    tucked = _underlaps(rows, pieces, (xyz, tri), source, origin, tuck) if rows and tuck else {}
+    tucked = _underlaps(rows, pieces, borders, xyz, origin, tuck) if rows and tuck else {}
     return {"joined": joined, "tucked": tucked, "crossed": crossed}

@@ -484,6 +484,18 @@ def _section_sign(mid: Array, chord: Array) -> Array:
     return np.asarray(np.r_[1, np.cumprod(np.where(alignment < 0, -1, 1))], dtype=float)
 
 
+def _limit_overshoot(left: Array, right: Array, stride: int) -> None:
+    """Keep the control knots. Straighten just an interval that folded after the rims joined."""
+    if stride == 1:
+        return
+    turns = _section_sign((left + right) / 2, right - left)
+    for j in np.unique(np.flatnonzero(np.diff(turns)) // stride):
+        a = j * stride
+        b = a + stride
+        for rim in (left, right):
+            rim[a + 1 : b] = np.linspace(rim[a], rim[b], stride + 1)[1:-1]
+
+
 def _rim_paths(  # noqa: PLR0913
     line: Array, p: Mapping[str, Any], key: str, at: Array, u: Array, *, joined: bool
 ) -> tuple[Array, Array, Array, Array, Array]:
@@ -493,7 +505,8 @@ def _rim_paths(  # noqa: PLR0913
     span[-1] = 0
     if joined:
         chord = np.asarray(p["width_m"])[:, None] * np.asarray(p["across"])
-        return mid, span, read_at(line - chord / 2, at, u), read_at(line + chord / 2, at, u), np.ones_like(u)
+        left, right = spline(line - chord / 2, at, u), spline(line + chord / 2, at, u)
+        return mid, span, left, right, np.ones_like(u)
     side, sign = _across_directions(mid, p, key, at, u)
     return mid, span, mid - side * span[:, None] / 2, mid + side * span[:, None] / 2, sign
 
@@ -534,7 +547,9 @@ def _fitted(  # noqa: PLR0913
         if i and stop[i - 1] > 0 and previous is not None:
             left[u <= stop[i - 1]] = previous[u <= stop[i - 1]]
         previous = right
-        if not joined:
+        if joined:
+            _limit_overshoot(left, right, steps // (len(at) - 1))
+        else:
             # Layer tilt can reverse the section after the directions were transported.
             chord = right - left
             flip = _section_sign(mid, chord)

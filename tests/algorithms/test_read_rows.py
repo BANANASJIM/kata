@@ -8,7 +8,7 @@ import pytest
 
 from kata import Geometry
 from kata.algorithms import curve, hair, surface
-from kata.kernels import measure_rows, strip_contacts
+from kata.kernels import measure_rows, strip_contacts, strip_slits
 
 
 def _pleats() -> Geometry:
@@ -32,6 +32,8 @@ def test_measured_profiles_feed_named_loft_and_change_count() -> None:
     original = _pleats()
     drawing, report = surface.extract_strands(original, samples=8, root_direction=[0, 1, 0])
     assert set(drawing) == {"curves"}
+    assert "unchecked" in report["warnings"][0]
+    assert "openings" not in report
     rows = json.loads(json.dumps(report["rows"]))
     assert len(rows) == 1
     row = rows["row0"]
@@ -126,7 +128,8 @@ def test_quad_lanes_traced_from_a_triangle_fan_reach_the_open_root(*, split_tip:
     assert not np.array_equal(row["end"][0], [0, 0, 0])
 
 
-def test_final_loft_views_discriminate_bare_skin_and_a_view_through_a_hole() -> None:
+@pytest.mark.parametrize("gap_m", [0.006, 0.012, 0.016, 0.018, 0.03, 0.05])
+def test_final_loft_views_discriminate_bare_skin_and_a_view_through_a_hole(gap_m: float) -> None:
     def layer(x0: float, x1: float, z: float) -> list[list[float]]:
         return [[x0, 0, z], [x1, 0, z], [x1, 0.06, z], [x0, 0.06, z]]
 
@@ -134,7 +137,7 @@ def test_final_loft_views_discriminate_bare_skin_and_a_view_through_a_hole() -> 
     faces = [*tri, [4, 5, 6], [4, 6, 7]]
     support = Geometry.polygons(layer(-0.04, 0.04, 0), tri)
     ref = Geometry.polygons(layer(-0.04, 0, 0.02) + layer(0, 0.04, 0.02), faces)
-    actual = Geometry.polygons(layer(-0.04, -0.003, 0.02) + layer(0.003, 0.04, 0.02), faces).replace(
+    actual = Geometry.polygons(layer(-0.04, -gap_m / 2, 0.02) + layer(gap_m / 2, 0.04, 0.02), faces).replace(
         face={"curve_index": np.array([0, 0, 1, 1], dtype=np.int32)}
     )
     read = {
@@ -165,7 +168,7 @@ def test_final_loft_views_discriminate_bare_skin_and_a_view_through_a_hole() -> 
     assert openings[0]["pair"] == loft["names"]
     widths = [v["width_m"] for v in openings]
     assert widths == sorted(widths, reverse=True)
-    assert max(widths) == pytest.approx(0.006, abs=0.0011)
+    assert max(widths) == pytest.approx(gap_m, abs=0.0011)
     for opening in openings:
         left, right = opening["u"].values()
         assert left == pytest.approx([1 - right[1], 1 - right[0]])
@@ -335,3 +338,135 @@ def test_opening_hands_a_rim_edit_to_curve_edit() -> None:
     changed, report = curve.curve_edit(rails, edits=gap["edits"])
     assert name in report["changed_lines"]
     hair.hair_sheet(changed, pairs="named")
+
+
+def test_tuck_uses_real_border_across_unequally_spaced_strips() -> None:
+    # The second strip starts 30 mm lower and contact starts between stations.
+    def strip(x: float, y: float, z: float) -> dict[str, Any]:
+        centres = [[[x, y + t, z]] for t in np.linspace(0, 0.4, 9)]
+        profile = {
+            "width_m": [0.04] * 8 + [0.0],
+            "across": [[1, 0, 0]] * 9,
+            "bias": [0.0] * 9,
+            "crest_m": [0.002] * 8 + [0.0],
+        }
+        return {
+            "start": centres[0],
+            "end": centres[-1],
+            "through": centres[1:-1],
+            "profiles": [profile],
+            "count": 1,
+            "split_u": [],
+            "over": [],
+        }
+
+    def read(*, touch: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+        rows = {"lower": strip(-0.022, 0, 0), "upper": strip(0.022, 0.03, 0.002)}
+        pts = np.array([[0, y, 0.002] for y in np.linspace(0.122, 0.26, 9)])
+        borders: strip_contacts.Borders = {(0, 1): [(i, i + 1) for i in range(8)]} if touch else {}
+        report = strip_contacts.settle(
+            rows,
+            {"lower": [0], "upper": [1]},
+            borders,
+            pts,
+            np.empty((0, 3), np.uint32),
+            np.empty(0, int),
+            np.array([0, 0, -1]),
+            0.003,
+        )
+        return rows, report
+
+    bare, _ = read(touch=False)
+    adjusted, info = read(touch=True)
+    assert adjusted["upper"] == bare["upper"]
+    assert adjusted["lower"]["end"] == bare["lower"]["end"]
+    assert "lower/0/B" in info["tucked"]
+    p = adjusted["lower"]["profiles"][0]
+    centre = np.array(adjusted["lower"]["through"][1][0])
+    half = np.array(p["across"][2]) * p["width_m"][2] / 2
+    np.testing.assert_allclose(centre - half, [-0.042, 0.10, 0], atol=1e-6)
+    np.testing.assert_allclose(centre + half, [0.005, 0.10, -0.001], atol=1e-6)
+
+
+def test_shared_border_preserves_the_measured_ridges() -> None:
+    points = np.array([[x * 0.01, y, 0.02 + 0.003 * (x % 2)] for y in np.linspace(0, 0.16, 9) for x in range(-2, 3)])
+    faces = np.array(
+        [[k, k + 1, k + 5] if t == 0 else [k + 1, k + 6, k + 5] for k in range(40) if k % 5 != 4 for t in range(2)],
+        np.uint32,
+    )
+    centres = [[[x, y, 0.02] for x in (-0.01, 0.01)] for y in np.linspace(0, 0.16, 9)]
+    row: dict[str, Any] = {
+        "start": centres[0],
+        "through": centres[1:-1],
+        "end": centres[-1],
+        "split_u": [0.0],
+        "over": [],
+        "profiles": [
+            {
+                "width_m": [0.02] * 8 + [0.0],
+                "across": [[1, 0, 0]] * 9,
+                "crest_m": [0.0005] * 8 + [0.0],
+                "bias": [0.0] * 9,
+            }
+            for _ in range(2)
+        ],
+    }
+    report = strip_contacts.settle(
+        {"fold": row},
+        {"fold": [0, 1]},
+        {(0, 1): [(k, k + 5) for k in range(2, 40, 5)]},
+        points,
+        faces,
+        np.tile([0] * 4 + [1] * 4, 8),
+        np.array([0.0, 0.0, -1.0]),
+        0.0,
+    )
+    assert "fold/edge/1" in report["joined"]
+    for section in row["profiles"]:
+        assert section["crest_m"][4] == pytest.approx(0.003, abs=1e-6)
+
+
+def test_moving_a_root_cannot_reverse_its_neighbours_section() -> None:
+    before = np.array([[[x, y, 0.0] for x in (-0.01, 0.01)] for y in (0.0, 0.04, 0.08)])
+    row: dict[str, Any] = {
+        "start": before[0].tolist(),
+        "through": [before[1].tolist()],
+        "end": before[2].tolist(),
+        "split_u": [0.5],
+        "profiles": [{"width_m": [0.02, 0.02, 0.0], "across": [[1, 0, 0]] * 3} for _ in range(2)],
+    }
+    row["start"][0][0] = 0.02
+    moved = {"fold/0": {"under": "other/1"}}
+    strip_contacts._guard_roots({"fold": row}, {"fold": before}, moved)  # noqa: SLF001
+    assert not moved
+    np.testing.assert_array_equal(row["start"], before[0])
+
+
+def test_inner_lock_touching_the_outer_sheet_needs_a_full_inset() -> None:
+    base = np.array([[x, y, 0.0] for x, y in [(-0.05, -0.05), (0.05, -0.05), (0.05, 0.05), (-0.05, 0.05)]], np.float32)
+    tri = np.array([[0, 1, 2], [2, 3, 0]], np.uint32)
+    cover = base + np.array([0, 0, 0.02])
+    insert = base / 2 + [0, 0, 0.0201]
+    scan = strip_slits.Scan(
+        (base, tri),
+        (cover, tri),
+        (np.vstack([cover, insert]), np.vstack([tri, tri + 4])),
+        np.array([0, 0, 1, 1]),
+        ["top/0", "inner0/0"],
+        np.array([False, True]),
+        {},
+        {},
+    )
+    report = strip_slits.inspect(scan, {}, 0.002, 0.08, 0.003)
+    assert not report["blocked"]
+    assert list(report["inset_m"]) == ["inner0/0"]
+    np.testing.assert_allclose(report["inset_m"]["inner0/0"], [0, 0, -0.003])
+
+
+def test_a_border_that_only_reaches_the_body_cannot_pull_the_roots_into_a_seam() -> None:
+    centres = np.array([[[x, y, 0] for x in (-0.01, 0.01)] for y in np.linspace(0, 0.4, 21)])
+    rims = centres.copy()
+    rims[:, :, 0] = 0
+    border = rims[2:, 0]
+    edges: list[tuple[int, ...]] = [(i, i + 1) for i in range(len(border) - 1)]
+    assert strip_contacts._joint(border, edges, centres, rims) is None  # noqa: SLF001

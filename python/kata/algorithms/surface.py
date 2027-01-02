@@ -3586,6 +3586,7 @@ def extract_strands(  # noqa: PLR0913
     The rows give transverse lines and section profiles. The report lists `joined` rims sharing
     an original border, `tucked` lower rims and `crossed` roots. `tuck_m` sets the local underlap.
     Set it to zero for shared borders alone. Inspect the finished loft using `coverage_raycast`.
+    When no support is available, coverage stays unchecked.
     Repairs are listed in descending order of maximum error, both by strip and within a strip.
     """
     xyz = geometry.point["position"]
@@ -3608,6 +3609,8 @@ def extract_strands(  # noqa: PLR0913
         max_deviation=max_deviation,
         max_deviation_m=max_deviation_m,
     )
+    if surface is None:
+        report["warnings"] = ["Coverage unchecked. Supply an aligned support to compare the finished loft"]
     if not report["rows"]:
         return {"curves": _empty_curve_ir()}, report
     points, edges = row_kernel.drawing(report["rows"], origin)
@@ -3702,8 +3705,9 @@ def coverage_raycast(  # noqa: PLR0913
 
     With `view_pitch_m`, compare the source and the loft from outside, checking visibility against
     the support too. `openings` groups missed samples by strip pair and viewing direction, including
-    views through an empty head. Widest first. `width_m` estimates the largest clear span across the
-    local flow in the sampled views. With the original `read["rows"]`, `u` gives the start and end
+    views through an empty head. `specks` holds isolated hits. `openings` is widest first.
+    `width_m` estimates the largest clear span across the local flow in the sampled views.
+    With the original `read["rows"]`, `u` gives the start and end
     fractions along each strip's centre line for `curve_edit`. Allow for the pixel pitch.
     Give the named `guides` used for the loft to measure on the traced paths and propose `edits`
     for `curve_edit`. Preview one suggestion at a time. An empty edit has no movable interior station.

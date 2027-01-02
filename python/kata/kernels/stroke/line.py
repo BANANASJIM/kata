@@ -297,12 +297,19 @@ def nearest_share(line: Array, points: Array, at: Array | None = None) -> Array:
     if at is None:
         at = share_along(line)
 
-    start, step = line[:-1, : points.shape[1]], np.diff(line, axis=0)[:, : points.shape[1]]
+    line = line[:, : points.shape[1]]
+    k, fraction = nearest_segment(line[:-1], line[1:], points)
+    return np.asarray(at[k] + fraction * np.diff(at)[k])
+
+
+def nearest_segment(start: Array, end: Array, points: Array) -> tuple[NDArray[Any], Array]:
+    """Project onto a set of segments, including disconnected runs on a fork."""
+    step = end - start
     length = np.maximum((step * step).sum(axis=1), np.finfo(float).tiny)
     share = np.clip(np.einsum("nsc,sc->ns", points[:, None] - start, step) / length, 0, 1)
     off = np.linalg.norm(points[:, None] - start - share[..., None] * step, axis=2)
     k = off.argmin(axis=1)
-    return np.asarray(at[k] + share[np.arange(len(k)), k] * np.diff(at)[k])
+    return k, np.asarray(share[np.arange(len(k)), k])
 
 
 @dataclass(frozen=True)

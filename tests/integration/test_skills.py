@@ -310,3 +310,56 @@ def test_narrow_a_fitted_strip_with_an_off_centre_crest(tmp_path: Path) -> None:
         edges = g.edge["point"][g.edge["region/fan/0/T"]]
         crest = g.point["position"][edges[len(edges) // 2, 0]]
         np.testing.assert_allclose(crest, [0.04 * 0.4 * width, 0.1, 0.004], atol=1e-6)
+
+
+@pytest.mark.parametrize(("tilt", "run", "kept"), [(0, 3, []), (45, 1, ["inner0"])])
+def test_close_slits_reports_the_finished_loft_for_manual_repair(tilt: int, run: int, kept: list[str]) -> None:
+    a = np.radians(tilt)
+    rotation = np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
+    support = kata.Geometry.polygons(
+        [[-0.05, 0, 0], [0.05, 0, 0], [0.05, 0.16, 0], [-0.05, 0.16, 0]], [[0, 1, 2, 3]], 4
+    )
+
+    support = support.replace(point={"position": (support.point["position"] @ rotation).astype(np.float32)})
+
+    def pair(widths: list[float]) -> dict[str, Any]:
+        profile = {"width_m": widths, "crest_m": [0.002] * 8 + [0.0], "bias": [0.0] * 9, "across": [[1, 0, 0]] * 9}
+        sections = [[[-0.02, t, 0.02], [0.02, t, 0.02]] for t in np.linspace(0, 0.16, 9)]
+        sections = (np.array(sections) @ rotation).tolist()
+        return {
+            "pair": {
+                "start": sections[0],
+                "through": sections[1:-1],
+                "end": sections[-1],
+                "count": 2,
+                "profiles": [profile, profile],
+            }
+        }
+
+    guides, _ = surface.surface_trace_guides(support, rows=pair([0.04] * 8 + [0.0]), step_m=0.007)
+    ref, _ = hair.hair_sheet(guides, pairs="named")
+    read: dict[str, Any] = {
+        "rows": pair([0.04] * (4 - run // 2) + [0.033] * run + [0.04] * (3 - run // 2) + [0.0]),
+        "tuck_m": 0.003,
+        "sources": {"pair": [0, 1]},
+        "inner_to_outer": {},
+        "peak_width_m": {"0": 0.04, "1": 0.04},
+        "unresolved": {},
+        "max_deviation": 0.25,
+        "max_deviation_m": 0.025,
+    }
+    with pytest.raises(ValueError, match="unchecked"):
+        lines.close_slits(ref, None, read)  # type: ignore[arg-type]
+    result = lines.close_slits(ref, support, read)
+    assert result["inner"] == kept
+    assert result["rows"]["pair"] == read["rows"]["pair"]
+    if kept:
+        assert "inner0/0" not in result["exposed_roots"]
+        assert result["rows"]["inner0"]["count"] == 1
+        return
+    gap = result["openings"][0]
+    assert gap["pair"] == ["pair/0", "pair/1"]
+    assert gap["edits"]
+    original, _ = surface.surface_trace_guides(support, rows=result["rows"], step_m=0.007)
+    fixed, _ = curve.curve_edit(original, edits=gap["edits"])
+    hair.hair_sheet(fixed, pairs="named")

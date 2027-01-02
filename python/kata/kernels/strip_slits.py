@@ -12,7 +12,7 @@ from kata.kernels.camera import view_frame
 from kata.kernels.stroke.line import SMOOTH, nearest_share, read_at, share_along, unit
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
 
     from numpy.typing import NDArray
 
@@ -28,7 +28,6 @@ _MIN_VISIBLE_RUN = 6
 _MAX_SPILL = 3
 _MIN_ALIGNMENT = 0.5
 _MIN_VIEWS = 2
-_MIN_HIDDEN = 0.8
 _MAX_INSETS = 4
 _MIN_STATIONS = 7
 _CHUNK_M = 3 * _MAX_GAP_M
@@ -91,20 +90,30 @@ class ViewHits(NamedTuple):
     covered: NDArray[Any]
 
 
-def _screen(scan: Scan, angle: View, pitch: float, reach: float) -> ViewHits:
-    start, eye, shape, limit = _view(scan.base, angle, pitch, reach)
-    skin, _ = strip_rays.depth(scan.base, start, -eye)
-    old, _ = strip_rays.depth(scan.reference, start, -eye)
-    depth, face = strip_rays.depth(scan.result, start, -eye)
-    return ViewHits(start, eye, shape, skin, old, depth, face, (old < skin) & (old < limit))
+def _screens(scan: Scan, pitch: float, reach: float) -> Iterator[tuple[View, ViewHits, Array]]:
+    """One acceleration structure per mesh serves all cameras."""
+    grids = [_view(scan.base, angle, pitch, reach) for angle in _VIEWS]
+    start = np.vstack([grid[0] for grid in grids])
+    directions = np.vstack([np.broadcast_to(-eye, points.shape) for points, eye, _, _ in grids])
+    skin, _ = strip_rays.depth(scan.base, start, directions)
+    old, _ = strip_rays.depth(scan.reference, start, directions)
+    depth, face = strip_rays.depth(scan.result, start, directions)
+    visible = (depth < skin) & scan.inserts[scan.owner[face]]
+    previous = np.full(len(depth), np.inf)
+    if visible.any():
+        outer = scan.result[1][~scan.inserts[scan.owner]]
+        previous[visible] = strip_rays.depth((scan.result[0], outer), start[visible], directions[visible])[0]
+    begin = 0
+    for angle, (points, eye, shape, limit) in zip(_VIEWS, grids, strict=True):
+        cut = slice(begin, begin + len(points))
+        covered = (old[cut] < skin[cut]) & (old[cut] < limit)
+        yield angle, ViewHits(points, eye, shape, skin[cut], old[cut], depth[cut], face[cut], covered), previous[cut]
+        begin += len(points)
 
 
-def _count_inner(scan: Scan, hits: ViewHits, counts: NDArray[Any]) -> None:
+def _count_inner(scan: Scan, hits: ViewHits, previous: Array, counts: NDArray[Any]) -> None:
     visible = (hits.depth < hits.skin) & scan.inserts[scan.owner[hits.face]]
-    if not visible.any():
-        return
-    outer = scan.result[1][~scan.inserts[scan.owner]]
-    previous, _ = strip_rays.depth((scan.result[0], outer), hits.origin[visible], -hits.eye)
+    previous = previous[visible]
     old = hits.ref[visible]
     covered = hits.covered[visible]
     useful = covered & (previous > old + _GAP_DEPTH_M)
@@ -127,8 +136,7 @@ def _samples(scan: Scan, angle: View, hits: ViewHits, pitch: float, records: dic
     wide = np.linalg.norm(start[left] - start[right], axis=1)
     with np.errstate(invalid="ignore"):
         match = hair & (depth < skin) & (np.abs(depth - old) < _GAP_DEPTH_M)
-        good = match[left] & match[right] & (wide <= _MAX_GAP_M) & (scan.owner[face[left]] != scan.owner[face[right]])
-        good &= np.abs(depth[left] - depth[right]) <= _MAX_GAP_M
+        good = match[left] & match[right] & (scan.owner[face[left]] != scan.owner[face[right]])
     i, j = left[good], right[good]
     projected = (start[j] - start[i]) * (1 - pitch / wide[good])[:, None]
     stride = np.where(j - i >= shape[1], shape[1], 1)
@@ -291,43 +299,6 @@ def _groups(samples: list[Sample], pitch: float) -> list[list[Sample]]:
     return [group for half in (order[:cut], order[cut:]) for group in _groups([samples[j] for j in half], pitch)]
 
 
-def lower_hidden(
-    scan: Scan, sources: NDArray[Any], mapped: NDArray[Any], rows: Mapping[str, Any], tuck: float
-) -> dict[str, Any]:
-    """Find short understrips that were covered at the source but rise through the new loft."""
-    if not rows or not tuck or np.any(scan.inserts):
-        return {}
-    mesh = scan.result
-    origin = (scan.base[0].min(0) + scan.base[0].max(0)) / 2
-    small = [
-        i for i, key in enumerate(scan.names) if np.linalg.norm(np.ptp(_path(rows, key), axis=0)) <= 2 * _MAX_GAP_M
-    ]
-    if not small:
-        return {}
-    indices = np.isin(scan.owner, small)
-    ids = np.unique(mesh[1][indices])
-    points = mesh[0][ids].astype(float)
-    labels = np.zeros(len(mesh[0]), int)
-    labels[mesh[1]] = scan.owner[:, None]
-    labels = labels[ids]
-    outward = unit(points - origin)
-    reach = _MAX_GAP_M
-
-    starts = points + reach * outward
-    ref = strip_rays.depth(scan.reference, starts, -outward, owners=sources, exclude=mapped[labels])[0] - reach
-    made = strip_rays.depth(mesh, starts, -outward, owners=scan.owner, exclude=labels)[0] - reach
-    result = {}
-    for k in small:
-        mask = labels == k
-        if np.mean(ref[mask] < 0) < _MIN_HIDDEN or np.median(ref[mask]) > -tuck / 2:
-            continue
-        exposed = mask & (ref < 0) & (made >= 0) & (made < tuck)
-        if exposed.any():
-            delta = np.min([tuck * 1.5, np.max(made[exposed]) + tuck / 2])
-            result[scan.names[k]] = (-delta * unit(outward[mask].mean(0))).tolist()
-    return result
-
-
 def _clearance(scan: Scan, tuck: float) -> tuple[dict[str, list[float]], list[str]]:
     """Try deeper positions for complete inner locks. Check every face, including the ends."""
     if not np.any(scan.inserts):
@@ -339,20 +310,24 @@ def _clearance(scan: Scan, tuck: float) -> tuple[dict[str, list[float]], list[st
     center = (scan.base[0].min(0) + scan.base[0].max(0)) / 2
     shifts: dict[str, list[float]] = {}
     failed = []
+    ids, inverse = np.unique(tri[added], return_inverse=True)
     clearance = tuck / 8
     for depth in range(_MAX_INSETS + 1):
-        contacts = native.intersecting_faces(working, tri[added], vertices, outer, touch=clearance)
+        contacts = native.intersecting_faces(working, tri[added], vertices, outer)
         blocked = np.unique(np.concatenate([v[:, 0] for v in contacts.values()]))
-        rejected = np.unique(scan.owner[added][blocked])
+        distances = strip_rays.closest((vertices, outer), working[ids])["distance"]
+        close = (distances[inverse].reshape(-1, 3) < clearance).any(1)
+        close[blocked] = True
+        rejected = np.unique(scan.owner[added][close])
         if not len(rejected):
             break
         if depth == _MAX_INSETS:
             failed = [scan.names[j] for j in rejected]
             break
         for j in rejected:
-            ids = np.unique(tri[scan.owner == j])
-            delta = unit(center - vertices[ids].mean(0)) * tuck * (depth + 1)
-            working[ids] = vertices[ids] + delta
+            lock = np.unique(tri[scan.owner == j])
+            delta = unit(center - vertices[lock].mean(0)) * tuck * (depth + 1)
+            working[lock] = vertices[lock] + delta
             shifts[scan.names[j]] = delta.tolist()
     return shifts, failed
 
@@ -362,11 +337,10 @@ def inspect(scan: Scan, rows: Mapping[str, Any], pitch: float, reach: float, tuc
     counts = np.zeros((len(scan.names), 4), dtype=int)
     vote = np.zeros(len(scan.names))
     extremes = np.zeros((len(scan.names), 2))
-    for angle in _VIEWS:
-        screen = _screen(scan, angle, pitch, reach)
+    for angle, screen, previous in _screens(scan, pitch, reach):
         if np.any(scan.inserts):
             seen = np.zeros_like(counts)
-            _count_inner(scan, screen, seen)
+            _count_inner(scan, screen, previous, seen)
             counts += seen
             extremes = np.maximum(extremes, seen[:, 2:])
             vote += (seen[:, 0] - seen[:, 1] - seen[:, 2]) / np.maximum(seen.sum(1), 1)
@@ -385,6 +359,7 @@ def inspect(scan: Scan, rows: Mapping[str, Any], pitch: float, reach: float, tuc
     origin = (scan.base[0].min(0) + scan.base[0].max(0)) / 2
     drawn: dict[str, Any] = {}
     gaps = []
+    specks = []
     for pair, hits in sorted(raw.items(), key=lambda item: -len(item[1])):
         for seq in _groups(hits, pitch):
             pos = np.stack([s.position for s in seq])
@@ -404,10 +379,13 @@ def inspect(scan: Scan, rows: Mapping[str, Any], pitch: float, reach: float, tuc
                 "bare": sum(s.bare for s in seq),
                 "empty": sum(s.empty for s in seq),
             }
+            if len(seq) < _MIN_SAMPLES or np.linalg.norm(np.ptp(pos, axis=0)) < pitch:
+                specks.append(info)
+                continue
             if scan.rails:
                 info["edits"] = _suggest(pair, pos, scan.rails, scan.seams, width)
             gaps.append(info)
-            if len(seq) < _MIN_SAMPLES or not rows or not tuck or np.any(scan.inserts):
+            if width > _MAX_GAP_M or not rows or not tuck or np.any(scan.inserts):
                 continue
             if any(np.linalg.norm(g[-1] - pos.mean(0)) < 2 * tuck for g in guides):
                 continue
@@ -418,6 +396,7 @@ def inspect(scan: Scan, rows: Mapping[str, Any], pitch: float, reach: float, tuc
             info["inner"] = key
     return {
         "openings": sorted(gaps, key=lambda v: (-v["width_m"], -v["peak_bare"], -v["samples"])),
+        "specks": specks,
         "inner_rows": drawn,
         "useful_inner": accepted,
         "inset_m": shifts,

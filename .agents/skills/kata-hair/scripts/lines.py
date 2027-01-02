@@ -6,7 +6,6 @@ https://github.com/YILING0013/three-line-hair (MIT, © 2026 three-line-hair cont
 
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from copy import deepcopy
 from itertools import combinations_with_replacement
 from pathlib import Path
 from typing import Any
@@ -147,12 +146,10 @@ def close_slits(  # noqa: PLR0913
         )["fit"]
         return draft, fit
 
+    if skin is None:
+        message = "Coverage unchecked. Give close_slits the support for the fitted rows"
+        raise ValueError(message)
     draft, fit = inspect({})
-    lowered = fit["lower_hidden"]
-    if lowered:
-        read = {**read, "rows": deepcopy(read["rows"])}
-        _lower(read["rows"], lowered)
-        draft, fit = inspect({})
     candidates = fit["inner_rows"]
     if candidates:
         _, probe = inspect(candidates)
@@ -175,7 +172,7 @@ def close_slits(  # noqa: PLR0913
             draft, fit = inspect({})
     return {
         **draft,
-        "lowered": lowered,
+        "specks": fit["specks"],
         "openings": fit["openings"],
         "exposed_roots": fit["exposed_roots"],
         "blocked": fit["blocked"],
