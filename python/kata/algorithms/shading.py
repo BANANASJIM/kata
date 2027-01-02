@@ -850,7 +850,7 @@ def recompute_normals(
     angle_deg: _CreaseAngle | None = None,
     weld: bool = True,
 ) -> Geometry:
-    """Fix shading that looks faceted or wrong: recompute the normals, smooth or with hard edges above an angle.
+    """Fix shading that looks faceted or wrong: recompute the normals, smooth or hard above a crease angle.
 
     Recompute unit `float32` `corner["normal"]` from polygon positions using corner-angle-weighted normals.
 

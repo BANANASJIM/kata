@@ -427,7 +427,7 @@ Materials, normals, toon face shading, outlines, ambient occlusion. Import via `
 | `material_from_mtlx` | step | Load a MaterialX material (`.mtlx` text), such as a leather preset from a Library. | — |
 | `material_set` | step | Make or change a material: color, roughness, textures, toon shading, outline (`open_pbr`, `kata_toon`, `draw`). | — |
 | `outline_normals` | step | Set the direction and width of the black outline of a toon shader, without gaps at hard edges. | `widths: (float \| Mapping[str, float] \| Sequence[float]) >= 0 \| None`, `z_offsets: (float \| Mapping[str, float] \| Sequence[float]) [-3.4028234663852886e+38, 3.4028234663852886e+38] \| None` |
-| `recompute_normals` | step | Fix shading that looks faceted or wrong: recompute the normals, smooth or with hard edges above an angle. | `angle_deg: float [0, 180] \| None` |
+| `recompute_normals` | step | Fix shading that looks faceted or wrong: recompute the normals, smooth or hard above a crease angle. | `angle_deg: float [0, 180] \| None` |
 | `transfer_proxy_normals` | step | Clean anime face or hair shading with no ugly nose shadow: copy normals from a proxy or fitted field. | `blend: float [0, 1]`, `blend_weight: (float \| Sequence[float]) [0, 1] \| None`, `smooth_iters: int >= 0`, `max_distance_m: float >= 0 \| None`, `falloff_m: float >= 0`, `radial_center: tuple[float, float, float] finite \| None`, `radial_axes: tuple[float, float, float] > 0 \| None`, `min_dot: float [-1, 1] \| None`, `min_dot_softness: float >= 0`, `crease_angle_deg: float [0, 180] \| None`, `flow_up_axis: tuple[float, float, float] finite`, `fade_m: (float \| Mapping[str, float]) >= 0` |
 
 ### `kata.algorithms.shape`
