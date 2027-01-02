@@ -1030,3 +1030,27 @@ def test_minor_fixes_multiloop_tie_landmarks_dropped_attrs_and_lazy_harmonic(mon
     _, fit_rep = topo.patch_replace(grid, faces="center", patch=patch, uv="fit")
     assert fit_rep["uv_mode"] == "fit"
     assert calls == 1
+
+
+def test_patch_replace_synthesizes_symmetric_quad_normals() -> None:
+    pts = np.array(
+        [
+            [-1, -1, -1],
+            [1, -1, -1],
+            [1, 1, -1],
+            [-1, 1, -1],
+            [-1, -1, 1],
+            [1, -1, 1],
+            [1, 1, 1],
+            [-1, 1, 1],
+        ],
+        dtype=np.float32,
+    )
+    quads = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [1, 2, 6, 5], [3, 0, 4, 7]]
+    cube = kata.Geometry.polygons(pts, quads, 4)
+    expected = pts / np.linalg.norm(pts, axis=1, keepdims=True)
+    cube = cube.replace(corner={"normal": expected[cube.corner["point"]]})
+    patch = kata.Geometry.polygons(pts[[0, 3, 2, 1]], [[0, 1, 2, 3]], 4)
+    stitched, rep = topo.patch_replace(cube, faces=[0], patch=patch, mode="stitch")
+    assert rep["mode"] == "stitch"
+    np.testing.assert_allclose(stitched.corner["normal"][-4:], expected[[0, 3, 2, 1]], atol=1e-6)

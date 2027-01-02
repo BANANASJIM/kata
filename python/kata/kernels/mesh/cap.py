@@ -8,12 +8,11 @@ import numpy as np
 
 from kata.kernels import normals as normals_kernel
 from kata.kernels.mesh import carry
+from kata.kernels.mesh.seam_topology import SeamTopology, build_seam_topology
 from kata.kernels.mesh.topology import (
     TRIANGLE,
     fresh_ids,
-    polygon_boundary_edge_corners,
     polygon_boundary_loops,
-    polygon_faces,
 )
 
 if TYPE_CHECKING:
@@ -32,11 +31,10 @@ def _unit(vectors: NDArray[np.float64]) -> NDArray[np.float64]:
     return unit
 
 
-def _rim_corners(tables: MeshTables, loops: Sequence[Sequence[int]]) -> list[NDArray[np.intp]]:
+def _rim_corners(topo: SeamTopology, loops: Sequence[Sequence[int]]) -> list[NDArray[np.intp]]:
     """For each loop, the two corners `(E, 2)` at the ends of each edge along it, in the face there."""
-    held = polygon_boundary_edge_corners(tables.corner, tables.face)
     return [
-        np.array([held[u, v] if u < v else held[v, u][::-1] for u, v in zip(loop, [*loop[1:], loop[0]], strict=True)])
+        np.array([topo.edge_corner_pair(u, v) for u, v in zip(loop, [*loop[1:], loop[0]], strict=True)])
         for loop in loops
     ]
 
@@ -89,14 +87,18 @@ def cap_holes_tables(
     if not region:
         message = "region must not be empty"
         raise ValueError(message)
-    loops = polygon_boundary_loops(polygon_faces(tables.corner, tables.face))
+    topo = build_seam_topology(tables)
+    loops = polygon_boundary_loops(topo.faces)
     if not loops:
         return None, {"loops": 0, "added_points": 0, "added_faces": 0, "cap_face_ids": []}
     old_positions = tables.point["position"]
-    rim_points = np.concatenate(loops)
-    following = np.concatenate([np.roll(loop, -1) for loop in loops])
+    rims = _rim_corners(topo, loops)
+    rim_corners = np.concatenate(rims)
+    corner_pts = np.asarray(tables.corner["point"], dtype=np.intp)
+    raw_u = corner_pts[rim_corners[:, 0]]
+    raw_v = corner_pts[rim_corners[:, 1]]
     loop_of = np.repeat(np.arange(len(loops)), [len(loop) for loop in loops])
-    triangles = np.column_stack([following, rim_points, len(old_positions) + loop_of])
+    triangles = np.column_stack([raw_v, raw_u, len(old_positions) + loop_of])
     around = carry.sources([_each(np.asarray(loop)) for loop in loops])
     centers = carry.sample(old_positions, around, tables.rule("point", "position"))
     positions = np.concatenate([old_positions, centers]).astype(np.float64)
@@ -107,7 +109,6 @@ def cap_holes_tables(
 
     made = {"id": fresh_ids(tables.point["id"], len(loops)), "position": centers}
     point = carry.appended(tables, "point", made | carry.on_surface(tables, "point", _unit(center_areas)), around)
-    rims = _rim_corners(tables, loops)
     corner = _cap_corners(tables, rims, triangles, positions, _unit(areas))
     face = _cap_faces(tables, rims, f"region/{region}")
     report = {

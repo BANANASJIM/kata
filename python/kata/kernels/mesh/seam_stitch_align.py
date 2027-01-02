@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from kata.kernels.mesh.seam import SeamMesh
+    from kata.kernels.mesh.seam_topology import SeamTopology
 
 _MAT4_DIM = 4
 _TANGENT4_DIM = 4
@@ -183,20 +184,22 @@ def _uv_report(before: SeamUV, after: SeamUV | None = None) -> tuple[dict[str, A
     }, [result.issue] if result.issue else []
 
 
-def align_seam_uv_orientation(
+def align_seam_uv_orientation(  # noqa: PLR0913
     host: SeamMesh,
     rows_h: Sequence[int],
     part: SeamMesh,
     rows_p: Sequence[int],
     *,
     sync_uv_orientation: bool,
+    topos: tuple[SeamTopology, SeamTopology],
 ) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
     """Check the same UV islands before and after a proposed alignment."""
     if "uv" not in host.corner or "uv" not in part.corner:
         return {}, *_uv_report(SeamUV())
+    topo_h, topo_p = topos
     count = max(len(rows_h), len(rows_p))
-    h = loop_uv_edges(host, rows_h, count).whole_islands()
-    p = loop_uv_edges(part, rows_p, count).whole_islands()
+    h = loop_uv_edges(host, rows_h, count, topo_h).whole_islands()
+    p = loop_uv_edges(part, rows_p, count, topo_p).whole_islands()
     before = compare_uv_edges(h, p)
     if before.oriented or not sync_uv_orientation:
         return {}, *_uv_report(before)
@@ -214,7 +217,7 @@ def align_seam_uv_orientation(
     new_uv[island_mask] = ((island_uv - center) @ mat_2d.T + center).astype(np.float32)
 
     updated = replace(part, corner={**part.corner, "uv": new_uv})
-    candidate = replace(loop_uv_edges(updated, rows_p, count), face_mask=p.face_mask)
+    candidate = replace(loop_uv_edges(updated, rows_p, count, topo_p), face_mask=p.face_mask)
     after = compare_uv_edges(h, candidate)
     if not after.oriented or after.classification != before.classification:
         return {}, *_uv_report(before)

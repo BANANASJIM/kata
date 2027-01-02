@@ -19,10 +19,12 @@ _OTHER_WORD = 0.7
 _PART_WORD = 0.4
 _START_LETTERS = 3
 _END_LETTERS = 4
-# The share of a question that the best entry has to answer, or none clearly does. If nothing knows one of the words,
-# its name and summary have to answer more than the second share: a text can have the common words that are left.
+# The share of a question that the best entry has to answer, or none clearly does. When some words are unknown, the
+# best entry must either strongly match in its name/summary (> _KNOWN_HEAD) or match there while at least _KNOWN_WORDS
+# of the question is known.
 _ANSWERED = 0.3
-_ANSWERED_BY_HEAD = 0.4
+_KNOWN_HEAD = 0.5
+_KNOWN_WORDS = 0.8
 # The share of the best score that more than a few others need.
 _KEPT_SHARE = 0.5
 _LEAST_FOUND = 3
@@ -30,17 +32,19 @@ _MOST_FOUND = 6
 _NEAR_WORDS = 3
 _PASSAGE_LETTERS = 200
 _ENDINGS = (
-    ("ions", ""),
-    ("ion", ""),
-    ("ies", "y"),
-    ("ing", ""),
-    ("ed", ""),
-    ("es", ""),
-    ("s", ""),
-    ("y", ""),
-    ("e", ""),
+    ("ions", "", False),
+    ("ion", "", False),
+    ("ies", "", False),
+    ("ied", "", False),
+    ("ing", "", True),
+    ("ed", "", True),
+    ("es", "", False),
+    ("s", "", False),
+    ("y", "", False),
+    ("e", "", False),
 )
 _STEM_LETTERS = 3
+_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
 
 _ROOT = Path(__file__).resolve().parents[1]
 _ASSET = Path("assets/search_words.json")
@@ -56,18 +60,34 @@ def suggestions(name: str, ids: Iterable[str]) -> str:
 
 
 @functools.cache
-def words(text: str) -> tuple[str, ...]:
-    """The lower-case words of a text; an identifier and a name such as OpenUSD give each of their parts."""
-    return tuple(re.findall(r"[a-z0-9]+", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text).lower()))
+def words(text: str, known: frozenset[str] | None = None) -> tuple[str, ...]:
+    """The lower-case words of a text; camelCase gives joined and split parts, or known/split when queried."""
+    found: list[str] = []
+    for raw in re.findall(r"[A-Za-z0-9]+", text):
+        parts = _CAMEL.split(raw)
+        if len(parts) == 1:
+            found.append(raw.lower())
+            continue
+        joined = raw.lower()
+        if known is None:
+            found.append(joined)
+            found.extend(part.lower() for part in parts)
+        elif stem(joined) in known or not known.isdisjoint(_OTHER_WORDS.get(stem(joined), ())):
+            found.append(joined)
+        else:
+            found.extend(part.lower() for part in parts)
+    return tuple(found)
 
 
 @functools.cache
 def stem(word: str) -> str:
     """A word without its ending, alike for lash, lashes and for clip, clipping."""
-    for ending, instead in _ENDINGS:
-        if word.endswith(ending) and not word.endswith("ss") and len(word) - len(ending) >= _STEM_LETTERS:
+    for ending, instead, dedup in _ENDINGS:
+        if ending == "s" and word.endswith(("ss", "is", "us")):
+            continue
+        if word.endswith(ending) and len(word) - len(ending) >= _STEM_LETTERS:
             word = word.removesuffix(ending) + instead
-            if len(word) > _STEM_LETTERS and word[-1] == word[-2]:
+            if dedup and len(word) > _STEM_LETTERS and word[-1] == word[-2]:
                 word = word[:-1]
             break
     return word.removesuffix("e") if len(word) > _STEM_LETTERS else word
@@ -139,9 +159,9 @@ class _Answer:
     passage: str | None
 
 
-def wanted(question: str) -> list[str]:
+def wanted(question: str, known: frozenset[str] | None = None) -> list[str]:
     """The words of a question that say what is wanted."""
-    return list(dict.fromkeys(word for word in words(question) if word not in _COMMON and not word.isdigit()))
+    return list(dict.fromkeys(word for word in words(question, known) if word not in _COMMON and not word.isdigit()))
 
 
 def rank(question: str, entries: Mapping[str, Entry]) -> Found:
@@ -156,15 +176,38 @@ def rank(question: str, entries: Mapping[str, Entry]) -> Found:
     order = sorted((key for key in answers if answers[key].score), key=lambda key: (-round(answers[key].score, 9), key))
     count = sum(answers[key].score >= _KEPT_SHARE * answers[order[0]].score for key in order)
     best = order[: min(max(count, _LEAST_FOUND), _MOST_FOUND)]
-    unknown = _unknown(question, [f"{entry.name} {entry.doc}" for entry in (*entries.values(), *absent)])
+    entry_texts = [f"{entry.name} {entry.doc}" for entry in entries.values()]
+    unknown = _unknown(question, entry_texts)
     first = answers[order[0]] if order else _Answer(0.0, 0.0, 0.0, None)
     missing = max(absent, key=lambda entry: _answer(entry, asked).score)
+    absent_msg = missing.summary if _is_about(missing, asked) and _answer(missing, asked).score > first.score else None
+    entry_stems = frozenset(itertools.chain.from_iterable(map(_stems, entry_texts)))
+    total_words = len(wanted(question, entry_stems)) + sum(not word.isascii() for word in unknown)
+    known_ratio = (total_words - len(unknown)) / max(1, total_words)
+    answered = first.share >= _ANSWERED and (
+        not unknown or first.head > _KNOWN_HEAD or (first.head > 0 and known_ratio >= _KNOWN_WORDS)
+    )
+    reported_unknown = _unknown(question, [*entry_texts, *(entry.doc for entry in absent)]) if absent_msg else unknown
     return Found(
         best={key: _excerpt(text, asked) if (text := answers[key].passage) else None for key in best},
-        answered=first.share >= _ANSWERED and (not unknown or first.head > _ANSWERED_BY_HEAD),
-        absent=missing.summary if _is_about(missing, asked) and _answer(missing, asked).score > first.score else None,
-        unknown=unknown,
+        answered=answered,
+        absent=absent_msg,
+        unknown=reported_unknown,
     )
+
+
+def _passage_focus(passage: str, asked: Mapping[str, _Word]) -> tuple[float, float]:
+    """Prefer passages that name a queried term in backticks or a heading, and shorter focused items on ties."""
+    labels = " ".join(
+        group
+        for match in re.finditer(r"`([^`]+)`|^\s*-\s*([^:]{1,80}):|\*\*([^*]+)\*\*", passage)
+        for group in match.groups()
+        if group
+    )
+    named = _share(asked, _stems(labels)) if labels else 0.0
+    tokens = words(passage)
+    hits = sum(word.meaning.get(s, 0.0) for s in map(stem, tokens) for word in asked.values())
+    return named, hits / max(1, len(tokens))
 
 
 def closest_passages(question: str, doc: str) -> list[str]:
@@ -173,19 +216,28 @@ def closest_passages(question: str, doc: str) -> list[str]:
     asked = _asked(question, [_stems(part) for part in parts])
     score = {part: _share(asked, _stems(part)) for part in parts}
     most = max(score.values(), default=0.0)
-    return sorted((part for part in parts if score[part] > most / 2), key=lambda part: -score[part])[:_MOST_FOUND]
+    kept = [part for part in parts if score[part] > most / 2]
+    return sorted(kept, key=lambda part: (-round(score[part], 9), *(-v for v in _passage_focus(part, asked))))[
+        :_MOST_FOUND
+    ]
 
 
 def _asked(question: str, texts: Collection[frozenset[str]]) -> dict[str, _Word]:
     """The stems of a question with their meaning. How rare one is goes by the word itself where a text has it."""
     known = frozenset(itertools.chain.from_iterable(texts))
+    oov_cap = math.log(1 + math.sqrt(len(texts)))
     asked = {}
-    for word in map(stem, wanted(question)):
-        meaning = dict.fromkeys(_OTHER_WORDS.get(word, ()), _OTHER_WORD) | {word: 1.0}
+    for word in map(stem, wanted(question, known)):
+        others = _OTHER_WORDS.get(word, ())
+        meaning = dict.fromkeys(others, _OTHER_WORD) | {word: 1.0}
+        is_unknown = word not in known and known.isdisjoint(others)
         if word not in known:
             meaning = {part: _PART_WORD for part in known if _is_part(word, part)} | meaning
         count = sum(word in text for text in texts) or sum(not text.isdisjoint(meaning) for text in texts)
-        asked[word] = _Word(meaning, math.log(1 + len(texts) / max(1, count)))
+        rarity = math.log(1 + len(texts) / count) if count else oov_cap
+        if is_unknown:
+            rarity = min(rarity, oov_cap)
+        asked[word] = _Word(meaning, rarity)
     return asked
 
 
@@ -238,7 +290,7 @@ def _unknown(question: str, texts: Iterable[str]) -> dict[str, list[str]]:
     known = sorted(frozenset(itertools.chain.from_iterable(map(words, texts))))
     stems = frozenset(map(stem, known))
     near: dict[str, list[str]] = {}
-    for word in wanted(question):
+    for word in wanted(question, stems):
         if stem(word) not in stems and stems.isdisjoint(_OTHER_WORDS.get(stem(word), ())):
             close = difflib.get_close_matches(word, known, n=_NEAR_WORDS, cutoff=0.7)
             parts = [other for other in known if _is_part(stem(word), stem(other))]

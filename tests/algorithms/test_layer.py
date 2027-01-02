@@ -4591,3 +4591,26 @@ def test_layer_strip_driver_co_active_metadata_warning_and_validation() -> None:
         layer_strip(
             wall, strokes={"line": {"points": [[0.01, 0.02], [0.04, 0.02]], "width": 0.003}}, mirror_center=0.01
         )
+
+
+def test_layer_seat_uses_symmetric_quad_normals() -> None:
+    pts = np.array(
+        [
+            [-1, -1, -1],
+            [1, -1, -1],
+            [1, 1, -1],
+            [-1, 1, -1],
+            [-1, -1, 1],
+            [1, -1, 1],
+            [1, 1, 1],
+            [-1, 1, 1],
+        ],
+        dtype=np.float32,
+    )
+    quads = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [1, 2, 6, 5], [3, 0, 4, 7]]
+    cube = Geometry.polygons(pts, quads, 4)
+    cube = cube.replace(corner={"normal": np.zeros((len(cube.corner["point"]), 3), dtype=np.float32)})
+    driver = Geometry.polygons([[-5, -5, -2], [5, -5, -2], [5, 5, -2], [-5, 5, -2]], [[0, 1, 2, 3]], 4)
+    seated, _ = layer_seat(cube, driver, axis=[0, 0, 1], clearance=0.5)
+    expected = pts / np.linalg.norm(pts, axis=1, keepdims=True)
+    np.testing.assert_allclose(seated.corner["normal"], expected[seated.corner["point"]], atol=1e-6)

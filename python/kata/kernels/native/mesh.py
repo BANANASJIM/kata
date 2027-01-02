@@ -50,9 +50,15 @@ def fair(  # noqa: PLR0913
     )
 
 
-def flip_caps(positions: ArrayLike, triangles: ArrayLike) -> tuple[NDArray[np.uint32], dict[str, Any]]:
+def flip_caps(
+    positions: ArrayLike,
+    triangles: ArrayLike,
+    *,
+    point_ids: ArrayLike | None = None,
+    face_ids: ArrayLike | None = None,
+) -> tuple[NDArray[np.uint32], dict[str, Any]]:
     """Open three-face interior caps by edge flips; returns updated triangles and raw flip report."""
-    return _kata.kernel_flip_caps(positions, triangles)
+    return _kata.kernel_flip_caps(positions, triangles, point_ids=point_ids, face_ids=face_ids)
 
 
 def boundary_loops(positions: ArrayLike, triangles: ArrayLike) -> list[NDArray[np.uint32]]:

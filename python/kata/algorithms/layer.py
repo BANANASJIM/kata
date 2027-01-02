@@ -14,6 +14,7 @@ from kata.core.value import Data, Geometry
 from kata.kernels import camera as camera_kernel
 from kata.kernels import native
 from kata.kernels import stroke as stroke_kernel
+from kata.kernels.mesh import seam_topology as mesh_seam_topology
 from kata.kernels.mesh import topology as mesh_topology
 
 type Places = Sequence[Sequence[float]]
@@ -870,7 +871,9 @@ def layer_seat(  # noqa: PLR0913
     positions, report = native.layer_seat(packing.surface(geometry), packing.surface(driver), settings, region)
     corner = {}
     if "normal" in geometry.corner:
-        corner["normal"] = native.vertex_normals(positions, packing.triangles(geometry))[geometry.corner["point"]]
+        corner["normal"] = mesh_seam_topology.smooth_vertex_normals(
+            positions, geometry.corner["point"], geometry.face["size"]
+        )[geometry.corner["point"]]
     return geometry.replace(point={"position": positions}, corner=corner), {"pins": report}
 
 

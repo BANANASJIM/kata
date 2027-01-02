@@ -9,17 +9,20 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.kernels.mesh.seam_curve import boundary_sharpness, eval_stencils, eval_unit_stencils, limit_stencils
+from kata.kernels.mesh.seam_topology import (
+    SeamTopology,
+    build_seam_topology,
+    seam_authored_normals,
+    seam_smooth_normals,
+)
 from kata.kernels.mesh.topology import (
     EPS,
     MANIFOLD_EDGE_FACES,
-    TRIANGLE,
     MeshTables,
     combined_edge_dirs,
     directed_boundary_edges,
     edge_uv_endpoints,
-    polygon_boundary_edge_corners,
     polygon_boundary_loops,
-    polygon_faces,
     trace_boundary_loops,
 )
 from kata.kernels.uv.islands import UV_WELD_EPS, face_starts, tri_signed_areas_2d, uv_edge_links, uv_face_labels
@@ -143,30 +146,27 @@ def match_loop_order(
     return best_rows, best_reversed, best_key[0]
 
 
-def _boundary_vertex_normals(mesh: SeamMesh, rows: Sequence[int]) -> NDArray[np.float64]:
-    n_pts = len(mesh.point["position"])
-    accum = np.zeros((n_pts, TRIANGLE), dtype=np.float64)
+def _boundary_vertex_normals(
+    mesh: SeamMesh,
+    rows: Sequence[int],
+    topo: SeamTopology,
+) -> NDArray[np.float64]:
+    first = topo.first
     if "normal" in mesh.corner:
-        np.add.at(accum, mesh.corner["point"], np.asarray(mesh.corner["normal"], dtype=np.float64))
+        vnorm = seam_authored_normals(
+            np.asarray(mesh.corner["normal"], dtype=np.float64),
+            mesh.corner["point"],
+            first,
+        )
     else:
-        pos = np.asarray(mesh.point["position"], dtype=np.float64)
-        tris, tri_faces = mesh.triangles_fn()
-        if len(tris) > 0:
-            tri_normals = np.asarray(
-                np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]]),
-                dtype=np.float64,
-            )
-            sizes = mesh.face["size"]
-            face_normals = np.zeros((len(sizes), TRIANGLE), dtype=np.float64)
-            np.add.at(face_normals, tri_faces, tri_normals)
-            corner_faces = np.repeat(np.arange(len(sizes), dtype=np.intp), sizes.astype(np.intp))
-            np.add.at(accum, mesh.corner["point"], face_normals[corner_faces])
-    selected = accum[list(rows)]
-    lengths = np.asarray(np.linalg.norm(selected, axis=1, keepdims=True), dtype=np.float64)
-    valid = lengths[:, 0] > EPS
-    out = np.zeros_like(selected)
-    out[valid] = selected[valid] / lengths[valid]
-    return out
+        vnorm = seam_smooth_normals(
+            np.asarray(mesh.point["position"], dtype=np.float64),
+            mesh.corner["point"],
+            mesh.face["size"],
+            first,
+            zero_fallback=True,
+        )
+    return np.asarray(vnorm[list(rows)], dtype=np.float64)
 
 
 def seam_normal_angle(
@@ -174,9 +174,14 @@ def seam_normal_angle(
     rows_a: Sequence[int],
     b: SeamMesh,
     rows_b: Sequence[int],
+    topos: tuple[SeamTopology, SeamTopology],
 ) -> tuple[float, str | None]:
     """Maximum angle in degrees between matched seam vertex normals."""
-    return _normal_angle_check(_boundary_vertex_normals(a, rows_a), _boundary_vertex_normals(b, rows_b))
+    topo_a, topo_b = topos
+    return _normal_angle_check(
+        _boundary_vertex_normals(a, rows_a, topo_a),
+        _boundary_vertex_normals(b, rows_b, topo_b),
+    )
 
 
 def _normal_angle_check(na: NDArray[np.float64], nb: NDArray[np.float64]) -> tuple[float, str | None]:
@@ -207,11 +212,12 @@ class UVSide:
     endpoints: NDArray[np.float64]
     marked: NDArray[np.bool_]
     face_mask: NDArray[np.bool_]
+    first: NDArray[np.uint32]
 
     def whole_islands(self) -> UVSide:
         """Include exactly the UV-connected faces that a stitch would transform."""
         sizes = np.asarray(self.mesh.face["size"], dtype=np.int64)
-        points = np.asarray(self.mesh.corner["point"], dtype=np.intp)
+        points = np.asarray(self.first[self.mesh.corner["point"]], dtype=np.intp)
         uv = np.asarray(self.mesh.corner["uv"], dtype=np.float64)
         links, _ = uv_edge_links(sizes, face_starts(sizes), points, uv)
         labels = uv_face_labels(len(sizes), links)
@@ -223,23 +229,41 @@ class UVSide:
         return tri_signed_areas_2d(uv, triangles)
 
 
-def _uv_side(mesh: SeamMesh, edges: Sequence[tuple[int, int]], count: int) -> UVSide:
+def _uv_side(
+    mesh: SeamMesh,
+    edges: Sequence[tuple[int, int]],
+    count: int,
+    topo: SeamTopology,
+) -> UVSide:
     uv = np.asarray(mesh.corner["uv"], dtype=np.float64)
-    ec = polygon_boundary_edge_corners(mesh.corner, mesh.face)
-    endpoints = np.asarray([edge_uv_endpoints(mesh.corner["point"], uv, ec, u, v) for u, v in edges])
-    keys = [(min(u, v), max(u, v)) for u, v in edges]
-    seams = set()
-    if "seam" in mesh.edge:
-        seams = {(min(u, v), max(u, v)) for u, v in mesh.edge["point"][mesh.edge["seam"]]}
-    marked = np.array([key in seams for key in keys])
-    faces = np.searchsorted(np.cumsum(mesh.face["size"]), [ec[key][0] for key in keys], side="right")
+    ec = topo.edge_corners
+    first = topo.first
+    canon_edges = [(int(first[u]), int(first[v])) for u, v in edges]
+    corner_points = first[mesh.corner["point"]]
+    endpoints = np.asarray([edge_uv_endpoints(corner_points, uv, ec, u, v) for u, v in canon_edges])
+    keys = [(min(u, v), max(u, v)) for u, v in canon_edges]
+    seams = (
+        {topo.edge_key(int(u), int(v)) for u, v in mesh.edge["point"][mesh.edge["seam"]]}
+        if "seam" in mesh.edge
+        else set()
+    )
+    corner_ends = np.cumsum(mesh.face["size"])
+    faces = []
+    for key in keys:
+        if key in ec:
+            faces.append(int(np.searchsorted(corner_ends, ec[key][0], side="right")))
+        else:
+            hits = np.flatnonzero(corner_points == key[0])
+            if len(hits):
+                faces.append(int(np.searchsorted(corner_ends, int(hits[0]), side="right")))
     steps = count // len(edges)
     if steps > 1:
         points = np.linspace(endpoints[:, 0], endpoints[:, 1], steps + 1, axis=1)
         endpoints = np.stack([points[:, :-1], points[:, 1:]], axis=2).reshape(count, 2, -1)
     mask = np.zeros(len(mesh.face["size"]), dtype=bool)
-    mask[faces] = True
-    return UVSide(mesh, endpoints, np.repeat(marked, steps), mask)
+    if faces:
+        mask[faces] = True
+    return UVSide(mesh, endpoints, np.repeat(np.array([key in seams for key in keys]), steps), mask, first)
 
 
 def compare_uv_edges(a: UVSide, b: UVSide) -> SeamUV:
@@ -271,19 +295,27 @@ def seam_edge_uv_check(
     a: SeamMesh,
     b: SeamMesh,
     edge_pairs: Sequence[tuple[tuple[int, int], tuple[int, int]]],
+    topos: tuple[SeamTopology, SeamTopology],
 ) -> SeamUV:
     """Check direction on shared UV edges and winding on each side of a cut."""
     if "uv" not in a.corner or "uv" not in b.corner or not edge_pairs:
         return SeamUV()
+    topo_a, topo_b = topos
     count = len(edge_pairs)
     return compare_uv_edges(
-        _uv_side(a, [pair[0] for pair in edge_pairs], count), _uv_side(b, [pair[1] for pair in edge_pairs], count)
+        _uv_side(a, [pair[0] for pair in edge_pairs], count, topo_a),
+        _uv_side(b, [pair[1] for pair in edge_pairs], count, topo_b),
     )
 
 
-def loop_uv_edges(mesh: SeamMesh, rows: Sequence[int], count: int) -> UVSide:
+def loop_uv_edges(
+    mesh: SeamMesh,
+    rows: Sequence[int],
+    count: int,
+    topo: SeamTopology,
+) -> UVSide:
     """Split each boundary half-edge independently so a UV cut keeps both endpoints."""
-    return _uv_side(mesh, [(u, rows[(i + 1) % len(rows)]) for i, u in enumerate(rows)], count)
+    return _uv_side(mesh, [(u, rows[(i + 1) % len(rows)]) for i, u in enumerate(rows)], count, topo)
 
 
 def seam_uv_check(
@@ -291,12 +323,17 @@ def seam_uv_check(
     rows_a: Sequence[int],
     b: SeamMesh,
     rows_b: Sequence[int],
+    topos: tuple[SeamTopology, SeamTopology],
 ) -> SeamUV:
     """Check UV agreement around closed matched seam loops."""
     if "uv" not in a.corner or "uv" not in b.corner:
         return SeamUV()
+    topo_a, topo_b = topos
     count = max(len(rows_a), len(rows_b))
-    return compare_uv_edges(loop_uv_edges(a, rows_a, count), loop_uv_edges(b, rows_b, count))
+    return compare_uv_edges(
+        loop_uv_edges(a, rows_a, count, topo_a),
+        loop_uv_edges(b, rows_b, count, topo_b),
+    )
 
 
 def _vertex_skin_map(mesh: SeamMesh, row: int, joint_names: tuple[str, ...]) -> dict[str, float]:
@@ -448,21 +485,21 @@ def _select_seam_loops(
     b: SeamMesh,
     resolve_a: Callable[[], list[int]] | None,
     resolve_b: Callable[[], list[int]] | None,
-) -> tuple[list[list[int]], list[list[int]], int, list[int], list[int]]:
-    faces_a, faces_b = polygon_faces(a.corner, a.face), polygon_faces(b.corner, b.face)
-    open_a = polygon_boundary_loops(faces_a)
-    open_b = polygon_boundary_loops(faces_b)
+) -> tuple[SeamTopology, SeamTopology, int, list[int], list[int]]:
+    topo_a, topo_b = build_seam_topology(a), build_seam_topology(b)
+    open_a = polygon_boundary_loops(topo_a.faces)
+    open_b = polygon_boundary_loops(topo_b.faces)
     if resolve_a is None and not open_a:
         message = "mesh a has no open boundary loop"
         raise ValueError(message)
     if resolve_b is None and not open_b:
         message = "mesh b has no open boundary loop"
         raise ValueError(message)
-    cands_a = [resolve_a()] if resolve_a is not None else open_a
-    cands_b = [resolve_b()] if resolve_b is not None else open_b
+    cands_a = [topo_a.canonical_loop(resolve_a(), "loop_a")] if resolve_a is not None else open_a
+    cands_b = [topo_b.canonical_loop(resolve_b(), "loop_b")] if resolve_b is not None else open_b
     rows_a, raw_b = closest_loop_pair(a.point["position"], cands_a, b.point["position"], cands_b)
     expected_loops = len(open_a) + len(open_b) - _EXPECTED_WELD_LOOP_DROP
-    return faces_a, faces_b, expected_loops, rows_a, raw_b
+    return topo_a, topo_b, expected_loops, rows_a, raw_b
 
 
 def _cell_key(pos: NDArray[np.float64], inv_cell: float) -> tuple[int, int, int]:
@@ -921,7 +958,8 @@ def _check_partial_seam(
     b: SeamMesh,
     options: SeamOptions,
 ) -> dict[str, Any]:
-    faces_a, faces_b = polygon_faces(a.corner, a.face), polygon_faces(b.corner, b.face)
+    topo_a, topo_b = build_seam_topology(a), build_seam_topology(b)
+    faces_a, faces_b = topo_a.faces, topo_b.faces
     dir_a, dir_b = directed_boundary_edges(faces_a), directed_boundary_edges(faces_b)
     if not dir_a:
         message = "mesh a has no open boundary loop"
@@ -945,8 +983,8 @@ def _check_partial_seam(
     side_a = _build_active_boundary(pos_a, trace_boundary_loops(dir_a), matched_a, matched_a | ambig_a)
     side_b = _build_active_boundary(pos_b, trace_boundary_loops(dir_b), matched_b, matched_b | ambig_b)
     audit_issues = _audit_partial_seam((side_a, side_b), (matched_a, matched_b), edge_pairs, (n_ambig, len(iso_a)), tol)
-    normal_angle, normal_issue = seam_normal_angle(a, rows_a, b, rows_b)
-    uv = seam_edge_uv_check(a, b, edge_pairs)
+    normal_angle, normal_issue = seam_normal_angle(a, rows_a, b, rows_b, topos=(topo_a, topo_b))
+    uv = seam_edge_uv_check(a, b, edge_pairs, topos=(topo_a, topo_b))
     skin, skin_issue = seam_skin_check(a, rows_a, b, rows_b)
     seam_map = dict(zip(rows_b, rows_a, strict=True))
     inferred_loops = _expected_partial_loops(dir_a, dir_b, edge_pairs, seam_map, len(a.point["position"]))
@@ -959,7 +997,7 @@ def _check_partial_seam(
     )
     weld_issues.extend(_open_loop_issues(welded_loops, options.expected_open_loops, inferred_loops))
     if options.subd_evaluators is not None:
-        cols_a, cols_b = _control_columns(a.point["id"]), _control_columns(b.point["id"])
+        cols_a, cols_b = _control_columns(a.point["id"][topo_a.first]), _control_columns(b.point["id"][topo_b.first])
         control_edges = [((cols_a[ua], cols_a[va]), (cols_b[ub], cols_b[vb])) for (ua, va), (ub, vb) in edge_pairs]
         subd_gap, subd_issue = _seam_subd_edge_check(
             options.subd_evaluators[0], options.subd_evaluators[1], control_edges, tol
@@ -1004,7 +1042,7 @@ class _ParitySide:
     """One side of an integer-subdivision seam."""
 
     mesh: SeamMesh
-    faces: list[list[int]]
+    topo: SeamTopology
     rows: list[int]
     eval_boundary: SubdBoundaryFn | None
 
@@ -1066,7 +1104,7 @@ def _parity_subd_check(
             f"from the {len(coarse.rows)}-vertex seam loop"
         )
     # Subdivision keeps cage vertices at their control columns, so the phase is exact where midpoints lie nearer.
-    columns = _control_columns(coarse.mesh.point["id"])
+    columns = _control_columns(coarse.mesh.point["id"][coarse.topo.first])
     cage = {columns[row] for row in coarse.rows}
     phase = next((k for k in range(split) if set(loop[k::split]) == cage), None)
     if phase is None:
@@ -1091,25 +1129,25 @@ def _check_parity_seam(
     count = len(fine.rows)
     ratio = count // len(coarse.rows)
     tol = options.tolerance_m
-    sharpness = boundary_sharpness(coarse.mesh.point, coarse.mesh.edge, coarse.rows)
+    sharpness = boundary_sharpness(coarse.mesh.point, coarse.mesh.edge, coarse.rows, topo=coarse.topo)
     stencils = limit_stencils(coarse.rows, sharpness, np.arange(count) / ratio)
     curve = eval_stencils(np.asarray(coarse.mesh.point["position"], dtype=np.float64), stencils)
     fine_all = np.asarray(fine.mesh.point["position"], dtype=np.float64)
     fine_rows, is_reversed, position_gap = match_loop_order(curve, range(count), fine_all, fine.rows)
 
     normal_rows = np.zeros_like(coarse.mesh.point["position"], dtype=np.float64)
-    normal_rows[coarse.rows] = _boundary_vertex_normals(coarse.mesh, coarse.rows)
+    normal_rows[coarse.rows] = _boundary_vertex_normals(coarse.mesh, coarse.rows, topo=coarse.topo)
     normal_angle, normal_issue = _normal_angle_check(
-        eval_unit_stencils(normal_rows, stencils), _boundary_vertex_normals(fine.mesh, fine_rows)
+        eval_unit_stencils(normal_rows, stencils), _boundary_vertex_normals(fine.mesh, fine_rows, topo=fine.topo)
     )
     skin, skin_issue = _parity_skin_check(coarse.mesh, stencils, fine.mesh, fine_rows)
     subd_gap, subd_issue = _parity_subd_check(coarse, fine_all[fine_rows], tol)
 
     n_coarse = len(coarse.mesh.point["position"])
-    split_faces, split_rows = _split_seam_edges(coarse.faces, coarse.rows, ratio, n_coarse)
+    split_faces, split_rows = _split_seam_edges(coarse.topo.faces, coarse.rows, ratio, n_coarse)
     welded_loops, _, weld_issues = seam_weld_check(
         split_faces,
-        fine.faces,
+        fine.topo.faces,
         n_coarse + count - len(coarse.rows),
         (split_rows, fine_rows),
         inferred_loops if options.expected_open_loops is None else None,
@@ -1158,7 +1196,8 @@ def check_seam(
     if opts.partial:
         return _check_partial_seam(a, b, opts)
     resolve_a, resolve_b = opts.explicit_loops
-    faces_a, faces_b, inferred_loops, rows_a, raw_b = _select_seam_loops(a, b, resolve_a, resolve_b)
+    topo_a, topo_b, inferred_loops, rows_a, raw_b = _select_seam_loops(a, b, resolve_a, resolve_b)
+    faces_a, faces_b = topo_a.faces, topo_b.faces
     auto_mode = resolve_a is None and resolve_b is None
     tol = opts.tolerance_m
     counts = [len(rows_a), len(raw_b)]
@@ -1166,13 +1205,13 @@ def check_seam(
         hint = _PARTIAL_HINT if auto_mode and _has_shared_partial_chains(a, b, (faces_a, faces_b), tol) else ""
         if max(counts) % min(counts) == 0:
             eval_a, eval_b = opts.subd_evaluators or (None, None)
-            sides = _ParitySide(a, faces_a, rows_a, eval_a), _ParitySide(b, faces_b, raw_b, eval_b)
+            sides = _ParitySide(a, topo_a, rows_a, eval_a), _ParitySide(b, topo_b, raw_b, eval_b)
             return _check_parity_seam(*sides, opts, inferred_loops, hint)
         gap = loop_hausdorff(a.point["position"], rows_a, b.point["position"], raw_b)
         return _seam_count_mismatch_report(counts, gap, hint=hint)
     rows_b, reversed_b, position_gap = match_loop_order(a.point["position"], rows_a, b.point["position"], raw_b)
-    normal_angle, normal_issue = seam_normal_angle(a, rows_a, b, rows_b)
-    uv = seam_uv_check(a, rows_a, b, rows_b)
+    normal_angle, normal_issue = seam_normal_angle(a, rows_a, b, rows_b, topos=(topo_a, topo_b))
+    uv = seam_uv_check(a, rows_a, b, rows_b, topos=(topo_a, topo_b))
     skin, skin_issue = seam_skin_check(a, rows_a, b, rows_b)
     welded_loops, seam_valences, weld_issues = seam_weld_check(
         faces_a,

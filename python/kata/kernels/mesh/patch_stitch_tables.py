@@ -12,6 +12,7 @@ import numpy as np
 from kata.kernels import normals as normals_kernel
 from kata.kernels.mesh import carry
 from kata.kernels.mesh.patch_stitch_match import undirected as _undirected
+from kata.kernels.mesh.seam_topology import smooth_vertex_normals
 from kata.kernels.mesh.topology import TRIANGLE, MeshTables
 
 if TYPE_CHECKING:
@@ -25,7 +26,6 @@ if TYPE_CHECKING:
         [NDArray[np.uint16], NDArray[np.float32], tuple[str, ...], tuple[str, ...], str],
         NDArray[np.uint16],
     ]
-    type SynthesizeNormalsFn = Callable[[NDArray[np.float32], NDArray[np.uint32]], NDArray[np.float32]]
 
 _UV_DIM = 2
 _SKIN_NDIM = 2
@@ -42,7 +42,6 @@ class PatchStitchOptions:
     point_id_start: int | None
     face_id_start: int | None
     remap_skin_joints: SkinRemapFn
-    synthesize_normals: SynthesizeNormalsFn
 
 
 @dataclass(frozen=True, slots=True)
@@ -364,11 +363,6 @@ def _fitted_uvs(ctx: PatchStitchContext) -> tuple[list[str], str]:
     return fitted, "fit" if "uv" in fitted else "patch"
 
 
-def _fan_triangles(faces: Sequence[Sequence[int]]) -> NDArray[np.uint32]:
-    tris = [[poly[0], poly[k], poly[k + 1]] for poly in faces for k in range(1, len(poly) - 1)]
-    return np.asarray(tris, dtype=np.uint32).reshape(-1, TRIANGLE)
-
-
 def _patch_surface(
     ctx: PatchStitchContext, positions: NDArray[np.float32], points: NDArray[np.uint32], uv: NDArray[Any] | None
 ) -> dict[str, NDArray[Any]]:
@@ -377,7 +371,9 @@ def _patch_surface(
     if needed <= ctx.patch.corner.keys():
         return {}
     faces = [*ctx.plan.kept_faces_new, *ctx.plan.stitched_patch_faces]
-    normals = ctx.options.synthesize_normals(positions, _fan_triangles(faces))[points]
+    corner_pts = np.asarray([v for poly in faces for v in poly], dtype=np.intp)
+    face_sizes = np.asarray([len(poly) for poly in faces], dtype=np.int64)
+    normals = smooth_vertex_normals(positions, corner_pts, face_sizes)[points]
     basis = None
     if uv is not None:
         sizes = np.asarray(ctx.patch.face["size"], dtype=np.int64)
