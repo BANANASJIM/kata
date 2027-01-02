@@ -326,7 +326,8 @@ def render_skill() -> str:
         (
             "| Preserve rig metadata on export | `kata.io.external.read` -> `kata.export_vrm` for `mapping`, "
             "`drivers`, `spring_bones` and `first_person`, or `kata.export_glb` for `spring_bones`. "
-            "Use `kata.export_usd(values, drivers=driver)` for the full result of `rig.fit_pose_driver`. |"
+            "Use `kata.export_usd(values, path='body.usdc')` to keep `drivers` and every `pose_driver` slot from "
+            "`rig.fit_pose_driver` alongside the skeleton. |"
         ),
         (
             "| VRM camera visibility | `kata.export_vrm(values, meta=meta, first_person={slot: 'thirdPersonOnly'})` "
