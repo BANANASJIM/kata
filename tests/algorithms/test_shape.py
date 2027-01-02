@@ -1671,7 +1671,11 @@ def test_fair_defaults_radius_and_accepts_region() -> None:
     pos[12, 2] = 0.05
     fmask = np.zeros(len(base.face["size"]), dtype=bool)
     fmask[5] = True  # quad touching vertex 12
-    bumped = base.replace(point={"position": pos}, face={"region/center": fmask})
+    fmask_r = fmask[::-1].copy()
+    bumped = base.replace(
+        point={"position": pos},
+        face={"region/center": fmask, "region/patch.L": fmask, "region/patch.R": fmask_r},
+    )
 
     # All-default cotangent fair succeeds using 1.5 * mean_edge_length.
     out, rep = shape.fair(bumped)
@@ -1688,6 +1692,30 @@ def test_fair_defaults_radius_and_accepts_region() -> None:
     out_reach, rep_reach = shape.fair(bumped, mode="uniform", region="center", reach_widths=1.0, preserve_volume=0.0)
     assert rep_reach["moved"] >= rep_reg["moved"]
     assert out_reach.point["position"][12, 2] < 0.05
+    _, rep_mirror = shape.fair(bumped, mode="uniform", region="patch.L", mirror=True, preserve_volume=0.0)
+    assert rep_mirror["active"] > rep_reg["active"]
+
+    # Curves, point clouds, and collapsed faces warn instead of silently no-oping when default radius_m is 0.
+    curve = kata.Geometry(
+        point={
+            "id": np.arange(4, dtype=np.uint64),
+            "position": np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 1, 0]], dtype=np.float32),
+        },
+        edge={"point": np.array([[0, 1], [1, 2], [2, 3]], dtype=np.uint32)},
+    )
+    _, rep_curve = shape.fair(curve)
+    assert rep_curve["moved"] == 0
+    assert any("no faces" in w for w in rep_curve["warnings"])
+
+    pc = kata.Geometry(point={"id": np.arange(3, dtype=np.uint64), "position": np.eye(3, dtype=np.float32)})
+    _, rep_pc = shape.fair(pc)
+    assert rep_pc["moved"] == 0
+    assert any("no faces" in w for w in rep_pc["warnings"])
+
+    collapsed = kata.Geometry.polygons([[0, 0, 0], [0, 0, 0], [0, 0, 0]], [0, 1, 2])
+    _, rep_col = shape.fair(collapsed)
+    assert rep_col["moved"] == 0
+    assert any("radius_m" in w for w in rep_col["warnings"])
 
     with pytest.raises(ValueError, match="at most one"):
         shape.fair(bumped, radius_m=0.1, ids=[12], region="center")

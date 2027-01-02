@@ -813,22 +813,13 @@ def _parse_fair_operator(
     return mode, 0.0, relax_val
 
 
-def _around(geometry: Geometry, near: Any, widths: float, *, is_region: bool = False) -> NDArray[np.float64]:
+def _around(geometry: Geometry, near: Any, widths: float) -> NDArray[np.float64]:
     """Weights of one near some points, falling to nothing at a distance along the surface in widths of these points."""
-    if is_region:
-        rows = np.flatnonzero(selection.region_point_mask(geometry, near))
-        if len(rows) == 0:
-            message = f"region {near!r} has no vertices"
-            raise ValueError(message)
-    else:
-        wanted = selection.point_ids(geometry, near, allow_face_regions=isinstance(near, Mapping))
-        rows, _ = selection.lookup_ids(geometry.point["id"], wanted, allow_empty=False)
+    wanted = selection.point_ids(geometry, near, allow_face_regions=isinstance(near, Mapping))
+    rows, _ = selection.lookup_ids(geometry.point["id"], wanted, allow_empty=False)
     far = widths * reach.width(geometry.point["position"][rows])
     if not far > 0:
-        which = "region" if is_region else "ids"
-        message = (
-            f"reach_widths goes by how wide the points of {which} are, and these have no width; name a line around it"
-        )
+        message = "reach_widths goes by how wide the points of ids are, and these have no width; name a line around it"
         raise ValueError(message)
     fade = np.clip((far - reach.distance_along(geometry, rows)) / (far * (1 - _FULL_REACH)), 0, 1)
     return np.asarray(fade * fade * (3 - 2 * fade))
@@ -846,20 +837,19 @@ def _resolve_fair_weights(  # noqa: PLR0913
     if sum(item is not None for item in (ids, region, weights)) > 1:
         message = "give at most one of ids, region, or weights"
         raise ValueError(message)
-    if (reach_widths is not None or mirror) and ids is None and region is None:
+    if region is not None:
+        selection.region_face_mask(geometry, region)
+        ids = {"union": [region]}
+    if (reach_widths is not None or mirror) and ids is None:
         message = "reach_widths and mirror go with ids or region, such as the name of a line or face region"
         raise ValueError(message)
-    target: Any = region if region is not None else ids
-    sides = [target, mesh_mirror.swap_sides(target)] if mirror else [target]
+    sides = [ids, mesh_mirror.swap_sides(ids)] if mirror else [ids]
     if reach_widths is not None:
-        return np.max(
-            [_around(geometry, side, reach_widths, is_region=region is not None) for side in sides], axis=0
-        ).astype(np.float32), []
+        return np.max([_around(geometry, side, reach_widths) for side in sides], axis=0).astype(np.float32), []
     found = [
         selection.resolve_point_weights(
             geometry,
-            ids=None if region is not None else side,
-            region=side if region is not None else None,
+            ids=side,
             weights=weights,
             default_all=True,
             allow_missing_ids=True,
@@ -951,9 +941,16 @@ def fair(  # noqa: PLR0913
         fix_boundary=boundary == "fixed",
     )
     report: dict[str, Any] = {**stats, "missing": missing}
-    active_param = radius if fair_mode == "cotangent" else relax_f
-    if stats["active"] == 0 and active_param > 0.0 and iterations > 0:
-        warnings.append("fair selected no free vertices")
+    explicit_zero = (fair_mode == "cotangent" and radius_m == 0.0) or (fair_mode == "uniform" and relax_f == 0.0)
+    if stats["active"] == 0 and not explicit_zero and iterations > 0:
+        if not packing.has_faces(geometry):
+            warnings.append("geometry has no faces, so fair moved nothing (fair smooths polygon meshes)")
+        elif fair_mode == "cotangent" and radius == 0.0:
+            warnings.append(
+                "default radius_m is 0 because the mesh has no positive-length polygon edges, so fair moved nothing"
+            )
+        else:
+            warnings.append("fair selected no free vertices")
     if stats["moved"] == 0 or not deltas_f32.any():
         return geometry, report | ({"warnings": warnings} if warnings else {})
 
