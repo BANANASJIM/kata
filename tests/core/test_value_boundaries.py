@@ -91,7 +91,7 @@ def test_out_of_range_joint_and_boolean_corner() -> None:
 def test_place_rejects_invalid_result_ids(bad: object) -> None:
     g = kata.Geometry.polygons(_TRIANGLE, [0, 1, 2])
     result = kata.Data(arrays={"id": np.array([bad]), "position": [[7, 8, 9]]})
-    with pytest.raises((TypeError, ValueError), match="wanted"):
+    with pytest.raises((TypeError, ValueError), match=r"result\.arrays\['id'\]"):
         shape.place(g, result, update_normals=False)
 
 
