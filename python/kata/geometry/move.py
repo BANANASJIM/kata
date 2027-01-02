@@ -101,18 +101,8 @@ def by_deltas(geometry: Geometry, deltas: NDArray[Any], transport: str) -> tuple
     if "rest" not in geometry.point and not any(_directions(geometry)):
         return geometry.replace(point={"position": geometry.point["position"].astype(np.float64) + deltas}), {}
 
-    faces = packing.has_faces(geometry)
-    out, notes = _move_faces(geometry, deltas, transport) if faces else (geometry, {})
-
-    # The kernel leaves points of no face where they are.
-    isolated = deltas.any(axis=1)
-    if "point" in geometry.corner:
-        isolated[geometry.corner["point"]] = False
-    if isolated.any():
-        moved = {name: out.point[name].astype(np.float64) for name in ("position", "rest") if name in out.point}
-        for values in moved.values():
-            values[isolated] += deltas[isolated]
-        directions = {} if faces else turned(geometry, moved["position"].astype(np.float32))[0]
-        hinges = hinges_after(out, np.where(isolated[:, None], deltas, 0.0))
-        out = out.replace(point=moved | directions | hinges)
-    return out, notes
+    if packing.has_faces(geometry):
+        return _move_faces(geometry, deltas, transport)
+    moved = {n: geometry.point[n].astype(np.float64) + deltas for n in ("position", "rest") if n in geometry.point}
+    directions, _ = turned(geometry, moved["position"].astype(np.float32))
+    return geometry.replace(point=moved | directions | hinges_after(geometry, deltas)), {}

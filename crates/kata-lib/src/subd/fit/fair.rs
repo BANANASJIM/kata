@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 use super::{
-    Cage, Surface, Term, Twins, apply, double, float,
+    Cage, Row, Surface, Term, Twins, apply, double, float,
     guard::{HALVINGS, folding_controls, slow_neighbors},
     hinge::Hinges,
     regularize::{barrier_edges, fair_strips_with_barriers},
@@ -226,6 +226,49 @@ fn mobility(mesh: &Mesh, cage: &Cage, surface: &Surface, request: &Smoothing) ->
     })
 }
 
+fn noop_warning(cage: &Cage, motion: &Motion, strips: &[Row], slopes: &[Row], request: &Smoothing) -> Option<String> {
+    let free_count = motion.free.iter().filter(|m| **m != DMat3::ZERO).count();
+    if free_count == 0 {
+        return None;
+    }
+    let mut in_strip = vec![false; cage.positions.len()];
+    for row in strips {
+        for &(i, _) in row {
+            in_strip[i] = true;
+        }
+    }
+    let strip_covered = (0..cage.positions.len())
+        .filter(|&i| motion.free[i] != DMat3::ZERO && in_strip[i])
+        .count();
+    let has_strip = strip_covered > 0;
+    let has_slope = slopes
+        .iter()
+        .any(|row| row.iter().any(|&(i, _)| motion.free[i] != DMat3::ZERO));
+    if request.fair > 0. && !has_strip && !(request.hinge > 0. && has_slope) {
+        return Some(if has_slope {
+            "fair found no 4-point quad strips on the movable controls and hinge is 0, so nothing moved; set hinge > 0 or use shape.fair"
+                .to_string()
+        } else {
+            "no 4-point fairing strips or shared interior edges exist on the movable controls, so nothing moved; use shape.fair"
+                .to_string()
+        });
+    }
+    if request.fair > 0. && request.hinge == 0. && cage.faces.iter().all(|f| f.len() == 3) && strip_covered < free_count
+    {
+        let uncovered = free_count - strip_covered;
+        return Some(format!(
+            "cage has only triangle faces and hinge is 0, so fair left {uncovered} of {free_count} movable controls without 4-point quad strips; set hinge > 0 or use shape.fair"
+        ));
+    }
+    if request.hinge > 0. && !has_slope && !(request.fair > 0. && has_strip) {
+        return Some(
+            "no shared interior edges exist on the movable controls for hinge smoothing, so nothing moved; use shape.fair"
+                .to_string(),
+        );
+    }
+    None
+}
+
 pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value), String> {
     if request.vertices.is_empty() || request.fair < 0. || request.hinge < 0. || request.max_move_m <= 0. {
         return Err("give movable vertices, nonnegative fair and hinge, and positive max_move_m".into());
@@ -304,10 +347,17 @@ pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value
         "damped_points": damped_points,
         "step_fraction": step_fraction,
     });
+    let mut warnings = Vec::new();
     if damped_points > 0 {
-        report["warnings"] = json!([format!(
+        warnings.push(format!(
             "moved only {step_fraction} of the smoothing step: locally damped {damped_points} controls to avoid folding triangles"
-        )]);
+        ));
+    }
+    if let Some(warning) = noop_warning(&cage, &motion, &strips, &slopes, request) {
+        warnings.push(warning);
+    }
+    if !warnings.is_empty() {
+        report["warnings"] = json!(warnings);
     }
     Ok((result, report))
 }
@@ -429,5 +479,55 @@ mod tests {
         let b = surf.positions(x0);
         let a = surf.positions(&x1);
         assert!(preserves_faces(&surf.faces, &b, &a));
+    }
+
+    #[test]
+    fn triangle_mesh_warns_when_hinge_is_zero_and_moves_with_hinge() {
+        let side = 5_u16;
+        let mut positions = Vec::with_capacity(usize::from(side * side));
+        for y in 0..side {
+            for x in 0..side {
+                positions.push([f32::from(x) * 0.05, f32::from(y) * 0.05, 0.0]);
+            }
+        }
+        positions[12][2] = 0.05;
+        let mut indices = Vec::new();
+        for y in 0..side - 1 {
+            for x in 0..side - 1 {
+                let q = [
+                    u32::from(y * side + x),
+                    u32::from(y * side + x + 1),
+                    u32::from((y + 1) * side + x + 1),
+                    u32::from((y + 1) * side + x),
+                ];
+                indices.push([q[0], q[1], q[2]]);
+                indices.push([q[0], q[2], q[3]]);
+            }
+        }
+        let mesh = Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            ..Mesh::default()
+        };
+        let without_hinge = Smoothing {
+            vertices: vec![12],
+            keep: vec![],
+            mirror: false,
+            fair: 0.5,
+            hinge: 0.0,
+            max_move_m: 0.05,
+        };
+        let (_, zero_report) = fair(&mesh, &without_hinge, 2).expect("tri fair hinge=0");
+        assert_eq!(zero_report["max_moved_m"].as_f64(), Some(0.0));
+        let warnings = zero_report["warnings"].as_array().expect("warnings array");
+        assert!(warnings.iter().any(|w| w.as_str().unwrap_or("").contains("hinge")));
+
+        let with_hinge = Smoothing {
+            hinge: 0.5,
+            ..without_hinge
+        };
+        let (_, hinge_report) = fair(&mesh, &with_hinge, 2).expect("tri fair hinge=0.5");
+        assert!(hinge_report["max_moved_m"].as_f64().unwrap_or(0.0) > 0.01);
+        assert!(hinge_report.get("warnings").is_none());
     }
 }

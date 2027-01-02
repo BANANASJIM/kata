@@ -19,6 +19,7 @@ pub fn curve_edges(mesh: &Mesh) -> impl Iterator<Item = [usize; 2]> {
         .map(move |pair| pair.map(|id| rows[&id]))
 }
 
+/// Which vertices belong to a face or, in a mesh of curves, to a line.
 #[must_use]
 pub fn referenced(mesh: &Mesh) -> Vec<bool> {
     let mut used = vec![false; mesh.positions.len()];
@@ -225,7 +226,7 @@ fn stay(places: &[(usize, Vec3)]) -> Vec<Vec3> {
 }
 
 /// Take the far end of each offset to where `centre` shifts it. Says whether any offset changed.
-fn carry_offsets(mesh: &Mesh, out: &mut Mesh, used: &[bool], centre: &Field<'_>) -> bool {
+fn carry_offsets(mesh: &Mesh, out: &mut Mesh, centre: &Field<'_>) -> bool {
     let mut changed = false;
     for (name, attr) in &mut out.attributes {
         if core_standard().vector_transform(attr.level, name) != Some(VectorTransform::Offset) {
@@ -237,8 +238,8 @@ fn carry_offsets(mesh: &Mesh, out: &mut Mesh, used: &[bool], centre: &Field<'_>)
         let mut rows = values.to_vec();
         let chunks = rows.as_chunks_mut::<3>().0;
         // A zero offset leads nowhere.
-        let places: Vec<_> = (0..used.len())
-            .filter(|&v| used[v] && Vec3::from(chunks[v]) != Vec3::ZERO)
+        let places: Vec<_> = (0..chunks.len())
+            .filter(|&v| Vec3::from(chunks[v]) != Vec3::ZERO)
             .map(|v| (v, Vec3::from(mesh.positions[v]) + Vec3::from(chunks[v])))
             .collect();
         for (&(v, _), moved) in places.iter().zip(centre(&places)) {
@@ -342,7 +343,7 @@ pub fn moved_to(mesh: &Mesh, positions: Rows) -> Mesh {
     };
     let used = referenced(mesh);
     turn_directions(mesh, &mut out, &used, None);
-    carry_offsets(mesh, &mut out, &used, &stay);
+    carry_offsets(mesh, &mut out, &stay);
     out
 }
 
@@ -388,14 +389,8 @@ fn displace_mesh_inner(
     jacobian: Option<&dyn Fn(usize, Vec3) -> DMat3>,
 ) -> Option<Mesh> {
     let used = referenced(mesh);
-    let mut shifts = vec![Vec3::ZERO; used.len()];
-    let vertices: Vec<_> = (0..used.len())
-        .filter(|&v| used[v])
-        .map(|v| (v, Vec3::from(mesh.positions[v])))
-        .collect();
-    for (&(v, _), shift) in vertices.iter().zip(displace(&vertices)) {
-        shifts[v] = shift;
-    }
+    let vertices: Vec<_> = mesh.positions.iter().map(|&p| Vec3::from(p)).enumerate().collect();
+    let shifts = displace(&vertices);
     let positions: Rows = mesh
         .positions
         .iter()
@@ -421,8 +416,8 @@ fn displace_mesh_inner(
         .map(|(name, morph)| {
             let mut affected = false;
             let mut deltas = morph.positions.to_vec();
-            let places: Vec<_> = (0..used.len())
-                .filter(|&v| used[v] && Vec3::from(deltas[v]) != Vec3::ZERO)
+            let places: Vec<_> = (0..deltas.len())
+                .filter(|&v| Vec3::from(deltas[v]) != Vec3::ZERO)
                 .map(|v| (v, Vec3::from(mesh.positions[v]) + Vec3::from(deltas[v])))
                 .collect();
             for (&(v, p), shift) in places.iter().zip(displace(&places)) {
@@ -458,7 +453,7 @@ fn displace_mesh_inner(
         })
         .collect();
     out.morphs = morphs;
-    changed |= carry_offsets(mesh, &mut out, &used, centres);
+    changed |= carry_offsets(mesh, &mut out, centres);
     changed.then_some(out)
 }
 
@@ -548,7 +543,7 @@ pub fn displace_mesh_with_jacobian(
 mod tests {
     use super::*;
     #[test]
-    fn authored_normals_follow_target_only_rotation_and_unused_rows_are_untouched() {
+    fn authored_normals_follow_target_only_rotation_and_a_point_of_no_face_keeps_its_own() {
         let mesh = Mesh {
             positions: [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 0.]].into(),
             indices: [[0, 1, 2]].into(),
@@ -568,7 +563,7 @@ mod tests {
         assert!((Vec3::X + Vec3::from(deltas[0])).abs_diff_eq((Vec3::Z - Vec3::Y).normalize(), 1e-6));
         assert_eq!(deltas[3], [-1., 0., 1.]);
         let shifted = displace_mesh(&mesh, Centres::Stay, &|_, _| Vec3::Y).expect("moved");
-        assert_eq!(shifted.positions[3], mesh.positions[3]);
+        assert_eq!(shifted.positions[3], [0., 1., 0.]);
         assert_eq!(shifted.normals, mesh.normals);
         assert_eq!(shifted.morphs, mesh.morphs);
     }

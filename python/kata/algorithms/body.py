@@ -1,21 +1,142 @@
 """Change body proportions, shape muscles, fit bones inside the body, check its open ends."""
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal, Required, TypedDict
+from typing import Annotated, Any, Literal, Required, TypedDict
 
 import numpy as np
 from numpy.typing import ArrayLike
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_by_output, query, register
+from kata.core.arguments import Finite, NonNegative, NonNegativeInt, Positive, PositiveInt, Range, Vec3
 from kata.core.value import Geometry, Skeleton
 from kata.kernels import native
 from kata.kernels.native import body as native_body
 
 
+class BodySegmentSpec(TypedDict, total=False):
+    """One rigid or long-bone segment shared by `body_proportion` and `structure_align`.
+
+    - `name`: unique segment name.
+    - `axis`: two landmark names `[parent, child]` defining the segment axis.
+    - `side`: transverse reference, either a fixed `[x, y, z]` direction or two landmark names `[from, to]`.
+    - `kind`: `"rigid"` (uniform scale) or `"long"` (shaft stretches while `ends` stay unscaled).
+    - `parts`: bone/part names carried by this segment.
+    - `twist`: optional two landmark names measuring axial twist.
+    - `pin`: optional landmark name pinning the segment origin.
+    """
+
+    name: Required[str]
+    axis: Required[Sequence[str]]
+    side: Required[Sequence[float] | Sequence[str]]
+    kind: Required[Literal["rigid", "long"]]
+    parts: Required[Sequence[str]]
+    twist: Sequence[str] | None
+    pin: str | None
+
+
+class StructureRuleSpec(TypedDict, total=False):
+    """How a landmark's target is found in `structure_align`. Give exactly one key:
+
+    - `joint`: name of a target joint in `joints`.
+    - `carry`: segment name that carries this landmark rigidly.
+    - `similar`: `[from, to]` landmark pair defining a similarity rule.
+    """
+
+    joint: str
+    carry: str
+    similar: Sequence[str]
+
+
+StructureBodySpec = TypedDict(
+    "StructureBodySpec",
+    {
+        "from": Sequence[str],
+        "passes": NonNegativeInt,
+    },
+)
+StructureBodySpec.__doc__ = "Segments used to estimate overall body scale (`from`) and smoothing `passes`."
+
+
+class StructureAttachmentMoveSpec(TypedDict, total=False):
+    """Slide and turn of one muscle attachment along/around its bone's segment axis."""
+
+    slide_m: Finite
+    turn_deg: Finite
+
+
+class StructureMuscleSpec(TypedDict, total=False):
+    """Muscle attachment and belly configuration inside `structure_align(layout=...)`."""
+
+    segments: Required[Sequence[str]]
+    attachment_bones: Sequence[str] | None
+    belly_scale: float | None
+    moves: Mapping[str, StructureAttachmentMoveSpec]
+
+
+class StructureFitSpec(TypedDict):
+    """Skin-clearance settling settings inside `structure_align(layout=...)`."""
+
+    rigid: Sequence[str]
+    chains: Sequence[Sequence[str]]
+    clearance_m: Mapping[str, Finite]
+    target_m: Positive
+    turn_deg: Positive
+    hinge_m: Positive
+    stride: PositiveInt
+    rounds: PositiveInt
+    iterations: NonNegativeInt
+
+
+class StructureLayoutSpec(TypedDict):
+    """Atlas bone and muscle layout for `structure_align(layout=...)`."""
+
+    landmarks: Mapping[str, Vec3]
+    rules: Mapping[str, StructureRuleSpec]
+    segments: Sequence[BodySegmentSpec]
+    body: StructureBodySpec
+    ends: Finite
+    muscles: Mapping[str, StructureMuscleSpec]
+    falloff_m: Positive
+    touch_m: NonNegative
+    limit_m: NonNegative
+    fit: StructureFitSpec
+    joint_m: NonNegative
+
+
+class ProportionLayoutSpec(TypedDict, total=False):
+    """Rest landmark and segment layout for `body_proportion(layout=...)`."""
+
+    landmarks: Required[Mapping[str, Vec3]]
+    segments: Required[Sequence[BodySegmentSpec]]
+    ends: Required[Annotated[float, Range(ge=0, lt=0.5)]]
+    mounts: Mapping[str, str]
+
+
+class ProportionProfileSpec(TypedDict, total=False):
+    """Transverse scale for a long segment: uniform multiplier `> 0`, or stations `[[t, scale], ...]`."""
+
+    width: float | Sequence[Sequence[float]] | None
+    depth: float | Sequence[Sequence[float]] | None
+
+
+class ProportionControlsSpec(TypedDict, total=False):
+    """Proportion edits for `body_proportion(controls=...)`."""
+
+    length_scale: Mapping[str, Positive]
+    profiles: Mapping[str, ProportionProfileSpec]
+    roll_deg: Mapping[str, Finite]
+    shift_m: Mapping[str, Vec3]
+    targets_m: Mapping[str, Vec3]
+
+
 @register(id="structure_align", point_sources=points_by_output())
 def structure_align(
-    skin: Geometry, *, layout: Any, joints: Any, **parts: Geometry
+    skin: Geometry,
+    *,
+    layout: StructureLayoutSpec | Mapping[str, Any],
+    joints: Mapping[str, Vec3],
+    **parts: Geometry,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """Move bones and muscles to where the joints are now, inside the skin: each bone with its muscles.
 
@@ -96,8 +217,8 @@ def _cuff_chains(
 @register(id="body_proportion", point_sources=points_by_output())
 def body_proportion(  # noqa: PLR0913
     *,
-    layout: Any,
-    controls: Any,
+    layout: ProportionLayoutSpec | Mapping[str, Any],
+    controls: ProportionControlsSpec | Mapping[str, Any],
     skeleton: Skeleton | None = None,
     skin: Geometry | None = None,
     mirror: bool = False,
@@ -228,16 +349,36 @@ def cuff_check(  # noqa: PLR0913
     )
 
 
+class MuscleSectionSpec(TypedDict, total=False):
+    """Cross-section adjustment at station `at` in `(0, 1)` along a muscle (strictly increasing)."""
+
+    at: Required[Annotated[float, Range(gt=0, lt=1)]]
+    width_scale: Positive
+    depth_scale: Positive
+    guide_m: Vec3
+    roll_deg: Finite
+
+
 class MuscleProfileSpec(TypedDict, total=False):
     """Cross-section controls for `muscle_profile`."""
 
-    long_axis: Required[Sequence[float]]
-    width_axis: Required[Sequence[float]]
+    long_axis: Required[Vec3]
+    width_axis: Required[Vec3]
     fixed: Required[str | Sequence[int | str] | selection.Selector]
-    width_scale: float
-    depth_scale: float
-    guide_m: Sequence[float]
-    sections: Sequence[Mapping[str, Any]]
+    width_scale: Positive
+    depth_scale: Positive
+    guide_m: Vec3
+    sections: Sequence[MuscleSectionSpec]
+
+
+class MuscleShapeSpec(TypedDict, total=False):
+    """Cross-section controls for `muscle_shape`. Both ends stay fixed at `origin_ids` and `insertion_ids`."""
+
+    width_axis: Required[Vec3]
+    width_scale: Positive
+    depth_scale: Positive
+    guide_m: Vec3
+    sections: Sequence[MuscleSectionSpec]
 
 
 @register(id="muscle_profile")
@@ -275,7 +416,7 @@ def muscle_shape(
     *,
     origin_ids: str | Sequence[int | str] | ArrayLike | selection.Selector,
     insertion_ids: str | Sequence[int | str] | ArrayLike | selection.Selector,
-    shape: Any,
+    shape: MuscleShapeSpec | Mapping[str, Any],
 ) -> tuple[Geometry, dict[str, Any]]:
     """Make a muscle, such as a biceps, taper towards the two places where it attaches.
 

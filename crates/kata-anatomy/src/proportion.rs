@@ -151,8 +151,7 @@ impl Solution {
         };
         let mut out = displace_mesh(mesh, Centres::Move, &displace).unwrap_or_else(|| mesh.clone());
         if out.column(Level::Point, "rest").is_some() {
-            let used = kata_kernel::field::referenced(&out);
-            kata_kernel::field::carry_rest_with(&mut out, &used, &displace);
+            kata_kernel::field::carry_rest_with(&mut out, &displace);
         }
         Ok(out)
     }
@@ -317,8 +316,7 @@ impl Solution {
         let displace = |i: usize, _p: glam::Vec3| deltas[i];
         let mut out = pose_mesh(skin, &deltas).unwrap_or_else(|| skin.clone());
         if out.column(Level::Point, "rest").is_some() {
-            let used = kata_kernel::field::referenced(&out);
-            kata_kernel::field::carry_rest_with(&mut out, &used, &displace);
+            kata_kernel::field::carry_rest_with(&mut out, &displace);
         }
         Ok((out, report))
     }
@@ -1136,18 +1134,14 @@ mod tests {
         let pose = edit(&layout, json!({"length_scale":{"first":1.5}}))?;
         let positions = [[0.125, 0., 0.], [0.5, 0.25, 0.], [0.875, 0., 0.], [0.5, 0., 0.]];
         let rest = [[0.125, 0., 0.], [0.4, 0.25, 0.], [0.875, 0., 0.], [0.5, 0., 0.]];
-        let expected_rest = [
-            pose.position("bar", glam::Vec3::from(rest[0]).as_dvec3())
-                .as_vec3()
-                .to_array(),
-            pose.position("bar", glam::Vec3::from(rest[1]).as_dvec3())
-                .as_vec3()
-                .to_array(),
-            pose.position("bar", glam::Vec3::from(rest[2]).as_dvec3())
-                .as_vec3()
-                .to_array(),
-            rest[3],
-        ];
+        // The last point belongs to no face and goes along all the same.
+        let taken = |places: [[f32; 3]; 4]| {
+            places.map(|p| {
+                let moved = pose.position("bar", glam::Vec3::from(p).as_dvec3());
+                moved.as_vec3().to_array()
+            })
+        };
+        let expected_rest = taken(rest);
         let mut mesh = Mesh {
             positions: positions.into(),
             point_ids: Some([9, 7, 5, 3].into()),
@@ -1163,7 +1157,8 @@ mod tests {
         for (actual, wanted) in got.iter().zip(expected_rest.iter()) {
             assert!(glam::Vec3::from(*actual).abs_diff_eq(glam::Vec3::from(*wanted), 1e-6));
         }
-        assert_eq!(bar.positions[3], positions[3]);
+        assert_ne!(bar.positions[3], positions[3]);
+        assert_eq!(bar.positions[3], taken(positions)[3]);
         assert_ne!(got[1], bar.positions[1]);
 
         mesh.attributes
