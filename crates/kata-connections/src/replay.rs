@@ -54,6 +54,7 @@ impl Connections {
         rows: &Rows,
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
         channel: Channel<'_>,
+        uniform_scale: bool,
     ) -> Result<(Vec<End>, SurfaceFrames), String> {
         let poses = self.poses(&resolve, Channel::Rest)?;
         let morphed = match channel {
@@ -125,7 +126,8 @@ impl Connections {
                     };
                     let eff_scale = share.mul_add(raw_scale - 1.0, 1.0);
                     frames.insert(id, (eff_rot, eff_scale));
-                    foot(now) + rot * offset
+                    // A part that grows with its support stands off it farther by as much.
+                    foot(now) + rot * offset * if uniform_scale { raw_scale } else { 1.0 }
                 };
                 pairs.push((start, start.lerp(goal, share)));
             }

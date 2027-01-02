@@ -43,6 +43,11 @@ def furthest_mm(mine: kata.Geometry, ref: kata.Geometry) -> float:
         ("kata-garment/scripts/cloth_demo.py", [], ["skirt.png", "pleat.png", "worn.png", "skirt.json"]),
         ("kata-hair/scripts/hair_demo.py", [], ["whole.png", "layers.png", "swept.png", "swept.kata"]),
         ("kata-rig/scripts/rig_demo.py", [], ["poses.png", "body.kata", "body.vrm", "body.glb"]),
+        (
+            "kata-rig/scripts/whole.py",
+            ["body.start_feixiao", "head.start_nelly"],
+            ["poses.png", "character.kata", "character.vrm", "character.glb"],
+        ),
     ],
 )
 def test_the_example_runs_in_an_empty_folder(tmp_path: Path, script: str, kinds: list[str], made: list[str]) -> None:

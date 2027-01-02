@@ -229,7 +229,7 @@ def _location(geometry: Geometry, point: Any) -> Any:
 def garment_align(
     geometry: Geometry, target: Geometry | None = None, *, pairs: Sequence[tuple[Any, Any]]
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Move, turn and scale a garment or hat as a whole so that its markers meet places on the body.
+    """Move, turn and scale a garment, hat or head as a whole so that its markers meet places on the body.
 
     Fit a similarity to XYZ, point IDs, landmark names, or single-point `Selector` mappings.
 

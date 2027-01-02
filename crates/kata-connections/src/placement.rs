@@ -170,7 +170,13 @@ impl Policy {
                 &mut warnings,
             )?
         } else {
-            let (mut ends, frames) = links.rigid_ends_in(mesh, rows, resolve, Channel::Rest)?;
+            let (mut ends, frames) = links.rigid_ends_in(
+                mesh,
+                rows,
+                resolve,
+                Channel::Rest,
+                self.scale_mode == ScaleMode::Uniform,
+            )?;
             push_cover_end(&mut ends, mesh, &keys, &active, cover);
             let chosen: Vec<_> = ends
                 .iter()
@@ -320,7 +326,8 @@ impl Policy {
         cover: Option<Coverage<'_>>,
         channel: Channel<'_>,
     ) -> Result<(Vec<Option<Rigid>>, Vec<u64>), String> {
-        let (mut ends, frames) = links.rigid_ends_in(mesh, rows, &resolve, channel)?;
+        let uniform_scale = self.scale_mode == ScaleMode::Uniform;
+        let (mut ends, frames) = links.rigid_ends_in(mesh, rows, &resolve, channel, uniform_scale)?;
         push_cover_end(&mut ends, mesh, keys, active, cover);
         let chosen: Vec<_> = ends
             .iter()
@@ -354,7 +361,6 @@ impl Policy {
             }
         }
 
-        let uniform_scale = self.scale_mode == ScaleMode::Uniform;
         let mut fits = Vec::with_capacity(shells.len());
         let mut unbound = Vec::new();
         for (shell_idx, members) in shells.iter().enumerate() {
