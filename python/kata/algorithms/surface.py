@@ -1543,7 +1543,7 @@ class SubdFitSettings(TypedDict, total=False):
 
 
 class SettleContactSpec(TypedDict, total=False):
-    """One collider contact rule for `surface_settle` and `surface_contact_review`."""
+    """One collider contact rule for `surface_settle`, which `garment.garment_measure` takes as well."""
 
     part: Required[str]
     region: str | None
@@ -2785,7 +2785,7 @@ def surface_settle(  # noqa: PLR0913
     `'region/'`-prefixed), `side` (`closed`, `normal`, `reverse`, `unsigned`), `clearance` and `reach`.
     `mobility` accepts a scalar, a per-point `(N,)` array, or a mapping from point IDs or line/landmark/face-region
     names to weights (unspecified points default to `1.0`). Recomputes corner normals on displacement and reports
-    `max_move_m`, `before` and `after` contact reviews.
+    `max_move_m`, and what `garment.garment_measure` finds `before` and `after`.
     See also: `deform.resolve_clearance`, `deform.surface_conform`, `surface.clearance`.
 
     >>> from kata import Geometry
@@ -2835,40 +2835,6 @@ def surface_settle(  # noqa: PLR0913
             report,
         )
     return geometry, report
-
-
-@query(id="surface_contact_review")
-def surface_contact_review(
-    geometry: Geometry,
-    *,
-    contacts: Sequence[SettleContactSpec | Mapping[str, Any]] = (),
-    rest: Geometry | None = None,
-    **colliders: Geometry,
-) -> dict[str, Any]:
-    """Check cloth against a body: how much it is stretched, where it crosses itself or comes too close.
-
-    Measure surface strain, self-crossings and contact clearance against frozen collider geometries.
-
-    Returns the same review structure as `before` and `after` in `surface_settle`, with all locations
-    keyed by stable `point_id` and `face_id` plus `unresolved: bool`. Contact `region` accepts bare or
-    `'region/'`-prefixed names.
-
-    >>> from kata import Geometry
-    >>> body = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
-    >>> cloth = Geometry.polygons([[0.1, 0.1, 0.125], [0.4, 0.1, 0.125], [0.1, 0.4, 0.125]], [[0, 1, 2]])
-    >>> surface_contact_review(
-    ...     cloth, contacts=[{"part": "body", "side": "normal", "clearance": 0.0625}], body=body
-    ... )["unresolved"]
-    False
-    """
-    rest_geom = geometry if rest is None else rest
-    norm_contacts = _normalize_contacts(contacts)
-    return native.surface_contact_review(
-        _surface_with_ids(geometry),
-        _surface_with_ids(rest_geom),
-        norm_contacts,
-        _prepare_colliders(norm_contacts, colliders),
-    )
 
 
 def _validate_discrete_region_array(vals: NDArray[Any], label: str) -> NDArray[Any]:

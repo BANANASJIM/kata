@@ -45,7 +45,6 @@ def test_registration_and_revision(tmp_path: Path) -> None:
         "surface_relief",
         "surface_section",
         "subd_measure",
-        "surface_contact_review",
     }
     steps = {
         "subd_cage",
@@ -638,7 +637,7 @@ def test_clearance_untouched_ids_region_and_morph_transport() -> None:
         surface.clearance(geom, target, clearance_m=0.0625, ids=[999])
 
 
-def test_surface_settle_and_contact_review(tmp_path: Path) -> None:
+def test_surface_settle_reports_what_garment_measure_finds(tmp_path: Path) -> None:
     body = _closed_box(half=0.5)
     # Sheet sitting inside the +Z face of the box (z=0.4375 < 0.5).
     cloth = kata.Geometry.polygons(
@@ -649,7 +648,7 @@ def test_surface_settle_and_contact_review(tmp_path: Path) -> None:
     )
     contacts = (MappingProxyType({"part": "body", "side": "closed", "clearance": 0.0625}),)
 
-    before_query = surface.surface_contact_review(cloth, contacts=contacts, body=body)
+    before_query = garment.garment_measure(cloth, contacts=contacts, body=body)
     assert before_query["unresolved"] is True
     assert before_query["contacts"][0]["below"] > 0
     worst = before_query["contacts"][0]["worst"]
@@ -658,9 +657,9 @@ def test_surface_settle_and_contact_review(tmp_path: Path) -> None:
     assert "vertex" not in worst
 
     settled, report = surface.surface_settle(cloth, contacts=contacts, iterations=8, body=body)
-    assert report["before"] == before_query
-    after_query = surface.surface_contact_review(settled, contacts=contacts, rest=cloth, body=body)
-    assert report["after"] == after_query
+    assert report["before"].items() <= before_query.items()
+    after_query = garment.garment_measure(settled, contacts=contacts, rest=cloth, body=body)
+    assert report["after"].items() <= after_query.items()
     assert report["after"]["unresolved"] is False
     assert report["warnings"] == []
     assert report["max_move_m"] == pytest.approx(0.125, abs=1e-4)
@@ -2022,7 +2021,7 @@ def test_surface_clearance_settle_parting_and_shell_selectors() -> None:
         with pytest.raises(TypeError, match="integer IDs"):
             surface.clearance(seam_sheet, target, clearance_m=0.05, ids=bad_id)
 
-    # 2. surface_settle & surface_contact_review: named mobility keys + 'region/' contacts prefix.
+    # 2. surface_settle & garment_measure: named mobility keys + 'region/' contacts prefix.
     body = _closed_box(half=0.5)
     body = body.replace(face={"region/all": np.ones(len(body.face["id"]), dtype=bool)})
     cloth = kata.Geometry.polygons(
@@ -2046,8 +2045,8 @@ def test_surface_clearance_settle_parting_and_shell_selectors() -> None:
     )
     assert contact_pref["region"] == "region/all"
     np.testing.assert_array_equal(settled_named.point["position"], settled_ids.point["position"])
-    rev_pref = surface.surface_contact_review(cloth, contacts=[contact_pref], body=body)
-    rev_bare = surface.surface_contact_review(cloth, contacts=[contact_bare], body=body)
+    rev_pref = garment.garment_measure(cloth, contacts=[contact_pref], body=body)
+    rev_bare = garment.garment_measure(cloth, contacts=[contact_bare], body=body)
     assert rev_pref == rev_bare
 
 

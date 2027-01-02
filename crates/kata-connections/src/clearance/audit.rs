@@ -85,8 +85,9 @@ impl ClearanceReport {
         }
         if !current.is_empty() {
             self.warnings.push(format!(
-                "resolve_clearance introduced {} self-crossing face pairs ({} remain). Inspect \
-                 mesh.intersecting_faces_diff with touch=0 and adjust the fold spacing or max_shift_m.",
+                "resolve_clearance introduced {} self-crossing face pairs ({} remain). topology.cage_topology(after, \
+                 start=before) lists them under changes, the shallow ones as touching. Adjust the fold spacing or \
+                 max_shift_m.",
                 self.self_crossing_pairs_introduced,
                 current.len()
             ));

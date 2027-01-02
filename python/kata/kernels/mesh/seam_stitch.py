@@ -170,7 +170,7 @@ def _check_blend(mesh: SeamMesh, positions: NDArray[np.float32], rows: Sequence[
     after = pairs(positions)
     if not len(after["crossing"]):
         return
-    introduced = mesh_queries.diff_face_pairs(pairs(before), after, self_mode=True)["crossing"]["introduced"]
+    introduced = mesh_queries.diff_face_pairs(pairs(before), after)["crossing"]["introduced"]
     if not introduced:
         return
     component = _rim_component(mesh_topology.polygon_faces(mesh.corner, mesh.face), rows)

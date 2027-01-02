@@ -165,12 +165,13 @@ def test_clearance_distinguishes_introduced_and_inherited_self_crossings() -> No
         face_ids=[42, 73, 5],
     )
     out, report = deform.resolve_clearance(cloth, _floor(), ids=[0, 1, 2], clearance_m=0.003)
-    diff = mesh.intersecting_faces_diff(cloth, out, touch=0)["crossing"]
-    assert diff["introduced"] == [[42, 73]]
-    assert diff["resolved"] == [[5, 42]]
+    assert mesh.intersecting_faces(cloth, touch=0)["crossing"].tolist() == [[5, 42]]
+    assert mesh.intersecting_faces(out, touch=0)["crossing"].tolist() == [[42, 73]]
     assert report["self_crossing_pairs_before"] == report["self_crossing_pairs_after"] == 1
     assert report["self_crossing_pairs_introduced"] == 1
-    assert any("introduced 1 self-crossing" in warning for warning in report["warnings"])
+    (warning,) = (text for text in report["warnings"] if "introduced 1 self-crossing" in text)
+    assert "cage_topology(after, start=before)" in warning
+    assert "shallow ones as touching" in warning
 
 
 @pytest.mark.parametrize("face_id", [42, 2**63 + 99])

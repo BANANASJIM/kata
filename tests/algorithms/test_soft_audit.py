@@ -147,10 +147,7 @@ def test_start_refuses_rounded_high_ids_before_comparison() -> None:
         "interior": np.empty((0, 3)),
     }
     raw = Data(meta, arrays)
-    bundle = Data({"bodies": {"sheet": meta}}, {f"sheet/{k}": v for k, v in arrays.items()})
-    with pytest.raises(ValueError, match=r"sheet.*uint64"):
-        simulate.soft_state(sheet=raw)
-    for start in (raw, bundle):
+    for start in (raw, {"sheet": raw}):
         with pytest.raises(ValueError, match=r"sheet.*uint64"):
             simulate.soft_solve(sheet=sheet, bodies={"sheet": {}}, start=start, iterations=1, tolerance_n=1e-6)
 
@@ -165,14 +162,13 @@ def test_missing_start_metadata_and_arrays_are_contextual() -> None:
         Data({**meta, "rest_digest": 1}),
         Data(meta, {"position": np.zeros((2, 3)), "interior": np.empty((0, 3))}),
         Data(meta, {"position": np.zeros((4, 3))}),
-        Data({"bodies": {"sheet": None}}),
-        Data({"bodies": {"sheet": meta}}),
+        {"sheet": Geometry()},
+        {"sheet": None},
+        {"sheet": "sheet/start"},
     ]:
         with pytest.raises((ValueError, TypeError), match="sheet"):
             simulate.soft_solve(start=bad, **params)
-    with pytest.raises(TypeError, match="bodies"):
+    with pytest.raises(TypeError, match="map body names"):
         simulate.soft_solve(start=Data({"bodies": None}), **params)
     with pytest.raises(TypeError, match="bodies"):
         simulate.soft_solve(bodies=None, sheet=_sheet(), iterations=1, tolerance_n=1e-6)
-    with pytest.raises(ValueError, match="sheet"):
-        simulate.soft_state(sheet=Geometry())
