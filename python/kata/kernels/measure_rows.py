@@ -154,6 +154,55 @@ def _strip(piece: int, cuts: list[Array], count: int, origin: Array | None, bran
     return Strip(piece, center, across, span, height, np.clip(w @ bias, -_MAX_BIAS, _MAX_BIAS), length, branches)
 
 
+def _section_mesh(parts: list[Strip], origin: Array) -> row_coverage.Mesh:
+    """Join the measured rims to the crest, keeping disconnected branches separate."""
+    points = []
+    faces = []
+    offset = 0
+    for part in parts:
+        profile = _record([part], origin)["profiles"][0]
+        chord = part.axis * np.asarray(profile["width_m"])[:, None]
+        normal = unit(np.cross(np.gradient(part.center, axis=0), part.axis))
+        normal[(normal * (part.center - origin)).sum(1) < 0] *= -1
+        crest = part.center + chord * part.bias[:, None] + normal * np.asarray(profile["crest_m"])[:, None]
+        points.append(np.stack([part.center - chord / 2, crest, part.center + chord / 2], axis=1).reshape(-1, 3))
+        index = offset + 3 * np.arange(len(part.center) - 1)
+        faces.append((index[:, None, None] + np.array([[0, 1, 3], [3, 1, 4], [1, 2, 4], [4, 2, 5]])).reshape(-1, 3))
+        offset += len(part.center) * 3
+    return np.vstack(points).astype(np.float32), np.vstack(faces).astype(np.uint32)
+
+
+def _fit_runs(  # noqa: PLR0913
+    i: int,
+    cuts: list[list[Array]],
+    unknown: dict[str, str],
+    *,
+    samples: int,
+    count: int,
+    origin: Array | None,
+    extra: int,
+    minimum: float,
+    persistence: float,
+) -> list[Strip]:
+    candidates = []
+    for j, track in enumerate(cuts):
+        if j and len(track) < max(_MIN_SLICES, persistence * len(cuts[0])):
+            unknown[f"{i}.{j}"] = f"Short branch with {len(track)} sections. Check persistence_ratio"
+            continue
+        label = f"{i}.{j}" if j else str(i)
+        try:
+            strip = _strip(i, track, samples if j == 0 else count, origin, extra)
+        except (ValueError, np.linalg.LinAlgError) as error:
+            unknown[label] = str(error)
+            continue
+        if strip.length < minimum:
+            unknown[label] = "shorter than min_length_m"
+        else:
+            strip.child = j > 0 and extra != 0
+            candidates.append(strip)
+    return candidates
+
+
 def measure(  # noqa: PLR0913
     xyz: Array,
     tri: np.ndarray[Any, Any],
@@ -165,11 +214,14 @@ def measure(  # noqa: PLR0913
     direction: Array | None = None,
     persistence: float = 0.15,
     spacing: float | None = None,
+    max_deviation: float,
+    max_deviation_m: float,
 ) -> tuple[list[Strip], dict[str, Any]]:
     parts, paired = _outer_parts(xyz, tri, origin)
     strips = []
     unknown = {}
     topology = {}
+    errors = {}
     for i, part in parts.items():
         if len(part) < faces:
             unknown[str(i)] = "too few faces"
@@ -189,25 +241,35 @@ def measure(  # noqa: PLR0913
         except ValueError as error:
             unknown[str(i)] = str(error)
             continue
-        for j, track in enumerate(cuts):
-            if j and len(track) < max(_MIN_SLICES, persistence * len(cuts[0])):
-                continue
-            label = f"{i}.{j}" if j else str(i)
-            try:
-                strip = _strip(i, track, samples if j == 0 else count, origin if direction is None else None, extra)
-            except (ValueError, np.linalg.LinAlgError) as error:
-                unknown[label] = str(error)
-                continue
-            if strip.length < minimum:
-                unknown[label] = "shorter than min_length_m"
-            else:
-                strip.child = j > 0 and not wired
-                strips.append(strip)
+        candidates = _fit_runs(
+            i,
+            cuts,
+            unknown,
+            samples=samples,
+            count=count,
+            origin=origin if direction is None else None,
+            extra=extra,
+            minimum=minimum,
+            persistence=persistence,
+        )
+        if not candidates:
+            unknown.setdefault(str(i), "No continuous strip sections")
+            continue
+        source = (points.astype(np.float32), indices.reshape(-1, 3).astype(np.uint32))
+        check = row_coverage.deviation(source, _section_mesh(candidates, origin), max_deviation, max_deviation_m)
+        errors[str(i)] = check
+        if check["maximum_m"] > check["limit_m"]:
+            unknown[str(i)] = row_coverage.reason(str(i), check)
+            continue
+        strips.extend(candidates)
     pairs = {str(key): value for key, value in paired.items()}
     owner = row_coverage.source_ids((xyz, tri), pairs)
     _seat(strips, xyz, tri, origin, owner)
     _roots(strips, (xyz, tri, owner), origin, direction, unknown)
     return strips, {
+        "deviation": errors,
+        "max_deviation": max_deviation,
+        "max_deviation_m": max_deviation_m,
         "pieces": len(parts) + len(paired),
         "paired": len(paired),
         "inner_to_outer": pairs,
@@ -436,7 +498,7 @@ def _record(group: list[Strip], origin: Array) -> dict[str, Any]:
                 bias = -bias
         width = part.width.copy()
         u = np.linspace(0, 1, len(width))
-        floor = strands.STRIP["minimum_width_share"] * width.max() * np.clip((1 - u) / strands.STRIP["tip_span"], 0, 1)
+        floor = strands.ROW["minimum_width_share"] * width.max() * np.clip((1 - u) / strands.ROW["tip_span"], 0, 1)
         width = np.maximum(width, floor)
         if (part.child and part.root != "start cluster") or part.root == "unresolved" or part.root.startswith("under"):
             width[0] = min(width[0], width.max() * _MIN_RISE)
@@ -485,6 +547,8 @@ def read(  # noqa: PLR0913
     persistence: float = 0.15,
     spacing: float | None = None,
     overlap: float,
+    max_deviation: float,
+    max_deviation_m: float,
 ) -> dict[str, Any]:
     parts, report = measure(
         xyz,
@@ -496,6 +560,8 @@ def read(  # noqa: PLR0913
         direction=direction,
         persistence=persistence,
         spacing=spacing,
+        max_deviation=max_deviation,
+        max_deviation_m=max_deviation_m,
     )
     widths: dict[str, float] = {}
     for p in parts:

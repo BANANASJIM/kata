@@ -8,7 +8,7 @@ import pytest
 
 from kata import Geometry
 from kata.algorithms import hair, surface
-from kata.kernels import row_coverage
+from kata.kernels import measure_rows, row_coverage
 
 
 def _pleats() -> Geometry:
@@ -30,7 +30,7 @@ def _pleats() -> Geometry:
 
 def test_measured_profiles_feed_named_loft_and_change_count() -> None:
     original = _pleats()
-    drawing, report = surface.extract_strands(original, rows=True, samples=8, root_direction=[0, 1, 0])
+    drawing, report = surface.extract_strands(original, samples=8, root_direction=[0, 1, 0])
     assert set(drawing) == {"curves"}
     rows = json.loads(json.dumps(report["rows"]))
     assert len(rows) == 1
@@ -51,14 +51,14 @@ def test_measured_profiles_feed_named_loft_and_change_count() -> None:
 
 
 def test_unresolved_instead_of_using_a_whole_reference_as_a_strip() -> None:
-    _, report = surface.extract_strands(_pleats(), rows=True, min_length_m=2)
+    _, report = surface.extract_strands(_pleats(), min_length_m=2)
     assert not report["rows"]
     assert len(report["unresolved"]) == 3
 
 
 def test_subdividing_one_measured_strip_separates_its_centres() -> None:
     support = _pleats()
-    _, report = surface.extract_strands(support, rows=True, samples=8, root_direction=[0, 1, 0])
+    _, report = surface.extract_strands(support, samples=8, root_direction=[0, 1, 0])
     template = report["rows"]["row0"]
     row = {
         "start": template["start"][:1],
@@ -89,6 +89,7 @@ def test_row_audit_distinguishes_a_gap_from_a_lower_strip_breaking_through() -> 
         "peak_width_m": {"0": 1},
         "unresolved": {},
         "max_deviation": 0.25,
+        "max_deviation_m": 0.025,
     }
     loft = {"names": ["fan/0", "fan/1"], "exposed_roots": ["fan/0"]}
     audit = surface.coverage_raycast(base, actual, reference=ref, read=read, loft=loft)["fit"]
@@ -112,7 +113,7 @@ def test_quad_lanes_traced_from_a_triangle_fan_reach_the_open_root(*, split_tip:
         vertices.append(vertices[-1].copy())
     triangles.extend([[12, 15, 13], [13, len(vertices) - 1, 14]])
     g = Geometry.polygons(vertices, triangles)
-    _, read = surface.extract_strands(g, rows=True, root_direction=(0, 1, 0), samples=9)
+    _, read = surface.extract_strands(g, root_direction=(0, 1, 0), samples=9)
     trace = read["topology"]["0"]
     assert trace["method"] == "topology"
     assert trace["quad_share"] == pytest.approx(16 / 18)
@@ -165,3 +166,49 @@ def test_widen_only_an_interior_gap_covered_in_the_original(*, underlay: bool) -
         assert 1 < change["width_overlap"] <= 1.1
         assert row["profiles"][i]["width_m"] == pytest.approx(np.asarray(change["added_m"]) + 1)
     assert row["profiles"][2]["width_m"] == [1.0, 1.0]
+
+
+def test_rejects_a_broad_fold_before_lofting_and_names_the_piece() -> None:
+    points = [[x, y, 0.11 * abs(x)] for y in np.linspace(0, 2, 12) for x in (-1, 0, 1)]
+    faces = [[a, a + 1, a + 4, a + 3] for a in range(len(points) - 3) if a % 3 != 2]
+    folded = Geometry.polygons(points, faces, 4)
+    _, read = surface.extract_strands(folded, root_direction=[0, 1, 0])
+    assert not read["rows"]
+    assert "Piece 0" in read["unresolved"]["0"]
+    assert read["deviation"]["0"]["limit_m"] == 0.025
+    assert read["deviation"]["0"]["maximum_m"] > 0.025
+
+
+def test_short_secondary_sections_are_named(monkeypatch: pytest.MonkeyPatch) -> None:
+
+    line = [np.array([[0, y, 0], [0.02, y, 0]]) for y in np.linspace(0.2, 0, 24)]
+    monkeypatch.setattr(measure_rows, "_sections", lambda *_: ([line, line[:3]], 1))
+    _, read = surface.extract_strands(_pleats(), persistence_ratio=0.3)
+    assert "Short branch" in read["unresolved"]["0.1"]
+
+
+def test_fitted_rows_name_unsupported_settings_and_return_curve_profiles() -> None:
+    support = _pleats()
+    out, read = surface.extract_strands(support, root_direction=[0, 1, 0])
+    point = out["curves"].point
+    assert point["curve_width"].max() > 0
+    assert point["curve_thickness"].max() > 0
+    np.testing.assert_allclose(np.linalg.norm(point["curve_normal"], axis=1), 1, atol=1e-6)
+    rows = read["rows"]
+    for key, value in {
+        "widths": [1, 1, 1],
+        "crest_m": 0.01,
+        "bias": 0.2,
+        "lift_profile": [0.02],
+        "detach_u": 0.6,
+        "tip_turn_deg": 20,
+        "taper_from": 0.1,
+        "asymmetry": 0.2,
+        "width_overlap": 1.5,
+        "accents": False,
+    }.items():
+        with pytest.raises(ValueError, match=key):
+            surface.surface_trace_guides(support, rows={"r": {**rows["row0"], key: value}})
+    for key, value in {"smooth_radius_m": 0.02, "detach_u": 0.2, "lift_profile": [0.01]}.items():
+        with pytest.raises(ValueError, match=key):
+            surface.surface_trace_guides(support, rows=rows, **{key: value})

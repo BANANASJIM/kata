@@ -91,6 +91,27 @@ def _distance(mesh: Mesh, samples: NDArray[Any]) -> float:
     return float(hit["distance"].max())
 
 
+def deviation(ref: Mesh, output: Mesh, relative: float, absolute: float) -> dict[str, float]:
+    """Base the acceptance limit on the source alone, even when a fold inflates the fitted width."""
+    missing = _distance(output, ref[0])
+    excess = _distance(ref, output[0])
+    span = float(np.linalg.norm(np.ptp(ref[0], axis=0)))
+    return {
+        "missing_m": missing,
+        "excess_m": excess,
+        "maximum_m": max(missing, excess),
+        "source_span_m": span,
+        "limit_m": min(relative * span, absolute),
+    }
+
+
+def reason(key: str, record: Mapping[str, float]) -> str:
+    return (
+        f"Piece {key} cannot be fitted as strips. Maximum deviation {record['maximum_m'] * 1000:.2f} mm "
+        f"exceeds {record['limit_m'] * 1000:.2f} mm. Separate welded branches or draw the missing strips"
+    )
+
+
 def deviations(
     reference: Mesh, fit: Mesh, source: NDArray[Any], made: NDArray[Any], read: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -101,20 +122,11 @@ def deviations(
         key = str(i)
         ref = _piece(reference, source == i)
         output = _piece(fit, made == i)
+        record = deviation(ref, output, read["max_deviation"], read["max_deviation_m"])
         width = read["peak_width_m"][key]
-        missing = _distance(output, ref[0])
-        excess = _distance(ref, output[0])
-        error = max(missing, excess)
-        ratio = error / width
-        records[key] = {
-            "width_m": width,
-            "missing_m": missing,
-            "excess_m": excess,
-            "maximum_m": error,
-            "width_ratio": ratio,
-        }
-        if ratio > read["max_deviation"]:
-            unknown[key] = f"Maximum deviation {error * 1000:.2f} mm ({ratio:.1%} of width), inspect piece {key}"
+        records[key] = {**record, "width_m": width, "width_ratio": record["maximum_m"] / width}
+        if record["maximum_m"] > record["limit_m"]:
+            unknown[key] = reason(key, record)
     return {"deviation": records, "unresolved": unknown}
 
 

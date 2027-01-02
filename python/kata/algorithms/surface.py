@@ -3126,6 +3126,11 @@ def _resolve_rows(surface: Geometry, rows: Mapping[str, RowSpec], *, mirror: boo
         if unknown := row.keys() - RowSpec.__annotations__.keys():
             message = f"{name}: unknown row fields {sorted(unknown)}. See kata.spec('RowSpec')"
             raise ValueError(message)
+        if "profiles" in row:
+            extra = row.keys() - {"start", "end", "through", "profiles", "count", "split_u", "over"}
+            if extra:
+                message = f"{name}: {sorted(extra)} cannot change fitted strips. Edit profiles or the transverse lines"
+                raise ValueError(message)
         over = row.get("over")
         if over is not None and (not isinstance(over, Sequence) or (isinstance(over, str) and over not in _ORDERS)):
             message = f"{name}.over needs 'next', 'previous' or pairs [above, below], got {over!r}"
@@ -3144,6 +3149,20 @@ def _resolve_rows(surface: Geometry, rows: Mapping[str, RowSpec], *, mirror: boo
     return resolved
 
 
+def _reject_unused(options: Mapping[str, bool]) -> None:
+    if ignored := [key for key, changed in options.items() if changed]:
+        message = f"Fitted rows cannot use {ignored}. Edit their profiles or transverse lines instead"
+        raise ValueError(message)
+
+
+_GUIDE_LENGTH_M = 0.2
+_GUIDE_LIFT_PROFILE = (0.0,)
+_GUIDE_FREE_TURN_M = 0.035
+_GUIDE_FREE_DIR = (0.0, -1.0, 0.0)
+_GUIDE_WIDTH_M = 0.02
+_GUIDE_THICKNESS_M = 0.005
+
+
 @register(id="surface_trace_guides", point_sources=points_from("roots"))
 def surface_trace_guides(  # noqa: PLR0913
     surface: Geometry,
@@ -3156,14 +3175,14 @@ def surface_trace_guides(  # noqa: PLR0913
     field: Sequence[Vec3] | Sequence[tuple[Vec3, Vec3, Vec3]] | None = None,
     parting_edges: str | Sequence[str | tuple[int, int]] | selection.Selector | None = None,
     region_attr: str | None = None,
-    length_m: Positive = 0.2,
+    length_m: Positive = _GUIDE_LENGTH_M,
     step_m: Positive = 0.02,
-    lift_profile: Sequence[NonNegative] = (0.0,),
+    lift_profile: Sequence[NonNegative] = _GUIDE_LIFT_PROFILE,
     detach_u: Annotated[float, Range(gt=0, le=1)] | None = None,
-    free_dir: Vec3 = (0.0, -1.0, 0.0),
-    free_turn_m: Positive = 0.035,
-    width_m: Positive = 0.02,
-    thickness_m: Positive = 0.005,
+    free_dir: Vec3 = _GUIDE_FREE_DIR,
+    free_turn_m: Positive = _GUIDE_FREE_TURN_M,
+    width_m: Positive = _GUIDE_WIDTH_M,
+    thickness_m: Positive = _GUIDE_THICKNESS_M,
     clearance_m: NonNegative = 0.002,
     obstacles: Sequence[Geometry] = (),
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -3198,9 +3217,11 @@ def surface_trace_guides(  # noqa: PLR0913
     `tip="blunt_cap"` on the loft. It restores the width and thickness before narrowing.
     For fitted rows, `profiles` supplies a section history for each strip,
     and every crosswise line gives one centre per strip. The end line gives each tip its own destination.
-    `bias` shifts the crest toward B by this fraction of the width. Without a drawn taper, independent tips
-    use measured width and height profiles. `tip_turn_deg` bends the last free part of a detached path
-    outwards while keeping its destination. Zero gives a straight fall. The report gives `end_error_m` by strip name.
+    Edit the section profiles and crosswise lines directly. Fitted rows accept `split_u` and `over`,
+    with `step_m` and `clearance_m` on the step. Surface-following and drawn profile options do not apply.
+    On drawn rows `bias` shifts the crest toward B by this fraction of the width. An optional
+    `tip_turn_deg` bends the free end of a detached path while keeping its destination. The default
+    adds no bend. The report gives `end_error_m` by strip name.
 
     Trace directed surface-hugging guide curves with lift profile and obstacle clearance.
 
@@ -3264,6 +3285,23 @@ def surface_trace_guides(  # noqa: PLR0913
     if (roots is None) == (rows is None) or rows == {}:
         message = "Give either roots for independent paths or rows with start, end and count"
         raise ValueError(message)
+    if rows and all("profiles" in row for row in rows.values()):
+        unused = {
+            "smooth_radius_m": bool(smooth_radius_m),
+            "length_m": length_m != _GUIDE_LENGTH_M,
+            "lift_profile": tuple(lift_profile) != _GUIDE_LIFT_PROFILE,
+            "free_turn_m": free_turn_m != _GUIDE_FREE_TURN_M,
+            "free_dir": tuple(free_dir) != _GUIDE_FREE_DIR,
+            "width_m": width_m != _GUIDE_WIDTH_M,
+            "thickness_m": thickness_m != _GUIDE_THICKNESS_M,
+            "detach_u": detach_u is not None,
+            "obstacles": bool(obstacles),
+            "field": field is not None,
+            "field_constraints": field_constraints is not None,
+            "region_attr": region_attr is not None,
+            "parting_edges": parting_edges is not None,
+        }
+        _reject_unused(unused)
     roots_array = roots.point["position"] if isinstance(roots, Geometry) else roots
     if roots_array is not None:
         roots_array = _POSITIONS.check("roots", roots_array)
@@ -3577,14 +3615,6 @@ def _empty_curve_ir() -> Geometry:
     )
 
 
-def _empty_shell() -> Geometry:
-    return Geometry.polygons(
-        np.zeros((0, 3), dtype=np.float32),
-        np.zeros(0, dtype=np.uint32),
-        3,
-    ).replace(whole={"deliver": False})
-
-
 @register(id="extract_strands", point_sources=points_from("geometry"))
 def extract_strands(  # noqa: PLR0913
     geometry: Geometry,
@@ -3592,93 +3622,59 @@ def extract_strands(  # noqa: PLR0913
     surface: Geometry | None = None,
     samples: Annotated[int, Range(ge=2)] = 12,
     min_length_m: Positive = 0.005,
-    max_aspect_ratio: Positive = 0.65,
-    uv_monotone_threshold: UnitInterval = 0.85,
     persistence_ratio: UnitInterval = 0.15,
-    fallback_thickness_m: Positive = 0.005,
     min_component_triangles: NonNegativeInt = 2,
-    rows: bool = False,
     row_spacing_m: Positive | None = None,
     max_deviation: Positive = 0.25,
+    max_deviation_m: Positive = 0.025,
     width_overlap: Annotated[float, Range(ge=1)] = 1.12,
     root_direction: Vec3 | None = None,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """Get hair curves from an existing hair mesh: the center line of each strand, to rebuild or restyle it.
 
-    With `rows=True`, fit crosswise lines and width, crest and tilt profiles to independent mesh strips.
-    Use the fitted parameters directly with `surface_trace_guides(support, rows=report["rows"])`.
-    The optional aligned `surface` orients the strips. `root_direction` points toward the start, e.g. (0,1,0)
-    when the strips hang down. Where both ends of a field lie well below the top, trace from the top instead.
-    `samples` sets the number of fitted stations. `row_spacing_m` adds stations to long rows according to span.
-    Where two fitted rims leave a gap over a lower layer or bare support, widen the affected sections
-    up to `width_overlap` times their measured width. Use 1 to measure only. `widened` gives added metres
-    per station for each changed strip. `open_gaps` names strips and zero-based intervals still exposed
-    in the rim test. Check the finished loft separately, particularly at silhouettes and folded sections.
-    The only geometry output in this mode is a drawing of the fitted centre lines under `curves`.
-    Review `unresolved` for skipped pieces and `inferred` for ambiguous cuts. `topology` gives the triangle
-    pairing rate, paths traced from each tip and which pieces needed geometric sections. Verify the loft with
-    `coverage_raycast`. It flags pieces above `max_deviation` times peak width in `fit["unresolved"]`.
+    Select separate strips with their seams intact. The optional aligned `surface` orients the strips.
+    `root_direction` points toward the start, e.g. (0,1,0) for hanging strips. The reader follows paired
+    triangles from the tips and uses geometric sections where the wiring is irregular. `topology` reports
+    the method, pairing rate and paths traced. `samples` sets the minimum station count and
+    `row_spacing_m` adds stations on long pieces. Secondary runs shorter than `persistence_ratio`
+    of the primary run are reported and skipped.
 
-    Otherwise extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh.
+    Inspect `unresolved` before using `surface_trace_guides(support, rows=report["rows"])`.
+    The reader compares the fitted sections with their own source piece in both directions.
+    It skips a piece if the maximum exceeds either `max_deviation` times the source bounding-box
+    diagonal or `max_deviation_m` in metres. See `deviation` for both distances and the limit.
+    A welded mass, a solid tail or a fork can be impossible to represent as strips.
 
-    Splits `geometry` into welded connected components (preserving UV seams), then runs a two-tier pipeline:
-    - Tier 1 (monotonic UV): slices clean monotonic-UV strips or tubes along their longitudinal UV axis.
-    - Tier 2 (geodesic / spectral): uses anchor-surface `heat_distance` on manifold components or falls back
-      to `tufted_fiedler` on non-manifold components (or when `surface` is omitted) with persistence pruning.
-    - Open-sheet fallback: wide open sheets whose width-to-length ratio exceeds `max_aspect_ratio` are emitted
-      into `fallback_shell` (tagged by `region/component_<id>`) for `surface_grid_curves`.
-
-    Returns `({"curves": Geometry, "fallback_shell": Geometry}, report)` where both outputs carry
-    `whole["deliver"] == False` and `curves` populates `edge["point"]`, `curve_width`, `curve_thickness`,
-    `curve_twist`, and `curve_normal`.
-
-    >>> from kata.algorithms.surface import subd_cage
-    >>> strip = subd_cage([[[x * 0.02, (5 - y) * 0.05, 0.0] for x in range(2)] for y in range(6)])
-    >>> out, report = extract_strands(strip, samples=6)
-    >>> report["curves"], out["curves"].whole["deliver"]
-    (1, False)
+    The drawing under `curves` carries curve_width, curve_thickness and curve_normal at each station.
+    The rows give transverse lines and section profiles. At narrow openings over a lower layer or
+    bare support the reader widens affected stations up to `width_overlap` times their measured width.
+    Use 1 to measure only. `widened` gives added metres per station. `open_gaps` names intervals still
+    exposed in the rim test. Check the final loft separately with `coverage_raycast`.
     """
-    if rows:
-        xyz = geometry.point["position"]
-        support = surface.point["position"] if surface is not None else xyz
-        origin = (support.min(axis=0) + support.max(axis=0)) / 2
-        report = measure_rows.read(
-            xyz,
-            packing.triangles(geometry),
-            origin,
-            count=samples,
-            minimum=min_length_m,
-            faces=min_component_triangles,
-            direction=np.array(root_direction) if root_direction is not None else None,
-            persistence=persistence_ratio,
-            spacing=row_spacing_m,
-            overlap=width_overlap,
-        )
-        report["max_deviation"] = max_deviation
-        if not report["rows"]:
-            return {"curves": _empty_curve_ir()}, report
-        points, edges = row_kernel.drawing(report["rows"])
-        return {"curves": Geometry(point=points, edge=edges, whole={"deliver": False})}, report
-    spec: dict[str, Any] = {
-        "samples": samples,
-        "min_length_m": min_length_m,
-        "max_aspect_ratio": max_aspect_ratio,
-        "uv_monotone_threshold": uv_monotone_threshold,
-        "persistence_ratio": persistence_ratio,
-        "fallback_thickness_m": fallback_thickness_m,
-        "min_component_triangles": min_component_triangles,
-    }
-    packed_surface = None if surface is None else packing.surface(surface)
-    curves_raw, fallback_raw, report = native.extract_strands(
-        packing.from_geometry(geometry), spec, surface=packed_surface
+    xyz = geometry.point["position"]
+    support = surface.point["position"] if surface is not None else xyz
+    origin = (support.min(axis=0) + support.max(axis=0)) / 2
+    if root_direction is not None and not np.any(root_direction):
+        message = "root_direction must be a nonzero vector toward the start"
+        raise ValueError(message)
+    report = measure_rows.read(
+        xyz,
+        packing.triangles(geometry),
+        origin,
+        count=samples,
+        minimum=min_length_m,
+        faces=min_component_triangles,
+        direction=np.array(root_direction) if root_direction is not None else None,
+        persistence=persistence_ratio,
+        spacing=row_spacing_m,
+        overlap=width_overlap,
+        max_deviation=max_deviation,
+        max_deviation_m=max_deviation_m,
     )
-    curves_geom = (
-        packing.to_geometry(curves_raw, {"deliver": False}) if len(curves_raw["positions"]) else _empty_curve_ir()
-    )
-    fallback_geom = (
-        packing.to_geometry(fallback_raw, {"deliver": False}) if len(fallback_raw["positions"]) else _empty_shell()
-    )
-    return {"curves": curves_geom, "fallback_shell": fallback_geom}, report
+    if not report["rows"]:
+        return {"curves": _empty_curve_ir()}, report
+    points, edges = row_kernel.drawing(report["rows"], origin)
+    return {"curves": Geometry(point=points, edge=edges, whole={"deliver": False})}, report
 
 
 def _merge_cover_geometries(
@@ -3758,7 +3754,7 @@ def coverage_raycast(  # noqa: PLR0913
     Cast outward surface rays from `base` (or one named `region`) against `cover_parts` to measure coverage.
 
     To audit a fitted row assembly, pass the original `reference`, the `read` report from
-    `extract_strands(rows=True)` and the named `loft` report with one reconstructed mesh. The added
+    `extract_strands` and the named `loft` report with one reconstructed mesh. The added
     `fit` result lists `exposed_roots`, `exposed_skin` where the original covered the support, and
     `breakthroughs` where a lower source strip now comes to the surface. Inspect these candidates in
     oblique views. A fold or a change in visibility at a silhouette can also change the ray order.

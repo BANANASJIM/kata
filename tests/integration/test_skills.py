@@ -219,6 +219,20 @@ def test_the_steps_for_drawing_hair_run_one_after_another(tmp_path: Path, monkey
     seams = c.report("sheets_loft")["seams"]
     assert len(seams) == 12  # all round, the last lock with the first
     assert seams["back/edge/0"]["paths"] == ["back/11/B", "back/0/A"]
+    edited = made["demo"]
+    before = edited.remove("lift_tip")
+    raw = geometry(before, "fit")
+    changed = geometry(edited, "fit")
+    mask = np.logical_or.reduce([raw.edge[f"region/row0/0/{side}"] for side in "ABT"])
+    others = raw.edge["point"][~mask]
+    assert len(others)
+    np.testing.assert_array_equal(raw.point["position"][others], changed.point["position"][others])
+    tip = raw.edge["point"][raw.edge["region/row0/0/T"]][-1, 1]
+    assert changed.point["position"][tip, 0] - raw.point["position"][tip, 0] == pytest.approx(0.008)
+    _, fresh = surface.extract_strands(c["hair/rows"], surface=c["head/skin"], root_direction=(0, 1, 0), samples=20)
+    replay = edited.revise("trace_fit", rows=fresh["rows"])
+    np.testing.assert_array_equal(geometry(replay, "fit").point["position"], changed.point["position"])
+    np.testing.assert_array_equal(geometry(replay.remove("lift_tip"), "fit").point["position"], raw.point["position"])
 
 
 def test_hair_covers_the_head_and_one_lock_changes_alone(tmp_path: Path) -> None:

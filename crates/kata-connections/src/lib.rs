@@ -5,7 +5,6 @@ mod attachment;
 pub mod cage;
 pub mod clearance;
 pub mod conform;
-pub mod extract;
 mod feature_curves;
 mod follow;
 pub mod geodesic_chains;

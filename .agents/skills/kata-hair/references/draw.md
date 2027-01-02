@@ -175,30 +175,33 @@ c = c.revise("trace", rows={"back.L": dict(rows["back.L"], count=9)})
 
 Select the finished hair, aligned to the support, keeping its original seams. Here the input is the
 previous example's mesh. Substitute your own geometry. For an upright style put the start towards +Y.
-This moves the first tip of `row0` by 8 mm and keeps the root fixed.
+Keep the fitted drawing as the first step. Add each hand correction between the trace and the loft.
+Here the body grows 15% wider and lifts 2 mm. Its tip swings out 8 mm. Other strips keep their positions.
 
 ```python
-skin = c["head/skin"]
-_, read = surface.extract_strands(c["hair/rows"], surface=skin, rows=True, root_direction=(0, 1, 0), samples=20)
-read["rows"]["row0"]["end"][0][0] += 0.008
-demo = c.apply(surface.surface_trace_guides, "fit", id="fit", surface=kata.Live("head/skin"), rows=read["rows"])
+from lines import finish_lock
+
+_, read = surface.extract_strands(c["hair/rows"], surface=c["head/skin"], root_direction=(0, 1, 0), samples=20)
+demo = c.apply(surface.surface_trace_guides, "fit", id="trace_fit", surface=kata.Live("head/skin"), rows=read["rows"])
+moves = [(0, 0, 0, 0), (0.5, 0, 2, 1), (1, 8, 0, 0)]
+demo = finish_lock(demo, "fit", "row0/0", "lift_tip", moves=moves, width=[1, 1.15, 1])
 demo = demo.apply(hair.hair_sheet, "locks", id="locks", rails=kata.Live("fit"), pairs="named")
 ```
 
+First inspect `read["unresolved"]` and choose a strip by name. Each move gives the length fraction
+and XYZ shift in millimetres. Shared sections stay put. Undo just this correction with
+`demo.remove("lift_tip")`. To read the same selection again, call `demo.revise("trace_fit", rows=fresh["rows"])`.
+Keep row membership, names and sampling stable. If they change, check the new correspondence before
+reapplying offsets by point ID. When saving a preset, start from a separate aligned head so that only
+the fitted rows and edit steps remain.
+
 For long strips, add `row_spacing_m=0.04` when reading to get more stations.
-Only the fitted rows go into the new steps. For a separate character, use its aligned skin and omit the
-source steps. Inspect `read["unresolved"]` before choosing a strip. A welded mass or a braid may have no
-usable rows. `topology` identifies pieces read by tracing paired triangles and those needing geometric
-sections. `widened` records added width per station. Set `width_overlap=1` to leave widths alone.
-`open_gaps` lists intervals still exposed between the fitted rims.
+A welded mass or a braid may have no usable rows. The reader skips pieces that exceed either
+a fraction of the original span or an absolute error in metres. `topology` identifies pieces
+read by tracing paired triangles and those needing geometric sections. `widened` records added width
+per station. Set `width_overlap=1` to leave widths alone. `open_gaps` lists exposed intervals.
 
-Before editing, compare the original and the finished surface with
+Before editing, compare the finished loft against the source with
 `surface.coverage_raycast(skin, locks, reference=reference, read=read, loft=loft_report)["fit"]`.
-Inspect `unresolved` for large errors in either direction, then check the exposed roots, skin and
-layer changes in matching views. A fork can yield multiple strips.
-
-Change `count` to redistribute a row. To sweep one loose strip aside, move the same column in
-`through` and `end` and leave `start` in place. Keep the width and height profiles unless the
-lock itself should get broader or flatter. On a drawn row, the defaults for an independent strip
-come from measurements on three styles, evenly sampled along the length. `bias` moves the ridge
-and `tip_turn_deg` sets the final turn after detachment when there are no intermediate lines.
+Check the roots, exposed skin and layer changes in matching views. A fork can yield multiple strips.
+Change `count` to redistribute a row. Keep a copy of the unedited drawing.

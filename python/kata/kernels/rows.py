@@ -91,6 +91,8 @@ def _on(mesh: Mapping[str, Any], xyz: Array) -> tuple[Array, Array]:
 def reflect(row: Mapping[str, Any], _name: str) -> dict[str, Any]:
     flip = np.array([-1.0, 1.0, 1.0])
     result = dict(row, start=row["start"] * flip, end=row["end"] * flip)
+    if "profiles" in row:
+        result["profiles"] = [dict(p, across=(np.asarray(p["across"]) * flip).tolist()) for p in row["profiles"]]
     if "through" in row:
         result["through"] = [line * flip for line in row["through"]]
     if "over" in row and not isinstance(row["over"], str):
@@ -152,10 +154,10 @@ def _trace(  # noqa: PLR0913
         delta = end[:, None] - paths[:, -1:]
         paths += delta * free[None, :, None]
         # A cubic Hermite turn preserves the end line and the incoming tangent.
-        span = min(strands.STRIP["turn_span"], 1 - release)
+        span = min(strands.ROW["turn_span"], 1 - release)
         turn = np.clip((u - 1 + span) / span, 0, 1)
         normal_end = unit(normal[:, -1] - unit(delta[:, 0]) * (normal[:, -1] * unit(delta[:, 0])).sum(1)[:, None])
-        angle = row.get("tip_turn_deg", strands.STRIP["turn_deg"])
+        angle = row.get("tip_turn_deg", 0.0)
         slope = np.tan(np.deg2rad(angle)) * np.linalg.norm(delta, axis=2) * span / (1 - release)
         paths += normal_end[:, None, :] * slope[:, None, :] * (turn**2 * (turn - 1))[None, :, None]
     else:
@@ -266,13 +268,10 @@ def _facing(left: Array, right: Array, guide: Array) -> Array:
     return -normal if np.sum(normal * guide) < 0 else normal
 
 
-def _tip(left: Array, right: Array, mid: Array, u: Array, begin: float, *, measured: bool) -> Array:  # noqa: PLR0913
+def _tip(left: Array, right: Array, mid: Array, u: Array, begin: float) -> Array:
     """A cut line can run along the strand at a staggered tip. Carry the last full section around the bend."""
     at = max(0, int(np.searchsorted(u, begin, side="right")) - 1)
     scale = 1 - smoothstep(u[at], 1, u)
-    if measured:
-        factor = profile(np.asarray(strands.STRIP["width"]), u)
-        scale = factor / factor[at]
     tangent = _tangents(mid)
     chord = (right[at] - left[at]) / 2
     for k in range(at + 1, len(mid)):
@@ -340,14 +339,9 @@ def _row(  # noqa: PLR0913
             h, _MAX_SLOPE * np.linalg.norm(uncut[0] - uncut[1], axis=1)
         )[:, None]
         if begin < 1 and np.all(split[i : i + 2] == 0):
-            measured = "taper_from" not in row
-            scale = _tip(a, b, mid, u, begin, measured=measured)
-            if measured and "crest_m" not in row:
-                h = span[i] * profile(np.asarray(strands.STRIP["crest"]), u)
-            else:
-                h *= scale
+            h *= _tip(a, b, mid, u, begin)
         width = np.linalg.norm(b - a, axis=1)
-        bias = row.get("bias", 0.0 if "crest_m" in row else strands.STRIP["bias"])
+        bias = row.get("bias", 0.0)
         t = mid + (b - a) * bias + _facing(a, b, direction) * np.minimum(h, _MAX_SLOPE * width)[:, None]
         for side, j, path in (("A", i, a), ("B", i + 1, b)):
             count = int(np.searchsorted(u, split[j], side="right")) if closed or 0 < j < n else 0
@@ -396,13 +390,25 @@ class _Tree:
         return point, edge, {"curves": len(self.misses), "end_error_m": self.misses, "warnings": self.warnings}
 
 
-def drawing(rows: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+def drawing(rows: Mapping[str, Any], origin: Array) -> tuple[dict[str, Any], dict[str, Any]]:
     tree = _Tree()
+    widths = []
+    thickness = []
+    normals = []
     for name, row in rows.items():
         stations = np.asarray([row["start"], *row["through"], row["end"]], dtype=float)
         for i, line in enumerate(stations.transpose(1, 0, 2)):
             tree.add(f"{name}/{i}", line)
+            p = row["profiles"][i]
+            side = np.asarray(p["across"])
+            widths.extend(p["width_m"])
+            thickness.extend(p["crest_m"])
+            normals.append(_facing(line - side / 2, line + side / 2, line - origin))
     point, edge, _ = tree.finish()
+    point["curve_width"] = np.asarray(widths, dtype=np.float32)
+    point["curve_thickness"] = np.asarray(thickness, dtype=np.float32)
+    point["curve_normal"] = np.vstack(normals).astype(np.float32)
+    point["curve_twist"] = np.zeros(len(widths), dtype=np.float32)
     return point, edge
 
 

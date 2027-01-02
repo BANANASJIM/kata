@@ -17,8 +17,6 @@ _CONFIG = Path("assets/hair.json")
 _HAIR_FILE = (_ROOT if (_ROOT / _CONFIG).is_file() else _ROOT.parent) / _CONFIG
 CONFIG = json.loads(_HAIR_FILE.read_text(encoding="utf-8"))
 ROW = json.loads(_HAIR_FILE.with_name("row_defaults.json").read_text(encoding="utf-8"))
-# Pointwise medians of the median section profiles of three styles, at 5% length intervals.
-STRIP = json.loads(_HAIR_FILE.with_name("strip.json").read_text(encoding="utf-8"))
 
 # Points of one ring have the same place along their strand, but for what is lost in storing and mixing it.
 _SAME_PLACE = 1e-6

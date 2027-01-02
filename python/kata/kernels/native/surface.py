@@ -273,15 +273,3 @@ def surface_grid_curves(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     part, report = _kata.kernel_surface_grid_curves(_part(surface), spec, body=None if body is None else _part(body))
     return _mesh(part), report
-
-
-def extract_strands(
-    mesh: Mesh,
-    spec: Mapping[str, Any],
-    *,
-    surface: Mesh | None = None,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    curves, fallback_shell, report = _kata.kernel_extract_strands(
-        _part(mesh), spec, None if surface is None else _part(surface)
-    )
-    return _mesh(curves), _mesh(fallback_shell), report

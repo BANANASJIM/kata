@@ -775,9 +775,6 @@ def kernel_surface_trace_guides(
 def kernel_surface_grid_curves(
     surface: Part, spec: Mapping[str, Any], *, body: Part | None = None
 ) -> tuple[Part, dict[str, Any]]: ...
-def kernel_extract_strands(
-    mesh: Part, spec: Mapping[str, Any], surface: Part | None = None
-) -> tuple[Part, Part, dict[str, Any]]: ...
 def kernel_soft_solve(
     settings: Mapping[str, Any], meshes: Mapping[str, Part], volumes: dict[str, Any] | None = None
 ) -> dict[str, Any]: ...
