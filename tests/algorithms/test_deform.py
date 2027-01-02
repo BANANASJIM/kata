@@ -2524,3 +2524,34 @@ def test_deform_skeleton_warns_on_unskinned_mesh() -> None:
     np.testing.assert_array_equal(moved.joint["translation"], skel.joint["translation"])
     assert report["moved"] == {}
     assert any("skin weights" in w for w in report["warnings"])
+
+
+def test_deform_field_and_surface_relax_expose_typeddict_schemas() -> None:
+    field_spec = registered("deform_field").spec
+    field_schemas = field_spec["schemas"]
+    assert {
+        "FieldTerm",
+        "FieldPoint",
+        "FieldFrame",
+        "FieldAlong",
+        "FieldControl",
+        "FieldControlSet",
+        "Turn",
+        "EulerTurn",
+    } <= set(field_schemas)
+    assert field_schemas["FieldTerm"]["at"]["required"] is True
+    assert field_schemas["FieldTerm"]["extent"]["required"] is True
+    assert field_schemas["FieldTerm"]["falloff"]["required"] is True
+    assert field_schemas["FieldTerm"]["scale"]["required"] is False
+    assert field_schemas["FieldControlSet"]["controls"]["required"] is True
+    assert "from" in field_schemas["FieldAlong"]
+
+    tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    with pytest.raises(ValueError, match=r"landmark.*\[ref, name\]"):
+        deform.deform_field(terms=[{"at": {"landmark": "nose"}, "extent": 1.0, "falloff": [0.0, 1.0]}], face=tri)
+    with pytest.raises(ValueError, match=r"region.*\[ref, region\]"):
+        deform.deform_field(terms=[{"at": {"region": "patch"}, "extent": 1.0, "falloff": [0.0, 1.0]}], face=tri)
+
+    relax_schemas = registered("surface_relax").spec["schemas"]
+    assert {"PlaneSlideSpec", "CurveSlideSpec", "TargetRegionSlideSpec"} <= set(relax_schemas)
+    assert relax_schemas["TargetRegionSlideSpec"]["target_region"]["required"] is True
