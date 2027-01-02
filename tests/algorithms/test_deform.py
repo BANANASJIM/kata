@@ -315,7 +315,7 @@ def test_rigid_fit_and_rigid_region_and_invalid_inputs() -> None:
         [[0, 1, 2], [3, 4, 5]],
     ).replace(face={"region/plate": np.array([True, False])})
     field, _ = deform.deform_field(
-        terms=[{"at": {"point": [0, 0, 0]}, "extent": 5.0, "falloff": [1.0, 2.0], "scale": [1, 0, 0]}]
+        terms=[{"at": {"point": [0, 0, 0]}, "extent": 5.0, "falloff": [1.0, 2.0], "scale": [2, 1, 1]}]
     )
     partial, _ = deform.deform(badge, field, rigid_region="plate")
     p = partial.point["position"]
@@ -494,7 +494,7 @@ def _connected_chain(tmp_path: Path) -> tuple[kata.Library, kata.Character, dict
         "at": {"center": "bone"},
         "extent": 0.16,
         "falloff": [0.3, 1.0],
-        "scale": [0.25, 0.0, 0.15],
+        "scale": [1.25, 1.0, 1.15],
         "move": [0.01, 0.005, 0.0],
     }
     c = c.apply(deform.deform_field, "field/arm", id="field", terms=[term], bone=kata.At("B", "follow.S"))
@@ -564,7 +564,7 @@ def test_slice_q2_connected_chain_moves_once_rotates_residual_revises_and_rebuil
     )
 
     # 3. Single revise on the shared deform_field updates all three parts consistently.
-    stronger = term | {"scale": [0.4, 0.0, 0.2], "move": [0.02, 0.0, 0.0]}
+    stronger = term | {"scale": [1.4, 1.0, 1.2], "move": [0.02, 0.0, 0.0]}
     revised = c.revise("field", terms=[stronger])
     expected_steps = {"field", "deform.B", "follow.M", "hand.M", "deform.M", "follow.S", "deform.S"}
     assert set(revised.receipt.recomputed) == expected_steps
@@ -2494,3 +2494,23 @@ def test_mirror_refuses_inexact_hard_pins_on_boundaries_and_seams(mode: str, *, 
         deform.surface_relax(asymmetric, target, mirror=True, **options)
     plain, _ = deform.surface_relax(asymmetric, target, **options)
     np.testing.assert_array_equal(plain.point["position"][pin], pos[pin])
+
+
+def test_deform_field_scale_is_a_multiplier_and_falloff_is_documented() -> None:
+    tri = kata.Geometry.polygons([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]], [0, 1, 2])
+    term = {"at": {"point": [0, 0, 0]}, "extent": 5.0, "falloff": [0.5, 1.0], "scale": [1.5, 1.0, 1.0]}
+    field, _ = deform.deform_field(terms=[term])
+    assert field.value["terms"][0]["scale"] == pytest.approx((1.5, 1.0, 1.0))
+    moved, _ = deform.deform(tri, field)
+    np.testing.assert_allclose(moved.point["position"], [[1.5, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]], atol=1e-6)
+
+    control_set = {"controls": {"widen": {"unit": "", "range": [0.0, 1.0], "terms": [term]}}}
+    half, _ = deform.deform_field(controls={"widen": 0.5}, control_set=control_set)
+    assert half.value["terms"][0]["scale"] == pytest.approx((1.25, 1.0, 1.0))
+    zero, _ = deform.deform_field(controls={"widen": 0.0}, control_set=control_set)
+    assert zero.value["terms"] == ()
+
+    assert "falloff" in kata.spec("deform_field")["doc"]
+    assert "scale" in kata.spec("deform_field")["doc"]
+    assert '"falloff": [1.0, 2.0]' not in kata.spec("deform")["doc"]
+    assert '"falloff": [1.0, 2.0]' not in kata.spec("deform_residual")["doc"]

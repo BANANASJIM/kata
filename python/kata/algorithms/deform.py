@@ -206,7 +206,7 @@ def _scale_term(term: Mapping[str, Any], value: float) -> dict[str, Any]:
     if "move" in scaled:
         scaled["move"] = [float(v) * value for v in scaled["move"]]
     if "scale" in scaled:
-        scaled["scale"] = [float(v) * value for v in scaled["scale"]]
+        scaled["scale"] = [1.0 + (float(v) - 1.0) * value for v in scaled["scale"]]
     if scaled.get("turn") is not None:
         scaled["turn"] = {key: part if key == "axis" else float(part) * value for key, part in scaled["turn"].items()}
     return scaled
@@ -263,7 +263,7 @@ def _resolve_term(
     pivot_local = np.asarray(spec.get("pivot", [0.0, 0.0, 0.0]), dtype=np.float64)
     pivot = origin + pivot_local @ space
     shift = [float(v) for v in spec.get("move", [0.0, 0.0, 0.0])]
-    scale = [float(v) + 1.0 for v in spec.get("scale", [0.0, 0.0, 0.0])]
+    scale = [float(v) for v in spec.get("scale", [1.0, 1.0, 1.0])]
     seeds = spec.get("seeds")
     if seeds is None and isinstance(spec["at"], Mapping) and "region" in spec["at"]:
         seeds = list(spec["at"]["region"])
@@ -322,6 +322,12 @@ def deform_field(  # noqa: PLR0913
     Pass any referenced geometries or skeletons as keyword inputs (`At` the pre-deform step when sharing
     one field across connected parts) so every part sees the same anchors and revising this single step
     recomputes them together. `controls` requires an explicit `control_set`.
+
+    Each term defines a handle at `at` with reach `extent * shape` (in metres):
+    - `falloff` is `[full, none]` in dimensionless multiples of `extent` (`0 <= full < none`, e.g. `[0.5, 1.0]`
+      gives full effect inside `0.5 * extent` and tapers smoothly to zero at `1.0 * extent`).
+    - `move` shifts in metres, `scale` multiplies about `pivot` (`[1, 1, 1]` leaves size unchanged; in a
+      `control_set`, a control value `v` blends linearly as `1 + (s - 1) * v`), and `turn` rotates in degrees.
 
     >>> term = {"at": {"point": [0, 0, 0]}, "extent": 1.0, "falloff": [0.5, 1.0], "move": [1, 0, 0]}
     >>> f, _ = deform_field(terms=[term])
@@ -463,7 +469,7 @@ def deform(  # noqa: PLR0913
     >>> from kata.algorithms.deform import deform_field
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
-    >>> term = {"at": {"point": [0, 0, 0]}, "extent": 2.0, "falloff": [1.0, 2.0], "move": [0, 0, 0.5]}
+    >>> term = {"at": {"point": [0, 0, 0]}, "extent": 2.0, "falloff": [0.5, 1.0], "move": [0, 0, 0.5]}
     >>> f, _ = deform_field(terms=[term])
     >>> out, _ = deform(g, f)
     >>> out.point["position"][0].tolist()
@@ -507,7 +513,7 @@ def deform_residual(  # noqa: PLR0913
     >>> from kata.algorithms.deform import deform_field
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
-    >>> term = {"at": {"point": [0, 0, 0]}, "extent": 2.0, "falloff": [1.0, 2.0], "move": [0, 0, 1.0]}
+    >>> term = {"at": {"point": [0, 0, 0]}, "extent": 2.0, "falloff": [0.5, 1.0], "move": [0, 0, 1.0]}
     >>> f, _ = deform_field(terms=[term])
     >>> followed = g.replace(point={"position": g.point["position"] + [0, 0, 0.4]})
     >>> out, _ = deform_residual(followed, g, followed, f)

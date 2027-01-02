@@ -77,9 +77,11 @@ struct Term {
     pub space: Axes,
     pub origin: Vec3,
     pub reach: Vec3,
+    /// Dimensionless `[full, none]` multiples of `reach` (`0 <= full < none`).
     pub falloff: [f32; 2],
     pub pivot: Vec3,
     pub shift: Vec3,
+    /// Per-axis multipliers about `pivot` in `space` (`Vec3::ONE` leaves size unchanged).
     pub scale: Vec3,
     pub turn: Mat3,
 }
