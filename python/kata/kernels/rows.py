@@ -26,6 +26,7 @@ _ACCENTS = np.array(strands.ROW["relief"])
 _MIN_INTERVALS = 16
 _DEFAULT_RELEASE = strands.CONFIG["taper"]["full_share"]
 _MAX_SLOPE = 0.3
+_MAX_AXIAL = np.sin(np.pi / 4)
 _TURN = 0.25
 # Two strips back to back have no way round.
 _OPEN_ONLY = 2
@@ -454,7 +455,12 @@ def _across_directions(mid: Array, p: Mapping[str, Any], key: str, at: Array, u:
         message = f"{key} needs one across vector per station"
         raise ValueError(message)
     side = read_at(chord, at, u)
-    side = unit(side - (side * tangent).sum(1)[:, None] * tangent)
+    # Preserve staggered section ends. Only limit the axial component near a pole.
+    side = unit(side)
+    axial = (side * tangent).sum(1)[:, None]
+    across = unit(side - axial * tangent)
+    keep = np.clip(axial, -_MAX_AXIAL, _MAX_AXIAL)
+    side = across * np.sqrt(1 - keep**2) + keep * tangent
     # Measure both section axes about the same connecting segment on tight bends.
     along = np.diff(mid, axis=0)
     alignment = (np.cross(along, side[1:]) * np.cross(along, side[:-1])).sum(1)

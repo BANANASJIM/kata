@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.kernels import native, strands
+from kata.kernels import native, strands, strip_topology
 from kata.kernels.mesh.topology import connected_rows
 from kata.kernels.stroke.line import read_at, share_along, unit
 
@@ -45,11 +45,7 @@ class Strip:
 
 
 def _starts(xyz: Array, tri: np.ndarray[Any, Any], extent: Array) -> np.ndarray[Any, Any]:
-    angles = np.zeros(len(xyz))
-    for i in range(tri.shape[1]):
-        a, b, c = np.roll(tri, i, axis=1).T
-        v, w = xyz[b] - xyz[a], xyz[c] - xyz[a]
-        np.add.at(angles, a, np.arctan2(np.linalg.norm(np.cross(v, w), axis=1), (v * w).sum(1)))
+    angles = strip_topology.corner_angles(xyz, tri)
     high = extent >= extent.max() - np.ptp(extent) * _PEAK_BAND
     corners = np.flatnonzero(high & (angles < 3 * np.pi / 4))
     if len(corners):
@@ -173,6 +169,7 @@ def measure(  # noqa: PLR0913
     parts, paired = _outer_parts(xyz, tri, origin)
     strips = []
     unknown = {}
+    topology = {}
     for i, part in parts.items():
         if len(part) < faces:
             unknown[str(i)] = "too few faces"
@@ -183,7 +180,12 @@ def measure(  # noqa: PLR0913
             count if spacing is None else max(count, 1 + int(np.ceil(np.linalg.norm(np.ptp(points, axis=0)) / spacing)))
         )
         try:
-            cuts, extra = _sections(points, indices.reshape(-1, 3), samples, direction)
+            cuts, info = strip_topology.sections(points, indices.reshape(-1, 3), samples, direction)
+            wired = bool(cuts)
+            topology[str(i)] = {**info, "method": "topology" if wired else "geometry"}
+            extra = 0
+            if not wired:
+                cuts, extra = _sections(points, indices.reshape(-1, 3), samples, direction)
         except ValueError as error:
             unknown[str(i)] = str(error)
             continue
@@ -199,7 +201,7 @@ def measure(  # noqa: PLR0913
             if strip.length < minimum:
                 unknown[label] = "shorter than min_length_m"
             else:
-                strip.child = j > 0
+                strip.child = j > 0 and not wired
                 strips.append(strip)
     owner = np.empty(len(tri), dtype=int)
     for piece, face_rows in enumerate(connected_rows(len(xyz), tri.tolist()).values()):
@@ -211,6 +213,7 @@ def measure(  # noqa: PLR0913
         "paired": len(paired),
         "inner_to_outer": {str(key): value for key, value in paired.items()},
         "unresolved": unknown,
+        "topology": topology,
     }
 
 
@@ -321,7 +324,7 @@ def _under(parts: list[Strip], part: Strip, origin: Array) -> str:
             continue
         delta = other.center - start
         offset = np.linalg.norm(delta, axis=1)
-        radius = np.maximum(other.width, part.width[0])
+        radius = np.minimum(np.maximum(other.width, part.width[0]), part.width.max())
         eligible = (delta @ forward < 0) & (offset < radius)
         if not eligible.any():
             continue
@@ -350,8 +353,10 @@ def _outer_parts(xyz: Array, tri: np.ndarray[Any, Any], origin: Array) -> tuple[
     seams: dict[tuple[int, ...], list[int]] = {}
     lengths = []
     facing = []
+    spans = []
     for i, rows in enumerate(groups):
         t = tri[rows]
+        spans.append(float(np.linalg.norm(np.ptp(xyz[t].reshape(-1, 3), axis=0))))
         a, b, c = xyz[t].transpose(1, 0, 2)
         area = np.cross(b - a, c - a)
         facing.append(float(np.sum(area * (a - origin))))
@@ -372,6 +377,8 @@ def _outer_parts(xyz: Array, tri: np.ndarray[Any, Any], origin: Array) -> tuple[
         if i in seen or j in seen or matches < _PAIR_SHARE * max(lengths[i], lengths[j]):
             continue
         outer, inner = (i, j) if facing[i] > facing[j] else (j, i)
+        if spans[inner] > spans[outer] * (1 + _PEAK_BAND):
+            outer, inner = inner, outer
         paired[inner] = outer
         seen.update((i, j))
     return {i: group for i, group in enumerate(groups) if i not in paired}, paired
@@ -490,6 +497,9 @@ def read(  # noqa: PLR0913
         persistence=persistence,
         spacing=spacing,
     )
+    widths: dict[str, float] = {}
+    for p in parts:
+        widths[str(p.piece)] = max(widths.get(str(p.piece), 0.0), float(p.width.max()))
     rows = {}
     inferred: list[str] = []
     prominent = []
@@ -504,4 +514,12 @@ def read(  # noqa: PLR0913
         if len(group) == 1:
             prominent.append(name)
         inferred.extend(f"{name}/{i}" for i, p in enumerate(group) if p.branches)
-    return {**report, "rows": rows, "roots": roots, "sources": pieces, "prominent": prominent, "inferred": inferred}
+    return {
+        **report,
+        "peak_width_m": widths,
+        "rows": rows,
+        "roots": roots,
+        "sources": pieces,
+        "prominent": prominent,
+        "inferred": inferred,
+    }

@@ -3,6 +3,7 @@
 import json
 
 import numpy as np
+import pytest
 
 from kata import Geometry
 from kata.algorithms import hair, surface
@@ -80,10 +81,42 @@ def test_row_audit_distinguishes_a_gap_from_a_lower_strip_breaking_through() -> 
     base = Geometry.polygons(layer(0), [[0, 1, 2], [0, 2, 3]])
     ref = Geometry.polygons(layer(0.01) + layer(0.02), [[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]])
     actual = Geometry.polygons(layer(0.025), [[0, 1, 2]]).replace(face={"curve_index": np.array([0], dtype=np.int32)})
-    read = {"inner_to_outer": {}, "sources": {"fan": [0, 1]}}
+    read = {
+        "inner_to_outer": {},
+        "sources": {"fan": [0, 1]},
+        "peak_width_m": {"0": 1},
+        "unresolved": {},
+        "max_deviation": 0.25,
+    }
     loft = {"names": ["fan/0", "fan/1"], "exposed_roots": ["fan/0"]}
     audit = surface.coverage_raycast(base, actual, reference=ref, read=read, loft=loft)["fit"]
     assert audit["tested"] == 2
     assert audit["exposed_roots"] == ["fan/0"]
     assert audit["breakthroughs"] == [{"strip": "fan/0", "over_source": 1, "rays": 1}]
     assert len(audit["exposed_skin"]) == 1
+    assert "0" in audit["unresolved"]
+    assert audit["deviation"]["0"]["width_ratio"] > 0.25
+
+
+@pytest.mark.parametrize("split_tip", [False, True])
+def test_quad_lanes_traced_from_a_triangle_fan_reach_the_open_root(*, split_tip: bool) -> None:
+    vertices = [[x, y, z] for y in (0.2, 0.16, 0.12, 0.08, 0.04) for x, z in [(-0.013, 0), (0, 0.004), (0.013, 0)]]
+    vertices.append([0, 0, 0])
+    triangles = []
+    for start in range(0, 12, 3):
+        for i in (start, start + 1):
+            triangles.extend([[i, i + 3, i + 1], [i + 1, i + 3, i + 4]])
+    if split_tip:
+        vertices.append(vertices[-1].copy())
+    triangles.extend([[12, 15, 13], [13, len(vertices) - 1, 14]])
+    g = Geometry.polygons(vertices, triangles)
+    _, read = surface.extract_strands(g, rows=True, root_direction=(0, 1, 0), samples=9)
+    trace = read["topology"]["0"]
+    assert trace["method"] == "topology"
+    assert trace["quad_share"] == pytest.approx(16 / 18)
+    assert len(trace["runs"]) == 1
+    row = read["rows"]["row0"]
+    assert row["start"][0][1] > 0.19
+    assert row["end"][0][1] < 0.01
+    assert row["profiles"][0]["width_m"][-1] == 0
+    assert not np.array_equal(row["end"][0], [0, 0, 0])

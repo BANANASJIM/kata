@@ -3599,6 +3599,7 @@ def extract_strands(  # noqa: PLR0913
     min_component_triangles: NonNegativeInt = 2,
     rows: bool = False,
     row_spacing_m: Positive | None = None,
+    max_deviation: Positive = 0.25,
     root_direction: Vec3 | None = None,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """Get hair curves from an existing hair mesh: the center line of each strand, to rebuild or restyle it.
@@ -3609,7 +3610,9 @@ def extract_strands(  # noqa: PLR0913
     when the strips hang down. Where both ends of a field lie well below the top, trace from the top instead.
     `samples` sets the number of fitted stations. `row_spacing_m` adds stations to long rows according to span.
     The only geometry output in this mode is a drawing of the fitted centre lines under `curves`.
-    Review `unresolved` for skipped pieces and `inferred` for ambiguous cuts before keeping the rows.
+    Review `unresolved` for skipped pieces and `inferred` for ambiguous cuts. `topology` gives the triangle
+    pairing rate, paths traced from each tip and which pieces needed geometric sections. Verify the loft with
+    `coverage_raycast`. It flags pieces above `max_deviation` times peak width in `fit["unresolved"]`.
 
     Otherwise extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh.
 
@@ -3645,6 +3648,7 @@ def extract_strands(  # noqa: PLR0913
             persistence=persistence_ratio,
             spacing=row_spacing_m,
         )
+        report["max_deviation"] = max_deviation
         if not report["rows"]:
             return {"curves": _empty_curve_ir()}, report
         points, edges = row_kernel.drawing(report["rows"])
