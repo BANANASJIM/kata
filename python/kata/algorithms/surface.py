@@ -2147,9 +2147,10 @@ def subd_fair(
 
     Give `vertices` as stable point IDs, a name or a selector as in `shape.fair`, e.g. `{"exclude": ["rim"]}`.
     Each chain in `keep` is an ordered ID list, named line(s), or an edge `Selector`. Set nonnegative `fair` and
-    `hinge` weights for smoothing strips and angles. Set `max_move_m` to the largest allowed displacement. The other
-    vertices settle around controls that reach the limit. To smooth a lone spike without pulling its surroundings
-    toward it, select only the spike or raise the limit.
+    `hinge` weights for smoothing strips and angles (`fair` acts on 4-point quad strips; on triangle meshes or small
+    patches without them, set `hinge > 0` or use `shape.fair`). Set `max_move_m` to the largest allowed displacement.
+    The other vertices settle around controls that reach the limit. To smooth a lone spike without pulling its
+    surroundings toward it, select only the spike or raise the limit.
 
     By default each control moves independently. Set `settings["mirror"] = True` to mirror the displacements
     across x = 0. The pairing tolerance is 1% of the mean cage edge length, as in `subd_fit`. Any initial mismatch
