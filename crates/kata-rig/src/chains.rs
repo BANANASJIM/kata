@@ -31,6 +31,23 @@ pub struct ClusterOutput {
     pub chains: Vec<Chain>,
 }
 
+/// How far the plane of symmetry through `parent` is from the origin, along the axis `ax`.
+pub(crate) fn plane_offset(parent: DVec3, ax: usize) -> DVec3 {
+    let mut aside = DVec3::ZERO;
+    if parent[ax].abs() > MIDDLE_M {
+        aside[ax] = parent[ax];
+    }
+    aside
+}
+
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) fn moved(positions: &[[f32; 3]], by: DVec3) -> Vec<[f32; 3]> {
+    positions
+        .iter()
+        .map(|&p| (glam::Vec3::from(p).as_dvec3() + by).as_vec3().to_array())
+        .collect()
+}
+
 /// A chain of joints and the curves it moves.
 #[derive(Debug, Serialize)]
 pub struct Chain {
@@ -755,6 +772,13 @@ pub fn cluster_chains(
         .ok_or_else(|| Error(format!("unknown parent joint {parent:?}")))?;
     let parent_u16 = u16::try_from(parent_idx).map_err(|_| Error("parent joint index exceeds u16".into()))?;
 
+    let ax = symmetry_axis.map(axis_index).transpose()?;
+    let pw = world_matrices(skeleton)[parent_idx];
+    let parent_pos = DVec3::new(f64::from(pw[0][3]), f64::from(pw[1][3]), f64::from(pw[2][3]));
+    // Left and right are those of the parent, wherever it stands.
+    let aside = ax.map_or(DVec3::ZERO, |ax| plane_offset(parent_pos, ax));
+    let positions = &moved(positions, -aside)[..];
+
     let polylines = extract_polylines(positions, edges)?;
     if structures.is_some_and(|ids| ids.len() != positions.len()) {
         return Err(Error("structures needs one ID per point".into()));
@@ -776,7 +800,6 @@ pub fn cluster_chains(
     let mean_half = |line: &Vec<usize>| line.iter().map(|&v| widths[v]).sum::<f64>() / (2.0 * usize_to_f64(line.len()));
     let half_widths: Vec<f64> = polylines.iter().map(mean_half).collect();
 
-    let ax = symmetry_axis.map(axis_index).transpose()?;
     let stations = (joints_per_chain * 2).max(MIN_STATIONS);
     let resampled: Vec<Vec<DVec3>> = curve_pts.iter().map(|pts| resample_polyline(pts, stations)).collect();
     let sides: Option<Vec<&'static str>> = ax.map(|ax| resampled.iter().map(|curve| side_of(curve, ax)).collect());
@@ -785,9 +808,7 @@ pub fn cluster_chains(
     let mut alloc = allocate_bucket_counts(&bucket_sizes, count.min(n_curves))?;
     balance_sides(&buckets, &mut alloc);
 
-    let worlds = world_matrices(skeleton);
-    let pw = worlds[parent_idx];
-    let ref_xz = [f64::from(pw[0][3]), f64::from(pw[2][3])];
+    let ref_xz = [parent_pos.x - aside.x, parent_pos.z - aside.z];
 
     let mut append_specs = Vec::new();
     let mut chains = Vec::new();
@@ -808,7 +829,9 @@ pub fn cluster_chains(
             let side = bucket.side.filter(|_| !one_side);
             let cname = chain_label(name, side, (!alone).then_some(local_i));
             let line = polyline_from(&item.centroid, start);
-            let spec = build_chain_joints(&cname, &line, joints_per_chain);
+            let mut spec = build_chain_joints(&cname, &line, joints_per_chain);
+            let (names, places): (Vec<_>, Vec<_>) = spec.into_iter().unzip();
+            spec = names.into_iter().zip(moved(&places, aside)).collect();
             let moved: Vec<usize> = item.members.iter().chain(&bucket.shared).copied().collect();
             let joints = spec.iter().map(|(joint, _)| joint.clone()).collect();
             let runs: Vec<&[DVec3]> = moved.iter().map(|&curve| resampled[curve].as_slice()).collect();

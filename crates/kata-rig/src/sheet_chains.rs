@@ -12,10 +12,15 @@ use kata_lib::{linalg::principal_axes, paths::nearest};
 use kata_model::Skeleton;
 use serde::Serialize;
 
-use crate::Error;
+use crate::{
+    Error,
+    chains::{moved, plane_offset},
+};
 
 const EPS: f64 = 1e-12;
 const MIDDLE_M: f64 = 5e-3;
+/// A strip shorter than this share of the sheet below its seed was cut off by its neighbors.
+const SHORT_STRIP: f64 = 0.7;
 
 /// Configuration for [`sheet_chains`].
 #[derive(Clone, Copy, Debug)]
@@ -1628,17 +1633,14 @@ fn surface_voronoi_memberships(
         }
     }
 
-    // Guard against seed starvation when `chains` exceeds the root arc vertex/edge resolution:
-    // if a seed owns no vertices with positive drape length, smoothly weight reachable vertices
-    // in its component by excess geodesic distance over the local Voronoi envelope.
+    // Guard against seed starvation when `chains` exceeds the root arc vertex/edge resolution or does not fit it:
+    // if a seed owns no vertices, or a strip that ends far above the hem below it, smoothly weight reachable
+    // vertices in its component by excess geodesic distance over the local Voronoi envelope.
     for (si, seed) in seeds.iter().enumerate() {
         let d_max = per_seed[si]
             .iter()
             .filter_map(|&(v, _)| d_root[v].is_finite().then_some(d_root[v]))
             .fold(0.0_f64, f64::max);
-        if d_max > 1e-6 {
-            continue;
-        }
         let edge_len = topo.pts[seed.edge.0].distance(topo.pts[seed.edge.1]);
         let sigma = edge_len.max(0.02);
         let inv_s2 = 1.0 / (sigma * sigma);
@@ -1655,7 +1657,8 @@ fn surface_voronoi_memberships(
                 }
             }
         }
-        if !fallback.is_empty() {
+        let d_below = fallback.iter().map(|&(v, _)| d_root[v]).fold(0.0_f64, f64::max);
+        if d_max < SHORT_STRIP * d_below {
             per_seed[si] = fallback;
         }
     }
@@ -1949,9 +1952,12 @@ pub fn sheet_chains(
 
     let worlds = world_matrices(skeleton);
     let pw = worlds[parent_idx];
-    let parent_pos = DVec3::new(f64::from(pw[0][3]), f64::from(pw[1][3]), f64::from(pw[2][3]));
+    let mut parent_pos = DVec3::new(f64::from(pw[0][3]), f64::from(pw[1][3]), f64::from(pw[2][3]));
+    // Left and right are those of the parent, wherever it stands.
+    let aside = plane_offset(parent_pos, ax);
+    parent_pos -= aside;
 
-    let topo = build_topology(positions, corner_points, face_sizes)?;
+    let topo = build_topology(&moved(positions, -aside), corner_points, face_sizes)?;
     let resolved = resolve_root_arcs(&topo, parent_pos, spec.root_vertices)?;
     let root_vertex_count: usize = resolved
         .arcs
@@ -2095,7 +2101,7 @@ pub fn sheet_chains(
             length_m,
             vertex_count: vert_counts[i],
         });
-        oriented_specs.push((joint_names, stations.clone(), rots));
+        oriented_specs.push((joint_names, stations.iter().map(|&p| p + aside).collect(), rots));
     }
 
     let out_skeleton = append_oriented_chains(skeleton, parent_idx, &oriented_specs)?;

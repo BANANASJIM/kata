@@ -30,6 +30,7 @@ from kata.kernels import skin as skin_kernel
 from kata.kernels import spring as spring_kernel
 from kata.kernels import strands as strand_kernel
 from kata.kernels.cage import split_components
+from kata.kernels.geometry import normalize_turn
 from kata.kernels.mesh import extract as mesh_extract
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import sides as mesh_sides
@@ -709,6 +710,9 @@ def bind_chains(  # noqa: PLR0913
     It goes by the distance to a bone. Fingers, toes, elbows and knees take weight from what lies close by and bulge:
     bind those with `bind_lines`, at the lines where they bend.
 
+    The last joint of a chain, `.end` in the table, only marks where the bone before it ends. It moves nothing, so a
+    list of your own needs one more joint at the tip. `report["ends"]` names them.
+
     Lists of joints instead of the table, `[["c0", "c1", "c_end"]]` or `{"tail": [...]}`, move every point by whatever
     chain is near.
 
@@ -800,7 +804,7 @@ def bind_chains(  # noqa: PLR0913
             f"the chain begins so near the tips of {', '.join(held)} that they stay with {root_joint}; give their "
             "entry a lower `start`, or a smaller root_blend_m here"
         )
-    report.update(still=still, warnings=told)
+    report.update(still=still, ends=[row["joints"][-1] for row in table.values()], warnings=told)
     _report_seams(geometry, report, named=weld_seams is not None)
     return bound, report
 
@@ -878,7 +882,8 @@ def _trial_moments(
     """Each pose as the body stops in it after `over_s` seconds, and when the springs have come to rest."""
     rest = packing.from_skeleton(skeleton)
     swing = {"dt": 1 / 60, "over_s": over_s, "at_s": over_s}
-    for name, turns in poses.items():
+    for name, given in poses.items():
+        turns = {joint: normalize_turn(f"poses[{name!r}][{joint!r}]", turn) for joint, turn in given.items()}
         end = native.pose_skeleton(rest, turns, None, None, drivers, bake=False)
         for when, (rig, _) in (
             ("as it stops", native.spring_swing(rest, end, springs, swing)),
