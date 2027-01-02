@@ -139,12 +139,22 @@ matters more than following the support.
 ```python
 from kata.algorithms import hair, surface
 
-part = [[0, .205, .008], [0, .214, -.04], [0, .202, -.078]]
-crown = [[.055, .19, .034], [.072, .182, -.037], [.048, .177, -.094], [0, .173, -.116]]
-widest = [[.086, .115, .044], [.104, .116, -.037], [.07, .112, -.107], [0, .105, -.14]]
-hem = [[.075, .043, .041], [.093, .008, -.03], [.048, .021, -.085], [0, .035, -.104]]
-rows = {"back.L": dict(start=part, through=[crown, widest], end=hem, count=7,
-                       widths=[2, 1, 3, 1, 2, 3, 1], over="next", width_overlap=1.3, asymmetry=.15)}
+part = [[0, 0.205, 0.008], [0, 0.214, -0.04], [0, 0.202, -0.078]]
+crown = [[0.055, 0.19, 0.034], [0.072, 0.182, -0.037], [0.048, 0.177, -0.094], [0, 0.173, -0.116]]
+widest = [[0.086, 0.115, 0.044], [0.104, 0.116, -0.037], [0.07, 0.112, -0.107], [0, 0.105, -0.14]]
+hem = [[0.075, 0.043, 0.041], [0.093, 0.008, -0.03], [0.048, 0.021, -0.085], [0, 0.035, -0.104]]
+rows = {
+    "back.L": dict(
+        start=part,
+        through=[crown, widest],
+        end=hem,
+        count=7,
+        widths=[2, 1, 3, 1, 2, 3, 1],
+        over="next",
+        width_overlap=1.3,
+        asymmetry=0.15,
+    )
+}
 c = c.apply(surface.surface_trace_guides, "lines", id="trace", surface=kata.Live("head/skin"), rows=rows, mirror=True)
 c = c.apply(hair.hair_sheet, "hair/rows", id="loft", rails=kata.Live("lines"), pairs="named")
 c = c.revise("trace", rows={"back.L": dict(rows["back.L"], count=9)})
