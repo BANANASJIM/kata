@@ -532,7 +532,7 @@ Images and UVs: unwrap, pack, bake maps, paint, ramps, masks, noise. Import via 
 | `image_pack` | step | Put grayscale masks into the red, green, blue and alpha channels of one texture. | `colorspace: Literal['srgb', 'linear']`, `default: Sequence[float] finite` |
 | `image_ramp` | step | Make a toon ramp texture: the color steps from light to shadow. | `width: int >= 1`, `row_height: int >= 1`, `interpolation: Literal['linear', 'smooth', 'step']`, `colorspace: Literal['srgb', 'linear']`, `dtype: Optional[Literal['float32', 'uint8', 'uint16']]` |
 | `image_solid` | step | Make a texture of one flat color, such as plain white (`uint8` for `srgb`, `float32` for `linear`). | `width: int >= 1`, `height: int >= 1`, `colorspace: Literal['srgb', 'linear']` |
-| `paint` | step | Paint makeup on a face as it looks from the front: eyeshadow, blush, lip colour, freckles, a tattoo. | `width: int >= 1 \| None`, `height: int >= 1 \| None` |
+| `paint` | step | Paint SVG graphics onto a surface from any camera view: makeup, blush, lip colour, freckles, decals, tattoos. | `mirror_center: float finite \| None`, `width: int >= 1 \| None`, `height: int >= 1 \| None` |
 | `uv_bleed` | step | Add padding round the UV islands of a texture, so that no dark or colored lines show at the seams. | `bleed_px: int >= 0` |
 | `uv_inspect` | query | Check the UVs of a mesh: overlaps, stretching, flipped faces, unused space, texel density. | `resolution: int >= 1` |
 | `uv_mask` | step | Make a black and white mask of the UV islands, or of the texture area of one face region. | `width: int >= 1`, `height: int >= 1` |

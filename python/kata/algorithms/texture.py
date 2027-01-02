@@ -476,7 +476,7 @@ _UNIT = 1000.0
 def _upright(elements: str) -> str:
     """SVG elements with y up whose text and pictures are not on their heads for it."""
     if "<svg" in elements:
-        message = "give the elements that go inside an <svg>, with coordinates in metres of the head, y up"
+        message = "give the elements that go inside an <svg>, with coordinates in metres of the view, y up"
         raise ValueError(message)
     try:
         root = ET.fromstring(f'<g xmlns:xlink="http://www.w3.org/1999/xlink">{elements}</g>')  # noqa: S314
@@ -523,44 +523,124 @@ def _sampled(picture: NDArray[np.uint8], at: NDArray[np.float64]) -> NDArray[np.
     return out
 
 
-class _Drawing:
-    """SVG elements laid on a surface from the front."""
+_PERSP_DEPTH_EPS = 1e-6
+_UNIT_EPS = 1e-12
 
-    def __init__(
+
+class _Drawing:
+    """SVG elements laid on a surface from a camera view."""
+
+    def __init__(  # noqa: PLR0913
         self,
         points: NDArray[np.float64],
         faces: NDArray[Any],
-        facing: NDArray[np.float64],
+        normals: NDArray[np.float64],
         elements: str,
+        frame: camera_kernel.ViewFrame,
         *,
         mirror: bool,
+        mirror_center: float | None,
     ) -> None:
-        self.points, self.faces, self.facing, self.elements, self.mirror = points, faces, facing, elements, mirror
-        self.low, self.high = points[:, :2].min(axis=0), points[:, :2].max(axis=0)
+        self.points = frame.to_local(points)
+        self.faces = faces
+        self.elements = elements
+        self.mirror = mirror
+        self.mirror_sign = 1.0
+        local_nrm = frame.to_local(normals)
+        if frame.eye is None:
+            self.eye: NDArray[np.float64] | None = None
+            self.plane_depth = 0.0
+            self.facing = local_nrm[:, 2]
+            self.low, self.high = self.points[:, :2].min(axis=0), self.points[:, :2].max(axis=0)
+        else:
+            self.eye = frame.to_local(frame.eye)
+            depth = self.eye[2] - self.points[:, 2]
+            ahead = depth > _PERSP_DEPTH_EPS
+            self.plane_depth = (
+                frame.plane_depth
+                if frame.plane_depth is not None
+                else max(float(np.median(depth[ahead])) if ahead.any() else 1.0, _PERSP_DEPTH_EPS)
+            )
+            delta = self.eye - self.points
+            dist = np.linalg.norm(delta, axis=1, keepdims=True)
+            to_eye = np.divide(delta, dist, out=np.zeros_like(delta), where=dist > _UNIT_EPS)
+            self.facing = np.where(ahead, (local_nrm * to_eye).sum(axis=1), -1.0)
+            if ahead.any():
+                proj = self._project_uv(self.points[ahead])[0]
+                self.low, self.high = proj.min(axis=0), proj.max(axis=0)
+            else:
+                self.low, self.high = np.zeros(2, dtype=np.float64), np.zeros(2, dtype=np.float64)
+        if mirror_center is not None:
+            self.center = float(mirror_center)
+        elif self.low[0] < 0.0 < self.high[0]:
+            self.center = 0.0
+        else:
+            self.center = 0.5 * float(self.low[0] + self.high[0])
 
-    def _hits(self, start: NDArray[np.float64], way: float) -> dict[str, Any]:
-        ways = np.tile([0.0, 0.0, way], (len(start), 1))
-        return native.ray_hits(self.points.astype(np.float32), self.faces, start, ways)
+    def _project_uv(self, local_pts: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+        if self.eye is None:
+            return local_pts[:, :2], np.ones(len(local_pts), dtype=bool)
+        depth = self.eye[2] - local_pts[:, 2]
+        ahead = depth > _PERSP_DEPTH_EPS
+        scale = self.plane_depth / np.where(ahead, depth, 1.0)
+        uv = self.eye[:2] + (local_pts[:, :2] - self.eye[:2]) * scale[:, None]
+        return uv, ahead
+
+    def _hits_from_view(self, x: NDArray[np.float64], y: NDArray[np.float64]) -> dict[str, Any]:
+        if self.eye is None:
+            starts = np.c_[x, y, np.full(len(x), float(self.points[:, 2].max()) + 1.0)]
+            ways = np.tile([0.0, 0.0, -1.0], (len(x), 1))
+            return native.ray_hits(self.points.astype(np.float32), self.faces, starts, ways)
+        target = np.c_[x, y, np.full(len(x), float(self.eye[2]) - self.plane_depth)]
+        delta = target - self.eye
+        ways = delta / np.linalg.norm(delta, axis=1, keepdims=True)
+        starts = np.broadcast_to(self.eye, target.shape).copy()
+        return native.ray_hits(self.points.astype(np.float32), self.faces, starts, ways)
+
+    def _occluded(self, place: NDArray[np.float64]) -> NDArray[np.intp]:
+        if self.eye is None:
+            ways = np.tile([0.0, 0.0, 1.0], (len(place), 1))
+            offset = np.array([0.0, 0.0, _CLEAR_M], dtype=np.float64)
+            hits = native.ray_hits(self.points.astype(np.float32), self.faces, place + offset, ways)
+            return np.unique(hits["ray"]).astype(np.intp)
+        delta = self.eye - place
+        dist = np.linalg.norm(delta, axis=1)
+        to_eye = delta / np.maximum(dist[:, None], _UNIT_EPS)
+        hits = native.ray_hits(self.points.astype(np.float32), self.faces, place + to_eye * _CLEAR_M, to_eye)
+        rays = hits["ray"]
+        blocked = rays[hits["distance"] < dist[rays] - 2.0 * _CLEAR_M]
+        return np.unique(blocked).astype(np.intp)
 
     def landed(self) -> tuple[float, float]:
-        """How much of the drawing lies on the surface where that is seen and faces the front, and how much is left out.
-
-        With `mirror` the right side is left out, unless it is drawn as the left one.
-        """
-        reach = _AROUND * float((self.high - self.low).max()) / 2
-        middle = np.array([0.0 if self.mirror else (self.low[0] + self.high[0]) / 2, (self.low[1] + self.high[1]) / 2])
+        """How much of the drawing lies on visible surface in this view, and how much is on the dropped mirror side."""
+        span = float((self.high - self.low).max())
+        if span <= 0.0 and not (self.facing > _FACING[0]).any():
+            return 0.0, 0.0
+        reach = _AROUND * max(span, 1e-6) / 2
+        if self.mirror:
+            u_half = max(abs(float(self.low[0]) - self.center), abs(float(self.high[0]) - self.center))
+            reach = max(reach, _AROUND * max(u_half, 1e-6))
+        middle = np.array(
+            [self.center if self.mirror else (self.low[0] + self.high[0]) / 2, (self.low[1] + self.high[1]) / 2]
+        )
         picture, scale = _front_drawing(self.elements, middle - reach, middle + reach, 1e-12, _LOOKED)
         amount = picture[..., _RGB_CHANNELS].astype(float)
         if not (total := float(amount.sum())):
             return 0.0, 0.0
         out = 0.0
         if self.mirror:
-            right = amount[:, : amount.shape[1] // 2]
-            out = float(np.maximum(right - amount[:, ::-1][:, : amount.shape[1] // 2], 0).sum()) / total
-            amount[:, : amount.shape[1] // 2] = 0
+            half = amount.shape[1] // 2
+            neg = amount[:, :half]
+            pos = amount[:, half:]
+            if float(pos.sum()) == 0.0 and float(neg.sum()) > 0.0:
+                self.mirror_sign = -1.0
+            else:
+                self.mirror_sign = 1.0
+                out = float(np.maximum(neg - amount[:, ::-1][:, :half], 0).sum()) / total
+                amount[:, :half] = 0
         rows, columns = np.nonzero(amount)
         x, y = middle[0] - reach + (columns + 0.5) / scale, middle[1] + reach - (rows + 0.5) / scale
-        hits = self._hits(np.c_[x, y, np.full(len(x), self.points[:, 2].max() + 1.0)], -1.0)
+        hits = self._hits_from_view(x, y)
         order = np.lexsort((hits["distance"], hits["ray"]))
         ray, first = np.unique(hits["ray"][order], return_index=True)
         good = ray[self.facing[self.faces[hits["triangle_row"][order[first]]]].mean(axis=1) > _FACING[0]]
@@ -585,28 +665,48 @@ class _Drawing:
             message = "the region has no faces to paint"
             raise ValueError(message)
         taken = baked(every, 0)[:, 4] > 0
-        picture, scale = _front_drawing(self.elements, self.low - _DRAWN, self.high + _DRAWN, _DRAWN, _DRAWN_MOST)
+        if self.mirror:
+            u_half = max(abs(float(self.low[0]) - self.center), abs(float(self.high[0]) - self.center))
+            box_lo = np.array([self.center - u_half - _DRAWN, float(self.low[1]) - _DRAWN], dtype=np.float64)
+            box_hi = np.array([self.center + u_half + _DRAWN, float(self.high[1]) + _DRAWN], dtype=np.float64)
+        else:
+            box_lo = self.low - _DRAWN
+            box_hi = self.high + _DRAWN
+        picture, scale = _front_drawing(self.elements, box_lo, box_hi, _DRAWN, _DRAWN_MOST)
         color = np.zeros((size[0] * size[1], _RGBA_CHANNELS), dtype=np.float32)
-        left = self.points[corners[own]][..., 0].mean(axis=1) > 0
-        sides = [own[side] for side in (left, ~left) if side.any()]
+        tri_uv = self._project_uv(self.points[corners[own]].mean(axis=1))[0]
+        positive = tri_uv[:, 0] > self.center
+        sides = [own[side] for side in (positive, ~positive) if side.any()]
         covered = [baked(tris, 0)[:, 4] > 0 for tris in sides]
         for tris, inside in zip(sides, covered, strict=True):
             # Past the edge of an island, but not into the next one.
             texels = baked(tris, _BLEED)
             rows = np.flatnonzero((texels[:, 4] > 0) & (inside | ~taken) & (texels[:, 3] > _FACING[0]))
-            found = self._seen(texels[rows], picture, scale)
+            found = self._seen(texels[rows], picture, scale, (box_lo, box_hi))
             stronger = found[:, _RGB_CHANNELS] > color[rows, _RGB_CHANNELS]
             color[rows[stronger]] = found[stronger]
         both = float(np.logical_and.reduce(covered).sum()) if len(covered) > 1 else 0.0
         return color, both > _SHARED * min(float(one.sum()) for one in covered)
 
-    def _seen(self, texels: NDArray[np.float32], picture: NDArray[np.uint8], scale: float) -> NDArray[np.float32]:
+    def _seen(
+        self,
+        texels: NDArray[np.float32],
+        picture: NDArray[np.uint8],
+        scale: float,
+        box: tuple[NDArray[np.float64], NDArray[np.float64]],
+    ) -> NDArray[np.float32]:
+        box_lo, box_hi = box
         place = texels[:, :3].astype(np.float64)
-        across = np.abs(place[:, 0]) if self.mirror else place[:, 0]
-        at = np.c_[across - (self.low[0] - _DRAWN), self.high[1] + _DRAWN - place[:, 1]] * scale
+        uv_plane, ahead = self._project_uv(place)
+        across = (
+            self.center + self.mirror_sign * np.abs(uv_plane[:, 0] - self.center) if self.mirror else uv_plane[:, 0]
+        )
+        at = np.c_[across - box_lo[0], box_hi[1] - uv_plane[:, 1]] * scale
         color = _sampled(picture, at)
+        color[~ahead] = 0
         drawn = np.flatnonzero(color[:, _RGB_CHANNELS] > 0)
-        color[drawn[np.unique(self._hits(place[drawn] + [0.0, 0.0, _CLEAR_M], 1.0)["ray"])]] = 0
+        if len(drawn):
+            color[drawn[self._occluded(place[drawn])]] = 0
         ease = np.clip((texels[:, 3] - _FACING[0]) / (_FACING[1] - _FACING[0]), 0, 1)
         return np.asarray(color * (ease * ease * (3 - 2 * ease))[:, None], dtype=np.float32)
 
@@ -629,28 +729,32 @@ def paint(  # noqa: PLR0913
     svg: str,
     base: Image | Sequence[float] | None = None,
     state: str | Mapping[str, float] | None = None,
+    camera: Data | Mapping[str, Any] | Sequence[float] | None = None,
     mirror: bool = False,
+    mirror_center: Finite | None = None,
     region: str | None = None,
     width: PositiveInt | None = None,
     height: PositiveInt | None = None,
     uv: str = "uv",
 ) -> tuple[Image, dict[str, Any]]:
-    """Paint makeup on a face as it looks from the front: eyeshadow, blush, lip colour, freckles, a tattoo.
+    """Paint SVG graphics onto a surface from any camera view: makeup, blush, lip colour, freckles, decals, tattoos.
 
-    `svg` is what goes inside an `<svg>`, drawn over the front view in metres, y up and x above 0 on the character's
-    left, as `layer_strip` takes its points: `<circle cx=".03" cy=".05" r=".008" fill="#e8605a"/>`. The grid of
-    `kata.render(..., look={"grid": True})` counts millimetres; put `<g transform="scale(.001)">` around what is
-    written in those. The result is a picture for the UVs of the geometry, for `open_pbr.base_color`: over `base`, a
-    picture or an sRGB colour, or transparent without one. The drawing goes on what faces the front and is seen from
-    there, and fades out where the surface turns away.
+    `svg` is what goes inside an `<svg>`, drawn over the `camera` view in metres, y up and horizontal coordinates
+    matching `kata.render(..., camera=camera, look={"grid": True})`: `<circle cx=".03" cy=".05" r=".008"
+    fill="#e8605a"/>`. Put `<g transform="scale(.001)">` around coordinates written in millimetres. `camera` defaults
+    to the front (`+Z`) view and accepts `[yaw, pitch]`, `[x, y, z]`, `orbit_camera(...)`, or `picture.camera`
+    (orthographic or perspective). The result is a picture for `geometry.corner[uv]`, for `open_pbr.base_color`: over
+    `base`, a picture or an sRGB colour, or transparent without one. The drawing goes on what faces and is seen from
+    the camera, and fades out where the surface turns away.
 
-    `state` paints on the geometry in one of its states: `"eye.blink"` for eyeshadow, which then lies right on the shut
-    lid and folds away with it when the eye opens, or several by weight, `{"eye.blink": 0.5}`. `mirror` draws what is on
-    the character's left on the right too. `region` keeps to one region of faces, such as `lips`. The picture is as
-    large as `base`, or 2048 pixels each way.
+    `state` paints on the geometry in one of its morph states (or a weighted mapping of states), so the drawing moves
+    with the surface when that morph changes. `mirror` reflects the drawn side across `mirror_center` (defaulting to
+    `0` when the mesh straddles `0` in the view, otherwise the mesh's horizontal centre in the view), working whether
+    the drawing is on the positive or negative side. `region` keeps to one region of faces. The picture is as large as
+    `base`, or 2048 pixels each way.
 
-    The report has `landed`, how much of the drawing is on the surface, 0 to 1, whatever the `region`. A warning says
-    when that is little.
+    The report has `landed`, how much of the drawing is on visible surface, 0 to 1, whatever the `region`. A warning
+    says when that is little.
 
     See also: `layer.layer_strip` for lines with an edge, `image_composite` to put several on one another.
 
@@ -674,16 +778,15 @@ def paint(  # noqa: PLR0913
     faces = packing.triangles(geometry)
     normals = np.asarray(native.vertex_normals(points.astype(np.float32), faces), dtype=np.float64)
     mask = _region_face_mask(geometry, region)
-    drawing = _Drawing(points, faces, normals[:, 2], _upright(svg), mirror=mirror)
+    frame = _camera_frame(camera)
+    drawing = _Drawing(points, faces, normals, _upright(svg), frame, mirror=mirror, mirror_center=mirror_center)
     landed, out = drawing.landed()
     if not landed:
-        low, high = points[:, :2].min(axis=0), points[:, :2].max(axis=0)
+        low, high = drawing.low, drawing.high
         message = (
-            f"the drawing falls on no surface that faces the front. This geometry is seen from x {low[0]:.3g} to "
-            f"{high[0]:.3g} and y {low[1]:.3g} to {high[1]:.3g} metres"
-            + (", and drawn from x 0 up with mirror" if mirror else "")
-            + '. Over an open eye there is none: draw in a state such as "eye.blink". Around what is written in '
-            'millimetres put <g transform="scale(.001)">'
+            f"the drawing falls on no surface visible in this view. This geometry spans {low[0]:.3g} to {high[0]:.3g} "
+            f"horizontally and {low[1]:.3g} to {high[1]:.3g} vertically in metres. Over an opening, paint in a closed "
+            'morph state via state=...; for coordinates in millimetres wrap in <g transform="scale(.001)">'
         )
         raise ValueError(message)
     color, shared = drawing.on(geometry, _uv_array(geometry, uv), mask, (width, height))
@@ -694,13 +797,14 @@ def paint(  # noqa: PLR0913
     report: dict[str, Any] = {"landed": round(landed, 4)}
     warnings = []
     if landed < _LANDED:
-        warnings.append(f"only {landed:.0%} of the drawing is on the surface where it is seen from the front")
+        warnings.append(f"only {landed:.0%} of the drawing lands on visible surface in this view")
     if out > _SHARED:
         warnings.append(
-            f"{out:.0%} of the drawing is at x below 0 and left out, since mirror draws the left side twice"
+            f"{out:.0%} of the drawing is on the opposite side of mirror_center={drawing.center:.3g} and left out, "
+            "since mirror copies the primary side"
         )
     if shared and not mirror:
-        warnings.append("left and right share their UVs, so what is drawn on one shows on the other too")
+        warnings.append("both sides share their UVs, so what is drawn on one shows on the other too")
     if warnings:
         report["warnings"] = warnings
     rgb = linear_to_srgb(color[seen, :_RGB_CHANNELS] / color[seen, _RGB_CHANNELS:])

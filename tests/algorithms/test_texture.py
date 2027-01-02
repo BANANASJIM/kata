@@ -754,7 +754,7 @@ def test_paint_goes_on_past_the_edge_of_an_island_and_faces_as_the_state_does() 
 def test_paint_tells_what_is_wrong_with_what_it_got() -> None:
     dot = '<circle cx="0.03" cy="0.04" r="0.005" fill="#ff0000"/>'
     for given, words in (
-        ({"svg": '<circle cx="0.3" cy="0.04" r="0.005"/>'}, "from x -0.05 to 0.05 and y 0 to 0.05 metres"),
+        ({"svg": '<circle cx="0.3" cy="0.04" r="0.005"/>'}, r"-0\.05 to 0\.05 horizontally and 0 to 0\.05 vertically"),
         ({"svg": f"<svg>{dot}</svg>"}, "inside an <svg>"),
         ({"svg": dot, "state": {"shut": 1}}, r"no state 'shut'.*'lift'"),
         ({"svg": dot, "region": "nose"}, "nose"),
@@ -771,30 +771,83 @@ def test_paint_tells_how_much_of_a_drawing_landed() -> None:
     assert report["landed"] == pytest.approx(0.2, abs=0.02)
     (warning,) = report["warnings"]
     assert warning.startswith("only 20% of the drawing")
-    # On the right side with mirror there is nothing of it, and a drawing in millimetres is far away.
-    right = '<circle cx="-0.03" cy="0.02" r="0.005"/>'
-    with pytest.raises(ValueError, match="from x 0 up with mirror"):
-        texture.paint(_panel(), svg=right, mirror=True, **wide)
+    # Drawing only on the negative side with mirror=True now mirrors cleanly onto both sides.
+    right = '<circle cx="-0.03" cy="0.02" r="0.005" fill="#ff0000"/>'
+    neg_img, neg_rep = texture.paint(_panel(), svg=right, base=[1, 1, 1], mirror=True, **wide)
+    assert neg_rep["landed"] == pytest.approx(1.0, abs=0.02)
+    assert neg_rep["warnings"] == []
+    assert _painted(neg_img, -30, 20) == _painted(neg_img, 30, 20) == [255, 0, 0, 255]
     with pytest.raises(ValueError, match=r"metres.*millimetres.*scale\(\.001\)"):
         texture.paint(_panel(), svg='<circle cx="30" cy="20" r="5"/>', **wide)
-    # Half of it on the right is told of, unless it is what mirror makes of the left.
+    # Half of it on the opposite side is told of, unless it matches the primary side.
     pair = right + right.replace('cx="-', 'cx="')
     for svg, count in ((right.replace("0.02", "0.04") + right.replace('cx="-', 'cx="'), 1), (pair, 0)):
         _, report = texture.paint(_panel(), svg=svg, mirror=True, **wide)
         assert report["landed"] == pytest.approx(1, abs=0.01)
         assert len([text for text in report.get("warnings", ()) if text.startswith("50% of the drawing")]) == count
-    # One over an opening is not beside the face.
+    # One over an opening gives a generic error without eye/face jargon.
     panel = _panel()
     middle = panel.point["position"][panel.corner["point"].reshape(-1, 4)].mean(axis=1)
     kept = np.repeat(np.linalg.norm(middle[:, :2] - [0.03, 0.02], axis=1) > 0.012, 4)
     window = Geometry.polygons(panel.point["position"], panel.corner["point"][kept], 4)
     window = window.replace(corner={"uv": panel.corner["uv"][kept]})
-    with pytest.raises(ValueError, match=r"Over an open eye there is none.*eye\.blink"):
+    with pytest.raises(ValueError, match=r"falls on no surface visible.*state="):
         texture.paint(window, svg='<circle cx="0.03" cy="0.02" r="0.005"/>', **wide)
     scaled = '<g transform="scale(.001)"><circle cx="30" cy="20" r="5"/></g>'
     one, _ = texture.paint(_panel(), svg=scaled, **wide)
     other, _ = texture.paint(_panel(), svg='<circle cx="0.03" cy="0.02" r="0.005"/>', **wide)
     assert np.abs(one.pixels.astype(int) - other.pixels).max() <= 1
+
+
+def test_paint_camera_views_and_shifted_mirror() -> None:
+    red, white = [255, 0, 0, 255], [255, 255, 255, 255]
+    # 1. Back-facing panel (-Z normal): front view fails, back camera=[180, 0] and orbit_camera succeed.
+    panel = _panel()
+    back_corners = panel.corner["point"].reshape(-1, 4)[:, ::-1].reshape(-1)
+    back_uv = panel.corner["uv"].reshape(-1, 4, 2)[:, ::-1, :].reshape(-1, 2)
+    back_panel = Geometry.polygons(panel.point["position"], back_corners, 4).replace(corner={"uv": back_uv})
+    # In back view ([180, 0]), right = -X, so x = -0.03 maps to horizontal view coordinate u = +0.03.
+    spot = '<circle cx="0.03" cy="0.04" r="0.005" fill="#ff0000"/>'
+    img_back, rep_back = texture.paint(back_panel, svg=spot, camera=[180, 0], base=[1, 1, 1], width=200, height=100)
+    assert rep_back["landed"] == pytest.approx(1.0, abs=0.02)
+    assert _painted(img_back, -30, 40) == red
+    assert _painted(img_back, 30, 40) == white
+
+    # 2. Perspective orbit_camera from behind matches the same look_at plane coordinates.
+    persp_cam = kata.orbit_camera([0.0, 0.025, 0.0], azimuth_deg=180.0, distance_m=0.5, fov_deg=35.0)
+    img_persp, rep_persp = texture.paint(back_panel, svg=spot, camera=persp_cam, base=[1, 1, 1], width=200, height=100)
+    assert rep_persp["landed"] == pytest.approx(1.0, abs=0.02)
+    assert _painted(img_persp, -30, 40) == red
+    assert _painted(img_persp, 30, 40) == white
+
+    # 3. Side-facing panel (+X normal): camera=[90, 0] paints on it cleanly.
+    pos_x = np.column_stack(
+        [np.zeros(len(panel.point["position"])), panel.point["position"][:, 1], -panel.point["position"][:, 0]]
+    ).astype(np.float32)
+    side_panel = panel.replace(point={"position": pos_x})
+    img_side, rep_side = texture.paint(side_panel, svg=spot, camera=[90, 0], base=[1, 1, 1], width=200, height=100)
+    assert rep_side["landed"] == pytest.approx(1.0, abs=0.02)
+    assert _painted(img_side, 30, 40) == red
+
+    # 4. Mesh shifted far off x=0 (x in [99.95, 100.05]): mirror=True auto-centers around x=100 and mirrors both halves.
+    shifted = panel.replace(point={"position": panel.point["position"] + np.array([100.0, 0.0, 0.0], dtype=np.float32)})
+    shift_dot = '<circle cx="100.03" cy="0.04" r="0.005" fill="#ff0000"/>'
+    img_shift, rep_shift = texture.paint(shifted, svg=shift_dot, mirror=True, base=[1, 1, 1], width=200, height=100)
+    assert rep_shift["landed"] == pytest.approx(1.0, abs=0.02)
+    assert _painted(img_shift, 30, 40) == _painted(img_shift, -30, 40) == red
+
+    # 5. Explicit mirror_center reflects across that chosen plane.
+    img_mc, _ = texture.paint(
+        panel,
+        svg='<circle cx="0.03" cy="0.04" r="0.005" fill="#ff0000"/>',
+        mirror=True,
+        mirror_center=0.01,
+        base=[1, 1, 1],
+        width=200,
+        height=100,
+    )
+    assert _painted(img_mc, 30, 40) == _painted(img_mc, -10, 40) == red
+    assert _painted(img_mc, -30, 40) == white
 
 
 def test_paint_on_sides_that_share_their_uvs() -> None:

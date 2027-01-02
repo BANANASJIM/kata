@@ -567,6 +567,7 @@
   "lip colour": ["texture.paint", "layer.layer_strip"],
   "makeup": ["texture.paint", "layer.layer_strip"],
   "paint blush and lipstick": ["texture.paint"],
+  "paint a decal on the back of a jacket": ["texture.paint"],
   "black lines at uv seams, add padding": ["texture.uv_bleed"],
   "are my uvs overlapping": ["texture.uv_inspect"],
   "black and white image of the sleeve's texture area": ["texture.uv_mask"],
