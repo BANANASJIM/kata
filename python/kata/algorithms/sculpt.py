@@ -18,6 +18,7 @@ from kata.kernels.mesh.topology import welded_maximum
 
 _CURVE_NDIM = 2
 _CURVE_MIN_POINTS = 2
+_CURVE_NAME_PREVIEW = 12
 _POINT_DIM = 3
 
 
@@ -506,10 +507,17 @@ def _stroke_line(curve: ArrayLike | Data | Geometry, name: str | None, *, closed
             raise ValueError(message)
         return curve, closed
     curves = curve_schema.named_curves(curve)
-    if name is None and len(curves) == 1:
-        name = next(iter(curves))
+    names = sorted(curves)
+    if name is None and len(names) == 1:
+        name = names[0]
     if name is None or name not in curves:
-        message = f"choose curve_name from {sorted(curves)}, got {name!r}"
+        shown = ", ".join(repr(item) for item in names[:_CURVE_NAME_PREVIEW])
+        more = f", ... ({len(names)} total)" if len(names) > _CURVE_NAME_PREVIEW else ""
+        if name is None:
+            message = f"curve_name is required when curve has {len(names)} curves; available: [{shown}{more}]"
+        else:
+            hint = selection.did_you_mean(name, names)
+            message = f"unknown curve_name {name!r}; available: [{shown}{more}]{hint}"
         raise ValueError(message)
     spec = curves[name]
     if "points" in spec:

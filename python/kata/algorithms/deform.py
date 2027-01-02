@@ -2,14 +2,27 @@
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Any, Literal, Required, TypedDict
+from typing import Annotated, Any, Literal, NotRequired, Required, TypedDict
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
-from kata.core.arguments import ABOVE_ZERO, Finite, NonNegative, NonNegativeInt, Positive, Range, UnitInterval, real
+from kata.core.arguments import (
+    ABOVE_ZERO,
+    EulerTurn,
+    Finite,
+    Length,
+    NonNegative,
+    NonNegativeInt,
+    Positive,
+    Range,
+    Turn,
+    UnitInterval,
+    Vec3,
+    real,
+)
 from kata.core.value import Data, Geometry, Skeleton, require_geometry
 from kata.geometry import move
 from kata.kernels import native
@@ -23,6 +36,7 @@ MIX_SUM_TOL = 1e-4
 UNIT_EPS = 1e-12
 CAGE_DRIFT_TOL_M = 1e-5
 RIGID_ROTATION_TOL = 1e-6
+_PAIR_LEN = 2
 
 
 def _within(path: str, prefix: str) -> bool:
@@ -129,6 +143,13 @@ def _joint_world(
     return np.asarray(worlds[skeleton.names.index(target)], dtype=np.float64)
 
 
+def _ref_pair(raw: Any, key: str, second: str) -> tuple[str, str]:
+    if isinstance(raw, str | bytes | bytearray) or not isinstance(raw, Sequence) or len(raw) != _PAIR_LEN:
+        message = f"at[{key!r}] must be [ref, {second}], got {raw!r}"
+        raise ValueError(message)
+    return str(raw[0]), str(raw[1])
+
+
 def _locate(
     spec: Mapping[str, Any],
     refs: Mapping[str, Geometry | Skeleton],
@@ -145,7 +166,7 @@ def _locate(
             raise ValueError(message)
         return np.asarray(geom.point["position"][used].astype(np.float64).mean(axis=0))
     if "region" in spec:
-        ref_name, region = spec["region"]
+        ref_name, region = _ref_pair(spec["region"], "region", "region")
         geom = _geometry_ref(refs, ref_name)
         tris = packing.triangles(geom)[selection.region_triangles(geom, region)]
         used = np.unique(tris.ravel())
@@ -154,7 +175,7 @@ def _locate(
             raise ValueError(message)
         return np.asarray(geom.point["position"][used].astype(np.float64).mean(axis=0))
     if "landmark" in spec:
-        ref_name, name = spec["landmark"]
+        ref_name, name = _ref_pair(spec["landmark"], "landmark", "name")
         return np.asarray(np.mean(_landmark_points(_geometry_ref(refs, ref_name), name), axis=0))
     if "joint" in spec:
         return np.asarray(_joint_world(spec["joint"], refs, bones, cache)[:3, 3])
@@ -206,7 +227,7 @@ def _scale_term(term: Mapping[str, Any], value: float) -> dict[str, Any]:
     if "move" in scaled:
         scaled["move"] = [float(v) * value for v in scaled["move"]]
     if "scale" in scaled:
-        scaled["scale"] = [float(v) * value for v in scaled["scale"]]
+        scaled["scale"] = [1.0 + (float(v) - 1.0) * value for v in scaled["scale"]]
     if scaled.get("turn") is not None:
         scaled["turn"] = {key: part if key == "axis" else float(part) * value for key, part in scaled["turn"].items()}
     return scaled
@@ -263,7 +284,7 @@ def _resolve_term(
     pivot_local = np.asarray(spec.get("pivot", [0.0, 0.0, 0.0]), dtype=np.float64)
     pivot = origin + pivot_local @ space
     shift = [float(v) for v in spec.get("move", [0.0, 0.0, 0.0])]
-    scale = [float(v) + 1.0 for v in spec.get("scale", [0.0, 0.0, 0.0])]
+    scale = [float(v) for v in spec.get("scale", [1.0, 1.0, 1.0])]
     seeds = spec.get("seeds")
     if seeds is None and isinstance(spec["at"], Mapping) and "region" in spec["at"]:
         seeds = list(spec["at"]["region"])
@@ -304,12 +325,116 @@ def _resolve_terms(
     return resolved
 
 
+class FoldPolicy(TypedDict):
+    """Thresholds for reporting inverted or squashed triangles in deformation steps."""
+
+    min_area_ratio: Finite
+    squashed: Finite
+
+
+class FieldPoint(TypedDict, total=False):
+    """Anchor point for a `deform_field` term. Give one key:
+
+    - `point`: fixed world `[x, y, z]` in metres.
+    - `center`: name of a geometry passed in `**refs` for its vertex centroid.
+    - `region`: `[ref_name, region_name]` for the centroid of a face region on that geometry.
+    - `landmark`: `[ref_name, landmark_name]` for a landmark or numbered landmark prefix on that geometry.
+    - `joint`: joint name on the passed skeleton (mapped through `bones`).
+    - `mix`: list of `[point_spec, weight]` pairs whose weights sum to 1.
+    """
+
+    point: Sequence[float]
+    center: str
+    region: Sequence[str]
+    landmark: Sequence[str]
+    joint: str
+    mix: Sequence[tuple["FieldPoint", float]]
+
+
+FieldAlong = TypedDict(
+    "FieldAlong",
+    {
+        "from": FieldPoint,
+        "to": FieldPoint,
+        "up": NotRequired[Sequence[float]],
+    },
+)
+FieldAlong.__doc__ = (
+    "Orthonormal frame whose +X axis runs from `from` to `to`, with optional `up` hint (default `[0, 1, 0]`)."
+)
+
+
+class FieldFrame(TypedDict, total=False):
+    """Local coordinate frame for a `deform_field` term. Give one key (`joint`, `along`, or `axes`)."""
+
+    joint: str
+    along: FieldAlong
+    axes: Sequence[Sequence[float]]
+
+
+class FieldTerm(TypedDict, total=False):
+    """One handle in `deform_field(terms=...)` or inside a `FieldControl`.
+
+    - `at`: handle anchor (`FieldPoint`).
+    - `extent`: reach in metres (`> 0`), or `[point_a, point_b]` whose distance sets it.
+    - `falloff`: dimensionless `[full, none]` multiples of `extent` (`0 <= full < none`, e.g. `[0.5, 1.0]`).
+    - `frame` / `space`: local axes (`"world"` or `FieldFrame`) for falloff shape and transform (`space` defaults
+      to `frame`).
+    - `shape`: per-axis multipliers on `extent` for ellipsoidal reach (default `[1, 1, 1]`).
+    - `pivot`: pivot offset from `at` in `space` metres (default `[0, 0, 0]`).
+    - `move`: translation in `space` metres (default `[0, 0, 0]`).
+    - `scale`: per-axis multipliers about `pivot` (`[1, 1, 1]` leaves size unchanged; default `[1, 1, 1]`).
+    - `turn`: rotation in degrees about `pivot` (`Turn` or `EulerTurn`).
+    - `mirror`: mirror this term across `X=0` (default `False`).
+    - `group`: terms sharing a group name blend smoothly instead of summing.
+    - `parts`: restrict this term to part paths matching these prefixes.
+    - `geodesic`: measure falloff along the surface (`True` for all parts, or list of part prefixes).
+    - `seeds`: face region name or `[part, region]` seeding geodesic distance.
+    """
+
+    at: Required[FieldPoint]
+    extent: Required[float | Sequence[FieldPoint]]
+    falloff: Required[Annotated[Sequence[NonNegative], Length(2)]]
+    frame: Literal["world"] | FieldFrame | None
+    space: Literal["world"] | FieldFrame | None
+    shape: Vec3
+    pivot: Vec3
+    move: Vec3
+    scale: Vec3
+    turn: Turn | EulerTurn | None
+    mirror: bool
+    group: str
+    parts: Sequence[str] | None
+    geodesic: bool | Sequence[str]
+    seeds: str | Sequence[str] | None
+
+
+class FieldControl(TypedDict, total=False):
+    """One named control inside `deform_field(control_set=...)`."""
+
+    terms: Required[Sequence[FieldTerm]]
+    range: Required[Annotated[Sequence[Finite], Length(2)]]
+    unit: Required[str]
+    help: str
+    joints: Sequence[str] | None
+    changes: Sequence[str]
+
+
+class FieldControlSet(TypedDict, total=False):
+    """Control catalog and default fold/gap policies for `deform_field(control_set=...)`."""
+
+    controls: Required[Mapping[str, FieldControl]]
+    folds: FoldPolicy
+    gap: NonNegative
+    tolerance: NonNegative
+
+
 @register(id="deform_field")
 def deform_field(  # noqa: PLR0913
     *,
-    terms: Sequence[Mapping[str, Any]] = (),
+    terms: Sequence[FieldTerm | Mapping[str, Any]] = (),
     controls: Mapping[str, Finite] | None = None,
-    control_set: Mapping[str, Any] | None = None,
+    control_set: FieldControlSet | Mapping[str, Any] | None = None,
     bones: Mapping[str, str] | None = None,
     parts: Sequence[str] | None = None,
     joints: Sequence[str] | None = None,
@@ -322,6 +447,12 @@ def deform_field(  # noqa: PLR0913
     Pass any referenced geometries or skeletons as keyword inputs (`At` the pre-deform step when sharing
     one field across connected parts) so every part sees the same anchors and revising this single step
     recomputes them together. `controls` requires an explicit `control_set`.
+
+    Each term defines a handle at `at` with reach `extent * shape` (in metres):
+    - `falloff` is `[full, none]` in dimensionless multiples of `extent` (`0 <= full < none`, e.g. `[0.5, 1.0]`
+      gives full effect inside `0.5 * extent` and tapers smoothly to zero at `1.0 * extent`).
+    - `move` shifts in metres, `scale` multiplies about `pivot` (`[1, 1, 1]` leaves size unchanged; in a
+      `control_set`, a control value `v` blends linearly as `1 + (s - 1) * v`), and `turn` rotates in degrees.
 
     >>> term = {"at": {"point": [0, 0, 0]}, "extent": 1.0, "falloff": [0.5, 1.0], "move": [1, 0, 0]}
     >>> f, _ = deform_field(terms=[term])
@@ -428,11 +559,6 @@ def _rigid_faces(geometry: Geometry, *, rigid: bool, rigid_region: str | None) -
     return None
 
 
-class FoldPolicy(TypedDict):
-    min_area_ratio: Finite
-    squashed: Finite
-
-
 def _folds_dict(folds: FoldPolicy | None, field: Data | None = None) -> dict[str, float] | None:
     chosen: Mapping[str, Any] | None = (
         folds if folds is not None else (None if field is None else field.value.get("folds"))
@@ -460,10 +586,19 @@ def deform(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Bend or reshape a mesh by a field from `deform_field`. Normals, morphs and the rest shape come along.
 
+    Evaluates each handle term in `field` on `geometry`:
+    - `geodesic=True` measures falloff along the surface rather than Euclidean distance (optionally seeded at the
+      face region `seeds`).
+    - `rigid=True` fits a single similarity transform to the whole mesh; `rigid_region` fits a similarity transform
+      to one face region while deforming the rest softly.
+    - `part` filters terms that restrict `parts` or `geodesic` by part prefix.
+    - `folds` overrides `FoldPolicy` fold reporting thresholds, and `gap` sets the contact-closure distance in metres
+      for morph unclosed checks.
+
     >>> from kata.algorithms.deform import deform_field
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
-    >>> term = {"at": {"point": [0, 0, 0]}, "extent": 2.0, "falloff": [1.0, 2.0], "move": [0, 0, 0.5]}
+    >>> term = {"at": {"point": [0, 0, 0]}, "extent": 2.0, "falloff": [0.5, 1.0], "move": [0, 0, 0.5]}
     >>> f, _ = deform_field(terms=[term])
     >>> out, _ = deform(g, f)
     >>> out.point["position"][0].tolist()
@@ -507,7 +642,7 @@ def deform_residual(  # noqa: PLR0913
     >>> from kata.algorithms.deform import deform_field
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
-    >>> term = {"at": {"point": [0, 0, 0]}, "extent": 2.0, "falloff": [1.0, 2.0], "move": [0, 0, 1.0]}
+    >>> term = {"at": {"point": [0, 0, 0]}, "extent": 2.0, "falloff": [0.5, 1.0], "move": [0, 0, 1.0]}
     >>> f, _ = deform_field(terms=[term])
     >>> followed = g.replace(point={"position": g.point["position"] + [0, 0, 0.4]})
     >>> out, _ = deform_residual(followed, g, followed, f)
@@ -1736,6 +1871,31 @@ def _resolve_feature_edges(
     return np.array([[point_ids[u], point_ids[v]] for u, v in ordered], dtype=np.uint64)
 
 
+class PlaneSlideSpec(TypedDict):
+    """Slide selected vertices along a plane `[origin, normal]` (e.g. `[[0, 0, 0], [1, 0, 0]]` for `X=0`)."""
+
+    ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector
+    plane: Sequence[Sequence[float]] | NDArray[Any]
+
+
+class CurveSlideSpec(TypedDict, total=False):
+    """Slide selected vertices along a 3D polyline `[[x, y, z], ...]`, optionally `closed=True`."""
+
+    ids: Required[str | Sequence[int] | NDArray[np.uint64] | selection.Selector]
+    curve: Required[Sequence[Sequence[float]] | NDArray[Any]]
+    closed: bool
+
+
+class TargetRegionSlideSpec(TypedDict):
+    """Slide selected vertices along an unbranched edge chain or loop in `target.edge['region/<name>']`."""
+
+    ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector
+    target_region: str
+
+
+type SlideConstraint = PlaneSlideSpec | CurveSlideSpec | TargetRegionSlideSpec
+
+
 @register(id="surface_relax", point_sources=points_from("geometry"))
 def surface_relax(  # noqa: PLR0913
     geometry: Geometry,
@@ -1748,7 +1908,7 @@ def surface_relax(  # noqa: PLR0913
     mirror: bool = False,
     max_aspect: Annotated[float, Range(ge=1)] = 3.5,
     fixed: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
-    slides: Sequence[Mapping[str, Any]] | None = None,
+    slides: Sequence[SlideConstraint | Mapping[str, Any]] | None = None,
     preserve_creases: bool = False,
     preserve_seams: bool = False,
     feature_edges: str | Sequence[Sequence[int]] | NDArray[Any] | None = None,
