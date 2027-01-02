@@ -667,7 +667,7 @@ def test_spec_handles_recursive_generic_and_external_type_aliases() -> None:
     with pytest.raises(TypeError, match=r"curves\['a'\]"):
         surface.surface_loft({"a": 3}, ["a", "b"], columns=[0.0, 0.5], rows=[0.0, 1.0])
     with pytest.raises(TypeError, match=r"curves\['rail'\]"):
-        surface.surface_sweep({"rail": 3}, "rail", ["a"], columns=[0.0, 1.0], rows=[0.0, 1.0])
+        surface.surface_sweep({"rail": 3}, "rail", "a", across=[1, 0, 0], columns=[0.0, 1.0], rows=[0.0, 1.0])
     for bad in (3.5, object()):
         with pytest.raises(TypeError, match=r"parameter 'at' of 'subd_measure'"):
             surface.subd_measure(quad, at=bad)  # type: ignore[arg-type]
