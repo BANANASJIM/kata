@@ -66,7 +66,8 @@ def test_every_groove_on_a_ball_goes_inward(ridge_m: float) -> None:
 
     def line(turn: float, lift: float = 0) -> list[list[float]]:
         across = np.cos(heights)
-        return ((0.1 + lift) * np.stack([across * np.sin(turn), np.sin(heights), across * np.cos(turn)], 1)).tolist()
+        places = np.stack([across * np.sin(turn), np.sin(heights), across * np.cos(turn)], 1)
+        return [[float(x) for x in place] for place in (0.1 + lift) * places]
 
     guides: dict[str, Any] = {}
     for i in range(6):
