@@ -319,7 +319,7 @@ def test_a_name_takes_one_value_for_all_its_points() -> None:
         topo.roll_in(tube, vertices="rim", offsets=[rising])
     share = {"ids": "ring", "weights": 0.5, "mirror_share": np.linspace(0, 1, N)}
     with pytest.raises(ValueError, match="does not say in which order"):
-        sculpt.sculpt(tube, brush={"kind": "inflate", "amount_m": 0.1}, weights=share)
+        sculpt.sculpt(tube, brush={"inflate": 0.1}, weights=share)
     with pytest.raises(ValueError, match="does not say in which order"):
         shape.offset(tube, ids="ring", delta=up, world=rising)
     with pytest.raises(ValueError, match="does not say in which order"):
