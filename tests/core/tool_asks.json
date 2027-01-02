@@ -576,6 +576,8 @@
   "body, face and clothes on one texture sheet": ["texture.uv_pack_atlas"],
   "one shared texture atlas for all parts": ["texture.uv_pack_atlas"],
   "planar project uvs from the front": ["texture.uv_project"],
+  "cylindrical project uvs around the arm axis": ["texture.uv_project"],
+  "sample scalp uv at each hair root": ["texture.uv_sample_roots"],
   "straighten the hair strip uvs": ["texture.uv_rectify"],
   "uv layout image to paint over": ["texture.uv_template"],
   "uv layout picture to paint over": ["texture.uv_template"],

@@ -538,8 +538,9 @@ Images and UVs: unwrap, pack, bake maps, paint, ramps, masks, noise. Import via 
 | `uv_mask` | step | Make a black and white mask of the UV islands, or of the texture area of one face region. | `width: int >= 1`, `height: int >= 1` |
 | `uv_pack` | step | Arrange the UV islands of a mesh in the texture square without overlap. | `region_weights: Mapping[str, float] > 0 \| None`, `margin: float [0, 0.25)`, `rotation: Literal['none', 'cardinal', 'free']`, `align: Literal['upright_y', 'min_bbox', 'keep']`, `target_texel_density: float > 0 \| None`, `grid_size: int [64, 2048]`, `stack_offset_u: float integer-valued` |
 | `uv_pack_atlas` | step | Put several parts, such as body, face and clothes, on one texture: pack their UVs into a shared atlas. | `margin: float [0, 0.25)`, `rotation: Literal['none', 'cardinal', 'free']`, `stack_offset_u: float integer-valued`, `grid_size: int [64, 2048]` |
-| `uv_project` | step | Make simple UVs by projecting from the front or round a cylinder. For curves: take the UV at each hair root. | `mode: Literal['frontal_ortho', 'cylindrical', 'surface_root']` |
+| `uv_project` | step | Make simple UVs by orthographic projection from any camera angle or cylindrical projection around any axis. | `mode: Literal['ortho', 'cylindrical']` |
 | `uv_rectify` | step | Straighten the UVs of a curved strip, such as a strap or a lock of hair, into a rectangle. | `axis: Literal['longest', '3d_y', 'edge_loop']`, `spacing: Literal['arc_length', 'uniform']` |
+| `uv_sample_roots` | step | Sample a surface's UV at each curve root and write `point["curve_root_uv"]` for hair or strand shading. | — |
 | `uv_template` | query | Draw the UV layout as an image, to paint over or to look at. | `width: int >= 1`, `height: int >= 1` |
 | `uv_unwrap` | step | Unwrap a mesh: cut it at the seams and lay it flat as UVs, packed in the texture square. | `method: Literal['slim', 'bff', 'lscm', 'cylindrical']`, `margin: float [0, 0.25)`, `rotation: Optional[Literal['none', 'cardinal', 'free']]`, `align: Literal['upright_y', 'min_bbox', 'keep']`, `iterations: int >= 0`, `grid_size: int [64, 2048]`, `uv_bounds: Sequence[float] finite \| None` |
 

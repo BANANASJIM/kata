@@ -60,7 +60,7 @@ def _frontal(cage, part, chart):
     around the silhouette and openings. A raw projection folds the nose,
     lids and lips and stacks the back of the head on the face.
     """
-    projected, _ = uv_project(cage, mode="frontal_ortho", uv="uv1")
+    projected, _ = uv_project(cage, mode="ortho", uv="uv1")
     points = np.asarray(cage.point["position"], float)
     p = np.zeros((len(points), 2))
     p[cage.corner["point"]] = projected.corner["uv1"]

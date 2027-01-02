@@ -26,8 +26,9 @@ from kata.core.arguments import (
     real,
     reals,
 )
-from kata.core.value import Geometry, Image
+from kata.core.value import Data, Geometry, Image
 from kata.geometry import transfer
+from kata.kernels import camera as camera_kernel
 from kata.kernels import native
 from kata.kernels import uv as uv_kernels
 from kata.kernels.color import linear_to_srgb, srgb_to_linear
@@ -1588,9 +1589,15 @@ def uv_rectify(  # noqa: PLR0913
     return _replace_uv(geometry, {uv: uvs_out}), report
 
 
+def _camera_frame(camera: Data | Mapping[str, Any] | Sequence[float] | None) -> camera_kernel.ViewFrame:
+    raw = camera.to_plain() if isinstance(camera, Data) else camera
+    return camera_kernel.view_frame(raw)
+
+
 def _project_bounds(
     geometry: Geometry,
     bounds_from: Geometry | Sequence[Geometry] | None,
+    basis: NDArray[np.float64],
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     sources = (
         [geometry]
@@ -1607,7 +1614,7 @@ def _project_bounds(
             raise TypeError(message)
         pos = np.asarray(item.point["position"], dtype=np.float64)
         if len(pos) > 0:
-            arrays.append(pos)
+            arrays.append(pos @ basis.T)
     if not arrays:
         message = "cannot compute projection bounds from empty geometry"
         raise ValueError(message)
@@ -1662,17 +1669,43 @@ def _curve_root_assignments(n_points: int, edge_points: NDArray[np.int64] | None
     return roots, owner
 
 
-def _project_surface_root(geometry: Geometry, source_surface: Geometry | None) -> tuple[Geometry, dict[str, Any]]:
-    if source_surface is None:
-        message = "uv_project(mode='surface_root') requires source_surface"
-        raise ValueError(message)
+@register(id="uv_sample_roots", point_sources=points_from("geometry"))
+def uv_sample_roots(
+    geometry: Geometry,
+    source_surface: Geometry,
+    *,
+    uv: str = "uv",
+) -> tuple[Geometry, dict[str, Any]]:
+    """Sample a surface's UV at each curve root and write `point["curve_root_uv"]` for hair or strand shading.
+
+    For edge-curve or point geometry and a polygonal `source_surface`, locates the nearest surface triangle at each
+    curve root, interpolates `source_surface.corner[uv]` barycentrically, and propagates that UV to every point of the
+    curve in `point["curve_root_uv"]`.
+
+    >>> import numpy as np
+    >>> from kata.core.value import Geometry
+    >>> surf = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], [0, 1, 2, 3], 4
+    ... ).replace(corner={"uv": [[0, 0], [1, 0], [1, 1], [0, 1]]})
+    >>> curves = Geometry(
+    ...     point={
+    ...         "id": np.arange(2, dtype=np.uint64),
+    ...         "position": np.array([[0.25, 0, 0.5], [0.25, 0.3, 0.5]], dtype=np.float32),
+    ...     },
+    ...     edge={"point": np.array([[0, 1]], dtype=np.uint32)},
+    ... )
+    >>> out, report = uv_sample_roots(curves, surf)
+    >>> report["curves"], out.point["curve_root_uv"][0].round(2).tolist()
+    (1, [0.25, 0.5])
+    """
+    _check_uv_name(uv)
     if not isinstance(source_surface, Geometry):
         message = f"source_surface must be a Geometry, got {type(source_surface).__name__}"
         raise TypeError(message)
     if len(source_surface.face.get("size", ())) == 0:
         message = "source_surface has no faces"
         raise ValueError(message)
-    surf_uv = _uv_array(source_surface, "uv")
+    surf_uv = _uv_array(source_surface, uv)
     positions = np.asarray(geometry.point["position"], dtype=np.float32)
     edge_pts = (
         np.asarray(geometry.edge["point"], dtype=np.int64).reshape(-1, _UV_COMPONENTS)
@@ -1683,7 +1716,7 @@ def _project_surface_root(geometry: Geometry, source_surface: Geometry | None) -
     if not roots:
         empty = np.empty((0, _UV_COMPONENTS), dtype=np.float32)
         return geometry.replace(point={"curve_root_uv": empty}), {
-            "mode": "surface_root",
+            "uv": uv,
             "attribute": "curve_root_uv",
             "curves": 0,
             "points": 0,
@@ -1709,13 +1742,29 @@ def _project_surface_root(geometry: Geometry, source_surface: Geometry | None) -
     point_uvs = root_uvs[owner]
     dists = np.asarray(hits["distance"], dtype=np.float64)
     return geometry.replace(point={"curve_root_uv": point_uvs}), {
-        "mode": "surface_root",
+        "uv": uv,
         "attribute": "curve_root_uv",
         "curves": len(roots),
         "points": len(positions),
         "max_root_distance_m": float(dists.max()),
         "mean_root_distance_m": float(dists.mean()),
     }
+
+
+_AXIS_PARALLEL_DOT = 0.99
+
+
+def _cylindrical_basis(axis_vec: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Right-handed basis `[right, axis, forward]` whose seam lies along `-forward`."""
+    ref = (
+        np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        if abs(float(axis_vec[2])) < _AXIS_PARALLEL_DOT
+        else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    )
+    forward = ref - float(np.dot(ref, axis_vec)) * axis_vec
+    forward /= float(np.linalg.norm(forward))
+    right = np.cross(axis_vec, forward)
+    return np.stack((right, axis_vec, forward))
 
 
 def _unwrap_cylindrical_seam(corner_uv: NDArray[np.float32], sizes: NDArray[Any]) -> NDArray[np.float32]:
@@ -1731,51 +1780,55 @@ def _unwrap_cylindrical_seam(corner_uv: NDArray[np.float32], sizes: NDArray[Any]
 
 
 @register(id="uv_project", point_sources=points_from("geometry"))
-def uv_project(
+def uv_project(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    mode: Literal["frontal_ortho", "cylindrical", "surface_root"] = "frontal_ortho",
-    uv: str = "uv1",
+    mode: Literal["ortho", "cylindrical"] = "ortho",
+    uv: str = "uv",
+    axis: Sequence[float] | str | None = None,
+    camera: Data | Mapping[str, Any] | Sequence[float] | None = None,
     bounds_from: Geometry | Sequence[Geometry] | None = None,
-    source_surface: Geometry | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Make simple UVs by projecting from the front or round a cylinder. For curves: take the UV at each hair root.
+    """Make simple UVs by orthographic projection from any camera angle or cylindrical projection around any axis.
 
-    Project deterministic coordinates onto `corner[uv]` or sample `point["curve_root_uv"]` from a surface.
+    Project deterministic coordinates onto `corner[uv]`.
 
     Modes:
-    - `"frontal_ortho"`: seam-free orthographic front projection (`corr(X, U) = +1`, `corr(Y, V) = -1`), optionally
-      sharing global bounding box from `bounds_from`.
-    - `"cylindrical"`: cylindrical projection around `+Y` (`+Y -> -V`, canonical top-left V-down) with seam-aware
-      polygon wrap correction.
-    - `"surface_root"`: for edge-curve or point geometry + `source_surface`, sample the nearest surface triangle's
-      `corner["uv"]` at each curve root and write `point["curve_root_uv"]`.
+    - `"ortho"`: seam-free orthographic projection from `camera` (front `+Z` by default, or `[yaw, pitch]`,
+      `[x, y, z]`, `orbit_camera(...)`, or `picture.camera`), optionally sharing global bounds from `bounds_from`.
+    - `"cylindrical"`: cylindrical projection around `axis` (`"+y"` by default, or `"+x"`, `"-x"`, `"+z"`,
+      `"principal"`, or a nonzero `[x, y, z]` vector mapped to `-V`) with seam-aware polygon wrap correction.
+
+    For sampling surface UVs at curve roots (such as hair guides), use `texture.uv_sample_roots`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 2, 0], [0, 2, 0]], [0, 1, 2, 3], 4)
     >>> proj, report = uv_project(g)
-    >>> report["mode"], report["uv"], proj.corner["uv1"].shape
-    ('frontal_ortho', 'uv1', (4, 2))
+    >>> report["mode"], report["uv"], proj.corner["uv"].shape
+    ('ortho', 'uv', (4, 2))
     """
-    if mode == "surface_root":
-        return _project_surface_root(geometry, source_surface)
-
     _check_uv_name(uv)
     if len(geometry.face.get("size", ())) == 0 or len(geometry.corner.get("point", ())) == 0:
         message = f"uv_project(mode={mode!r}) requires polygon geometry with faces and corners"
         raise ValueError(message)
 
-    lo, hi = _project_bounds(geometry, bounds_from)
     pos = np.asarray(geometry.point["position"], dtype=np.float64)
     corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
-    if mode == "frontal_ortho":
+    if mode == "ortho":
+        if axis is not None:
+            message = "axis is only used with mode='cylindrical'; pass camera for mode='ortho'"
+            raise ValueError(message)
+        frame = _camera_frame(camera)
+        basis = frame.basis
+        lo, hi = _project_bounds(geometry, bounds_from, basis)
+        local = pos @ basis.T
         span = float(max(hi[0] - lo[0], hi[1] - lo[1], 1e-8))
-        cx = 0.5 * float(lo[0] + hi[0])
-        u = 0.5 + (pos[:, 0] - cx) / span
-        v = (float(hi[1]) - pos[:, 1]) / span
+        cu = 0.5 * float(lo[0] + hi[0])
+        u = 0.5 + (local[:, 0] - cu) / span
+        v = (float(hi[1]) - local[:, 1]) / span
         corner_uv = np.column_stack([u, v])[corner_pts].astype(np.float32)
         report: dict[str, Any] = {
-            "mode": "frontal_ortho",
+            "mode": "ortho",
             "uv": uv,
             "bounds_min": lo.tolist(),
             "bounds_max": hi.tolist(),
@@ -1783,11 +1836,18 @@ def uv_project(
         }
         return _replace_uv(geometry, {uv: corner_uv}), report
 
-    cx = 0.5 * float(lo[0] + hi[0])
-    cz = 0.5 * float(lo[2] + hi[2])
-    span_y = float(max(hi[1] - lo[1], 1e-8))
-    u = 0.5 + np.arctan2(pos[:, 0] - cx, pos[:, 2] - cz) / (2.0 * math.pi)
-    v = (float(hi[1]) - pos[:, 1]) / span_y
+    if camera is not None:
+        message = "camera is only used with mode='ortho'; pass axis for mode='cylindrical'"
+        raise ValueError(message)
+    axis_vec = uv_kernels.resolve_align_axis(pos, "+y" if axis is None else axis)
+    basis = _cylindrical_basis(axis_vec)
+    lo, hi = _project_bounds(geometry, bounds_from, basis)
+    local = pos @ basis.T
+    c_r = 0.5 * float(lo[0] + hi[0])
+    c_f = 0.5 * float(lo[2] + hi[2])
+    span_a = float(max(hi[1] - lo[1], 1e-8))
+    u = 0.5 + np.arctan2(local[:, 0] - c_r, local[:, 2] - c_f) / (2.0 * math.pi)
+    v = (float(hi[1]) - local[:, 1]) / span_a
     corner_uv = _unwrap_cylindrical_seam(
         np.column_stack([u, v])[corner_pts].astype(np.float32),
         geometry.face["size"],
@@ -1795,6 +1855,7 @@ def uv_project(
     report = {
         "mode": "cylindrical",
         "uv": uv,
+        "axis": axis_vec.tolist(),
         "bounds_min": lo.tolist(),
         "bounds_max": hi.tolist(),
     }
