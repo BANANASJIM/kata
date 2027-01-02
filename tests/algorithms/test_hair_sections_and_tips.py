@@ -51,7 +51,7 @@ def _signed_volume(geom: Geometry) -> float:
 
 def _assert_clean_uvs(geom: Geometry, label: str, *, max_stretch_l2: float = 25.0) -> None:
     for uv_set in ("uv", "uv1"):
-        stats = texture.uv_inspect(geom, uv_set=uv_set, resolution=1024)
+        stats = texture.uv_inspect(geom, uv=uv_set, resolution=1024)
         assert stats["flipped_triangles"] == 0, f"{label} {uv_set} flipped: {stats}"
         assert math.isfinite(stats["stretch_l2"])
         assert stats["stretch_l2"] < max_stretch_l2, f"{label} {uv_set} stretch={stats['stretch_l2']}"

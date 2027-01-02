@@ -165,7 +165,7 @@ def _extremes(value: object) -> Iterator[Report]:
 def _uv1_overlap(mesh: Geometry) -> float:
     """Check both UV sets for flips and return the overlapping share of UV1."""
     for uv_set in ("uv", "uv1"):
-        stats = texture.uv_inspect(mesh, uv_set=uv_set, resolution=1024)
+        stats = texture.uv_inspect(mesh, uv=uv_set, resolution=1024)
         assert stats["flipped_triangles"] == 0, uv_set
         assert np.isfinite(stats["stretch_l2"]), uv_set
     return float(stats["overlap_fraction"])

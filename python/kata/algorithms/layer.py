@@ -11,6 +11,7 @@ from kata.core import packing, selection
 from kata.core.algorithm import points_from, register
 from kata.core.arguments import AT_LEAST_ZERO, Finite, NonNegative, Positive, Range, UnitInterval, Vec3, real
 from kata.core.value import Data, Geometry
+from kata.kernels import camera as camera_kernel
 from kata.kernels import native
 from kata.kernels import stroke as stroke_kernel
 from kata.kernels.mesh import seam_topology as mesh_seam_topology
@@ -92,220 +93,147 @@ def _curves(driver: Geometry) -> dict[str, list[dict[str, Any]]]:
     return {stem: [next(rows) for _ in marks] for stem, marks in lines.items()}
 
 
-_DERIVED_COMPOUNDS: dict[str, tuple[tuple[str, float], ...]] = {
-    "mouth.open_smile": (("mouth.open", 0.5), ("mouth.smile", 0.5)),
-    "eye.half": (("eye.blink", 0.5), ("eye.blink_arc", 1.0)),
-}
-# Sample partial-blink + vertical-gaze mixes matching `eye_gaze`, resolving half-closure first so peak lift goes to arc.
-_GAZE_BLINK_WEIGHTS = (0.5, 0.25, 0.75)
-_VERTICAL_GAZE = ("eye.look_up", "eye.look_down")
 _MIN_MIX_TERMS = 2
-_MIN_TRIPLE_TERMS = 3
+_ARC_PAIR_LEN = 2
 _MAX_WARNING_STATES = 4
 _SHOWN_WARNING_STATES = 3
 
 
-def _arc_pair(first: str, second: str) -> tuple[str, str] | None:
-    """Normalize a `(blink, blink_arc)` pair in either order, or return None for non-arc pairs."""
-    for suffix in ("", ".L", ".R"):
-        pair = (f"eye.blink{suffix}", f"eye.blink_arc{suffix}")
-        if {first, second} == set(pair):
-            return pair
-    return None
+def _parse_weighted_mix(item: Mapping[object, object], index: int) -> tuple[tuple[str, float], ...]:
+    if len(item) < _MIN_MIX_TERMS:
+        message = f"co_active[{index}] mapping must name at least 2 morphs, got {item!r}"
+        raise ValueError(message)
+    weighted: list[tuple[str, float]] = []
+    for key, raw_w in sorted(item.items(), key=lambda pair: str(pair[0])):
+        if not isinstance(key, str) or not key:
+            message = f"co_active[{index}] keys must be non-empty morph names, got {key!r}"
+            raise ValueError(message)
+        w = real(raw_w, f"co_active[{index}][{key!r}]", Range(gt=0.0))
+        weighted.append((key, w))
+    return tuple(weighted)
 
 
-def _paired_blink_arc(weight: float, mode: str, states: Mapping[str, Any]) -> tuple[tuple[str, float], ...]:
-    """Expand `eye.blink_arc` only for the unsided or per-side channels where `eye.blink` also exists."""
-    if weight == 0.0:
-        return ()
-    if mode == "bilateral":
-        if "eye.blink" in states:
-            return (("eye.blink_arc", weight),) if "eye.blink_arc" in states else ()
-        return tuple(
-            (f"eye.blink_arc.{s}", weight)
-            for s in SIDES
-            if f"eye.blink.{s}" in states and f"eye.blink_arc.{s}" in states
-        )
-    if f"eye.blink.{mode}" in states:
-        return ((f"eye.blink_arc.{mode}", weight),) if f"eye.blink_arc.{mode}" in states else ()
-    if "eye.blink" in states and "eye.blink_arc" in states:
-        return (("eye.blink_arc", weight),)
-    return ()
+def _parse_name_group(item: Sequence[object], index: int) -> tuple[str, ...]:
+    if len(item) < _MIN_MIX_TERMS or not all(isinstance(name, str) and name for name in item):
+        message = f"co_active[{index}] must be a sequence of at least 2 morph names, got {item!r}"
+        raise ValueError(message)
+    names = tuple(str(name) for name in item)
+    if len(set(names)) != len(names):
+        message = f"co_active[{index}] contains duplicate morph names: {item!r}"
+        raise ValueError(message)
+    return names
 
 
-def _expand_term(expr: str, weight: float, mode: str, states: Mapping[str, Any]) -> tuple[tuple[str, float], ...]:
-    if weight == 0.0:
-        return ()
-    direct: tuple[tuple[str, float], ...] = ()
-    if mode == "bilateral":
-        if expr in states:
-            direct = ((expr, weight),)
-        else:
-            direct = tuple((f"{expr}.{s}", weight) for s in SIDES if f"{expr}.{s}" in states)
-    elif f"{expr}.{mode}" in states:
-        direct = ((f"{expr}.{mode}", weight),)
-    elif expr in states:
-        direct = ((expr, weight),)
-    if direct:
-        return direct
-    if expr == "eye.half":
-        blink = _expand_term("eye.blink", weight * 0.5, mode, states)
-        return (*blink, *_paired_blink_arc(weight, mode, states)) if blink else ()
-    if expr in _DERIVED_COMPOUNDS:
-        return tuple(
-            term
-            for sub, factor in _DERIVED_COMPOUNDS[expr]
-            for term in _expand_term(sub, weight * factor, mode, states)
-        )
-    return ()
-
-
-def _merge_terms(groups: Sequence[tuple[tuple[str, float], ...]]) -> tuple[tuple[str, float], ...]:
-    merged: dict[str, float] = {}
-    for group in groups:
-        for name, weight in group:
-            if weight > 0.0:
-                merged[name] = merged.get(name, 0.0) + weight
-    return tuple(sorted(merged.items()))
-
-
-def _compound_mixes(
-    compounds: Mapping[str, Mapping[str, float]],
-    states: Mapping[str, NDArray[np.float64]],
-    arc_sets: set[frozenset[str]],
-) -> tuple[tuple[tuple[str, float], ...], ...]:
-    mixes: list[tuple[tuple[str, float], ...]] = []
-    for name in sorted(compounds):
-        recipe = compounds[name]
-        if not recipe:
-            continue
-        for mode in ("bilateral", *SIDES):
-            groups = [
-                terms
-                for expr, weight in sorted(recipe.items())
-                if (terms := _expand_term(expr, float(weight), mode, states))
-            ]
-            if len(groups) < _MIN_MIX_TERMS:
-                continue
-            candidates = [_merge_terms(groups)]
-            if len(groups) >= _MIN_TRIPLE_TERMS:
-                candidates.extend(_merge_terms(pair) for pair in itertools.combinations(groups, 2))
-            mixes.extend(
-                cand
-                for cand in candidates
-                if len(cand) >= _MIN_MIX_TERMS and frozenset(m for m, _ in cand) not in arc_sets
-            )
-    return tuple(dict.fromkeys(mixes))
-
-
-def _blink_blend_mixes(
-    brows: Sequence[str],
-    states: Mapping[str, NDArray[np.float64]],
-) -> list[tuple[tuple[str, float], ...]]:
-    """VRM `override_blink: blend` mixes combining brow shapes with full and peak-arc blink."""
-    mixes: list[tuple[tuple[str, float], ...]] = []
-    for brow in sorted(brows):
-        for mode in ("bilateral", *SIDES):
-            blink = _expand_term("eye.blink", 1.0, mode, states)
-            brow_terms = _expand_term(brow, 1.0, mode, states)
-            if not blink or not brow_terms:
-                continue
-            mixes.append(_merge_terms((blink, brow_terms)))
-            if arc := _paired_blink_arc(1.0, mode, states):
-                half_blink = _expand_term("eye.blink", 0.5, mode, states)
-                mixes.append(_merge_terms((half_blink, arc, brow_terms)))
-    return mixes
-
-
-def _gaze_blink_mixes(states: Mapping[str, NDArray[np.float64]]) -> list[tuple[tuple[str, float], ...]]:
-    """Weighted `eye_gaze` partial-blink + vertical lid-follow mixes `(w, 4w(1-w), 1 - smoothstep(w))`."""
-    mixes: list[tuple[tuple[str, float], ...]] = []
-    for mode in ("bilateral", *SIDES):
-        if not _expand_term("eye.blink", 1.0, mode, states):
-            continue
-        for gaze in _VERTICAL_GAZE:
-            if not _expand_term(gaze, 1.0, mode, states):
-                continue
-            for w in _GAZE_BLINK_WEIGHTS:
-                groups = [
-                    _expand_term("eye.blink", w, mode, states),
-                    _expand_term(gaze, 1.0 - w * w * (3.0 - 2.0 * w), mode, states),
-                ]
-                if arc_terms := _paired_blink_arc(4.0 * w * (1.0 - w), mode, states):
-                    groups.append(arc_terms)
-                mixes.append(_merge_terms(groups))
-    return mixes
-
-
-def _overlays(
-    states: Mapping[str, NDArray[np.float64]],
-) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[tuple[str, float], ...], ...], tuple[tuple[str, str], ...]]:
-    exprs = native.protocol()["expressions"]
-    ordered = sorted(states)
-    pairs: list[tuple[str, str]] = []
-    for rule in exprs["overlays"]:
-        prefixes, exclude = tuple(rule["prefixes"]), tuple(rule["exclude"])
-        overlays = [state for state in ordered if state.startswith(prefixes)]
-        pairs.extend((state, overlay) for state in ordered if not state.startswith(exclude) for overlay in overlays)
-    arcs = [
-        (blink, arc)
-        for suffix in ("", *(f".{s}" for s in SIDES))
-        if (blink := f"eye.blink{suffix}") in states and (arc := f"eye.blink_arc{suffix}") in states
-    ]
-    arc_sets = {frozenset(pair) for pair in arcs}
-    compounds = _compound_mixes(exprs.get("compounds", {}), states, arc_sets)
-    blink_blends = _blink_blend_mixes(exprs["blink_blend"], states)
-    mixes = tuple(dict.fromkeys((*compounds, *blink_blends, *_gaze_blink_mixes(states))))
-    return tuple(dict.fromkeys(pairs)), mixes, tuple(dict.fromkeys(arcs))
-
-
-def _state_pairs(co_active: object) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]:
+def _parse_co_active(
+    co_active: object,
+) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[tuple[str, float], ...], ...]]:
+    if co_active is None:
+        return (), ()
     if isinstance(co_active, str | bytes | bytearray) or not isinstance(co_active, Sequence):
-        message = "co_active must be a sequence of pairs of morph names"
+        message = "co_active must be a sequence of morph name groups or {morph: weight} mappings"
         raise TypeError(message)
     pairs: list[tuple[str, str]] = []
-    arcs: list[tuple[str, str]] = []
-    for index, pair in enumerate(co_active):
-        match pair:
-            case [str() as first, str() as second]:
-                if arc := _arc_pair(first, second):
-                    arcs.append(arc)
-                else:
-                    pairs.append((first, second))
-            case _:
-                message = f"co_active[{index}] must be a pair of morph names, got {pair!r}"
-                raise ValueError(message)
-    return tuple(pairs), tuple(dict.fromkeys(arcs))
+    mixes: list[tuple[tuple[str, float], ...]] = []
+    for index, item in enumerate(co_active):
+        if isinstance(item, Mapping):
+            mixes.append(_parse_weighted_mix(item, index))
+        elif isinstance(item, Sequence) and not isinstance(item, str | bytes | bytearray):
+            names = _parse_name_group(item, index)
+            if len(names) == _MIN_MIX_TERMS:
+                pairs.append((names[0], names[1]))
+            else:
+                mixes.append(tuple(sorted((name, 1.0) for name in names)))
+        else:
+            message = (
+                f"co_active[{index}] must be a sequence of >=2 morph names or a {{morph: weight}} mapping, got {item!r}"
+            )
+            raise TypeError(message)
+    return tuple(dict.fromkeys(pairs)), tuple(dict.fromkeys(mixes))
+
+
+def _parse_arcs(arcs: object) -> tuple[tuple[str, str], ...]:
+    if arcs is None:
+        return ()
+    if isinstance(arcs, str | bytes | bytearray) or not isinstance(arcs, Sequence):
+        message = "arcs must be a sequence of [linear, arc] morph name pairs"
+        raise TypeError(message)
+    parsed: list[tuple[str, str]] = []
+    for index, pair in enumerate(arcs):
+        if (
+            isinstance(pair, str | bytes | bytearray)
+            or not isinstance(pair, Sequence)
+            or len(pair) != _ARC_PAIR_LEN
+            or not all(isinstance(name, str) and name for name in pair)
+            or pair[0] == pair[1]
+        ):
+            message = f"arcs[{index}] must be a pair of distinct morph names [linear, arc], got {pair!r}"
+            raise ValueError(message)
+        parsed.append((pair[0], pair[1]))
+    return tuple(dict.fromkeys(parsed))
 
 
 class _Desk:
     """Turns the strokes as written into strokes to draw, for one side."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         driver: Geometry,
         strokes: Mapping[str, Stroke],
         lift_m: float,
         spacing_m: float,
-        co_active: Sequence[tuple[str, str]] | None,
+        co_active: Sequence[Sequence[str] | Mapping[str, float]] | None,
+        *,
+        arcs: Sequence[Sequence[str]] | None = None,
+        camera: Data | Mapping[str, Any] | Sequence[float] | None = None,
+        mirror: bool = False,
+        mirror_center: float | None = None,
     ) -> None:
         self.driver, self.strokes, self.spacing = driver, strokes, spacing_m
+        if mirror_center is not None and not mirror:
+            message = "mirror_center requires mirror=True"
+            raise ValueError(message)
+        raw_cam = camera.to_plain() if isinstance(camera, Data) else camera
+        frame = camera_kernel.view_frame(raw_cam)
+        if frame.eye is not None:
+            message = (
+                "layer_strip uses orthographic view projection and does not accept a perspective camera; "
+                "pass an orthographic camera such as orbit_camera(..., height_m=...), [yaw, pitch], or [x, y, z], "
+                "or pass 3D world [x, y, z] points"
+            )
+            raise ValueError(message)
+        self.basis = frame.basis
+        self.identity_rot = bool(np.array_equal(self.basis, np.eye(3)))
+        raw_points = np.asarray(driver.point["position"], dtype=float)
+        view_points = raw_points if self.identity_rot else raw_points @ self.basis.T
+        if mirror:
+            if mirror_center is not None:
+                center = float(mirror_center)
+            elif len(view_points) and float(view_points[:, 0].min()) < 0.0 < float(view_points[:, 0].max()):
+                center = 0.0
+            elif len(view_points):
+                center = 0.5 * float(view_points[:, 0].min() + view_points[:, 0].max())
+            else:
+                center = 0.0
+        else:
+            center = 0.0
+        self.origin = np.array([center, 0.0, 0.0], dtype=float)
+        self.is_identity = self.identity_rot and center == 0.0
+        points = view_points if center == 0.0 else view_points - self.origin
         states = {
-            name.removeprefix(packing.MORPH): np.asarray(shift, dtype=float)
+            name.removeprefix(packing.MORPH): self._to_local_vec(np.asarray(shift, dtype=float))
             for name, shift in driver.point.items()
             if name.startswith(packing.MORPH)
         }
-        points = np.asarray(driver.point["position"], dtype=float)
-        hinge = np.asarray(driver.point.get("hinge", np.zeros_like(points)), dtype=float)
-        if co_active is None:
-            pairs, mixes, arcs = _overlays(states)
-        else:
-            pairs, arcs = _state_pairs(co_active)
-            mixes = ()
+        hinge = self._to_local_vec(np.asarray(driver.point.get("hinge", np.zeros_like(raw_points)), dtype=float))
+        self.explicit_co_active = co_active is not None or arcs is not None
+        eff_co_active = driver.whole.get("co_active") if co_active is None else co_active
+        eff_arcs = driver.whole.get("arcs") if arcs is None else arcs
+        pairs, mixes = _parse_co_active(eff_co_active)
+        arc_pairs = _parse_arcs(eff_arcs)
         shading = None
         if "shading_normal" in driver.corner:
             corners = packing.fan(np.arange(len(driver.corner["point"])), driver.face["size"])
-            shading = driver.corner["shading_normal"][corners]
+            shading = self._to_local_vec(np.asarray(driver.corner["shading_normal"][corners], dtype=float))
         self.surface = stroke_kernel.Surface(
             points,
             packing.triangles(driver),
@@ -313,7 +241,7 @@ class _Desk:
             hinge,
             co_active=pairs,
             co_mixes=mixes,
-            arc_pairs=arcs,
+            arc_pairs=arc_pairs,
             shading=shading,
         )
         self.marks = _curves(driver)
@@ -322,6 +250,16 @@ class _Desk:
         self._made: dict[tuple[str, str], stroke_kernel.Stroke] = {}
         # The names poses were given by, for the states they became.
         self.poses: dict[tuple[str, str], dict[str, str]] = {}
+
+    def _to_local_vec(self, vectors: NDArray[np.float64]) -> NDArray[np.float64]:
+        return vectors if self.identity_rot else np.asarray(vectors @ self.basis.T, dtype=float)
+
+    def _to_local_places(self, rows: NDArray[np.float64]) -> NDArray[np.float64]:
+        if self.is_identity or rows.shape[1] == max(_PLACE):
+            return rows
+        if rows.shape[1] == min(_PLACE):
+            return rows if self.origin[0] == 0.0 else rows - self.origin[:2]
+        return np.asarray(rows @ self.basis.T - self.origin, dtype=float)
 
     def _curve(self, name: str) -> stroke_kernel.Curve:
         if name in self.marks:
@@ -377,25 +315,24 @@ class _Desk:
         on = spec.get("on")
         base: stroke_kernel.Curve | stroke_kernel.Stroke | None = None
         if on is not None:
-            there = ".".join(side if part == "L" and side else part for part in on.split("."))
+            parts = on.split(".")
+            there = ".".join(side if part in SIDES and side else part for part in parts)
             base = self.stroke(on, side, (*chain, name)) if on != name and on in self.strokes else self._curve(there)
         named = {
             state: pose for pose in spec.get("poses", {}) if (state := self.state(pose, side, on or "")) is not None
         }
         self.poses[name, side] = named
-        poses = {state: _places(spec["poses"][pose], f"pose {pose!r}") for state, pose in named.items()}
-        places = _places(spec["points"], "points")
+        poses = {
+            state: self._to_local_places(_places(spec["poses"][pose], f"pose {pose!r}"))
+            for state, pose in named.items()
+        }
+        places = self._to_local_places(_places(spec["points"], "points"))
         if short := [pose for pose, rows in poses.items() if len(rows) != len(places)]:
             message = f"poses {short} need {len(places)} points, one for each at rest"
             raise ValueError(message)
         width, depth = self._thickness(spec, [places, *poses.values()])
         laid, drawn_in = self._ways(spec, base)
-        if side and _wrong_side(places):
-            message = (
-                "with mirror a stroke is drawn on the left side and again on the right. The left eye of a character is "
-                "on the right of its picture, where x is above 0"
-            )
-            raise ValueError(message)
+        sign = 1.0 if not side or side == self._authored_side(name, places) else -1.0
         normals = spec.get("normals", "skin")
         if normals not in ("skin", "geometry"):
             message = "normals must be 'skin' or 'geometry'"
@@ -417,7 +354,7 @@ class _Desk:
             width,
             depth,
             base,
-            SIDES.get(side, 1.0),
+            sign,
             lift,
             self.spacing,
             laid,
@@ -429,6 +366,29 @@ class _Desk:
             under=under,
             side=side or None,
         )
+
+    def _authored_side(self, name: str, places: NDArray[np.float64]) -> str:
+        """Which mirror side ('L' or 'R') the authored coordinates belong to."""
+        cur: str | None = name
+        seen: set[str] = set()
+        while cur is not None and cur in self.strokes and cur not in seen:
+            seen.add(cur)
+            on = self.strokes[cur].get("on")
+            if on is None:
+                break
+            if on in self.strokes:
+                cur = on
+                continue
+            parts = on.split(".")
+            if "R" in parts and "L" not in parts:
+                return "R"
+            if "L" in parts and "R" not in parts:
+                return "L"
+            break
+        if places.shape[1] == max(_PLACE):
+            return "L"
+        x_dir = -1.0 if self.basis[0, 0] < 0.0 else 1.0
+        return "R" if bool((x_dir * places[:, 0] < 0.0).all()) else "L"
 
     def _thickness(
         self, spec: Stroke, given: Sequence[NDArray[np.float64]]
@@ -458,12 +418,8 @@ class _Desk:
             message = "state is for a stroke that lies on the skin; one on a curve has poses"
             raise ValueError(message)
         name = f"drawn in {state}"
-        self.surface.poses[name] = packing.in_state(self.driver, state)
+        self.surface.poses[name] = self._to_local_vec(packing.in_state(self.driver, state))
         return laid, name
-
-
-def _wrong_side(places: NDArray[np.float64]) -> bool:
-    return places.shape[1] < max(_PLACE) and bool((places[:, 0] < 0).all())
 
 
 def _skin(held: NDArray[np.float64], used: NDArray[Any]) -> dict[str, Any]:
@@ -476,8 +432,9 @@ def _skin(held: NDArray[np.float64], used: NDArray[Any]) -> dict[str, Any]:
     return {"joints": np.where(kept > 0, named, 0).astype(np.uint16), "weights": kept.astype(np.float32)}
 
 
-def _built(driver: Geometry, drawn: Mapping[str, _Line], boxes: Mapping[str, Any]) -> dict[str, Any]:
-    """Every stroke in one kernel mesh, with a region for each and the skin weights of the driver where it lies."""
+def _built(desk: _Desk, drawn: Mapping[str, _Line], boxes: Mapping[str, Any]) -> dict[str, Any]:
+    """Every stroke in one kernel mesh in world space, with a region for each and the driver's skin weights."""
+    driver = desk.driver
     grids = {name: one for name, one in drawn.items() if isinstance(one, stroke_kernel.Drawn)}
     built = native.sheets({name: one.sheet(boxes[name]) for name, one in grids.items()}) if grids else {"charts": {}}
     charts = built["charts"]
@@ -486,6 +443,11 @@ def _built(driver: Geometry, drawn: Mapping[str, _Line], boxes: Mapping[str, Any
         stroke_kernel.piece(name, one, boxes[name]) for name, one in drawn.items() if isinstance(one, stroke_kernel.Cut)
     ]
     mesh = stroke_kernel.joined(parts)
+    if not desk.is_identity:
+        mesh["positions"] = ((mesh["positions"].astype(float) + desk.origin) @ desk.basis).astype(np.float32)
+        if not desk.identity_rot:
+            mesh["normals"] = (mesh["normals"].astype(float) @ desk.basis).astype(np.float32)
+            mesh["morphs"] = {k: (v.astype(float) @ desk.basis).astype(np.float32) for k, v in mesh["morphs"].items()}
     if "skin_joint" not in driver.point:
         return mesh
     joints = np.asarray(driver.point["skin_joint"]).reshape(len(driver.point["id"]), -1)
@@ -548,6 +510,32 @@ def _crossing_warnings(crossings: Mapping[str, Mapping[str, int]]) -> list[str]:
     return found
 
 
+def _co_active_warnings(desk: _Desk, drawn: Mapping[str, _Line]) -> list[str]:
+    available = set(desk.surface.states) | {state for one in drawn.values() for state in one.states if state}
+    referenced = {
+        *(name for pair in desk.surface.co_active for name in pair),
+        *(name for mix in desk.surface.co_mixes for name, _ in mix),
+        *(name for pair in desk.surface.arc_pairs for name in pair),
+    }
+    found: list[str] = []
+    if referenced:
+        if missing := sorted(referenced - available):
+            found.append(
+                f"co_active/arcs references morphs {missing} not present on the driver or strokes; "
+                f"known morphs: {sorted(available)}"
+            )
+    elif (
+        not desk.explicit_co_active
+        and len(available) >= _MIN_MIX_TERMS
+        and any(not desk.on_skin(spec) or bool(spec.get("poses")) for spec in desk.strokes.values())
+    ):
+        found.append(
+            "driver has multiple morphs without a co_active/arcs table (pass co_active/arcs or store them in "
+            "driver.whole); combined morph states were not checked (pass co_active=[] to silence)"
+        )
+    return found
+
+
 def _warnings(
     desk: _Desk,
     sides: Sequence[str],
@@ -564,9 +552,10 @@ def _warnings(
                 f"stroke {name!r} lies under the skin, up to {1000 * deep:.1f} mm deep, and does not show. Move its "
                 "points forward, or give [x, y] and it lies on the skin"
             )
-        if isinstance(one, stroke_kernel.Cut) and one.pieces > _PIECES:
+        if isinstance(one, stroke_kernel.Cut) and (one.pieces > _PIECES or one.broken_at_fold):
+            cause = "across an occluded fold or overhang" if one.broken_at_fold else "as around a fold or an ear"
             found.append(
-                f"stroke {name!r} broke into {one.pieces} separate pieces, as around a fold or an ear; check a picture "
+                f"stroke {name!r} broke into {one.pieces} separate pieces, {cause}; check a picture "
                 "or split it into strokes"
             )
         if desk.on_skin(desk.strokes[name]) and one.landed < _LANDED:
@@ -578,7 +567,8 @@ def _warnings(
             found += [
                 f"stroke {name!r} stands up to {1000 * off:.0f} mm off the skin in "
                 f"{desk.poses[name, sides[0]][pose]!r}, "
-                "since the skin comes that far forward there in other states. Keep the pose further from the eye"
+                "since the skin comes that far forward there in other states. Keep the pose further from the moving "
+                "region"
                 for pose, off in one.off.items()
                 if off > _STANDS_OFF
             ]
@@ -598,6 +588,7 @@ def _warnings(
                 f"alone in them. The surface takes {desk.known()}"
             )
     found.extend(_crossing_warnings(crossings))
+    found.extend(_co_active_warnings(desk, drawn))
     return found
 
 
@@ -661,25 +652,32 @@ def _draw(desk: _Desk, sides: Sequence[str]) -> tuple[dict[str, _Line], dict[str
     return drawn, boxes
 
 
-def _self_folds(
+def _audit_folds(
     strokes: Mapping[str, Stroke],
     sides: Sequence[str],
     drawn: Mapping[str, _Line],
     surface: stroke_kernel.Surface,
-) -> dict[str, dict[str, dict[str, int]]]:
-    """Per-stroke fold and self-crossing audit merged across mirrored sides."""
-    per_grid = stroke_kernel.audit_self_folds(drawn, surface)
-    found: dict[str, dict[str, dict[str, int]]] = {}
+) -> tuple[dict[str, dict[str, dict[str, int]]], dict[str, dict[str, int]]]:
+    """Per-stroke real self-fold and driver-overlap audits merged across mirrored sides."""
+    per_grid_folds, per_grid_overlaps = stroke_kernel.audit_folds(drawn, surface)
+    folds: dict[str, dict[str, dict[str, int]]] = {}
+    overlaps: dict[str, dict[str, int]] = {}
     for name in strokes:
-        merged: dict[str, dict[str, int]] = {}
+        merged_folds: dict[str, dict[str, int]] = {}
+        merged_overlaps: dict[str, int] = {}
         for side in sides:
-            for state, counts in per_grid.get(_grid(name, side), {}).items():
-                slot = merged.setdefault(state, {"crossings": 0, "folded_triangles": 0})
+            grid = _grid(name, side)
+            for state, counts in per_grid_folds.get(grid, {}).items():
+                slot = merged_folds.setdefault(state, {"crossings": 0, "folded_triangles": 0})
                 slot["crossings"] += counts["crossings"]
                 slot["folded_triangles"] += counts["folded_triangles"]
-        if merged:
-            found[name] = merged
-    return found
+            for state, count in per_grid_overlaps.get(grid, {}).items():
+                merged_overlaps[state] = merged_overlaps.get(state, 0) + count
+        if merged_folds:
+            folds[name] = merged_folds
+        if merged_overlaps:
+            overlaps[name] = merged_overlaps
+    return folds, overlaps
 
 
 @register(id="layer_strip")
@@ -687,69 +685,92 @@ def layer_strip(  # noqa: PLR0913
     driver: Geometry,
     *,
     strokes: Mapping[str, Stroke],
+    camera: Data | Mapping[str, Any] | Sequence[float] | None = None,
     mirror: bool = False,
-    co_active: Sequence[tuple[str, str]] | None = None,
+    mirror_center: Finite | None = None,
+    co_active: Sequence[Sequence[str] | Mapping[str, float]] | None = None,
+    arcs: Sequence[Sequence[str]] | None = None,
     lift_m: NonNegative = 0.0003,
     spacing_m: Positive = 0.0008,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Draw eyelashes, eyeliner, an eyelid crease, brows, lips or a trim as strokes on a surface.
+    """Draw eyelashes, eyeliner, an eyelid crease, brows, lips or a trim as strokes on a surface from any camera view.
 
     Each stroke takes the following keys. Only `points` is required. Lengths are in metres.
 
-    - `points`: `[x, y, z]`, as `Picture.points_at` reads them off a picture, or `[x, y]` in front view, which takes the
-      depth of the skin, or of the curve it is on where that is further forward. On a curve also
-      `[t, out, up, forward]`: how far along it, 0 to 1, and how far off it. `report["strokes"]` is `strokes` with
-      the places of those on a curve in this last form, which fits another face too: change a point and give it back.
-    - `on`: what it hangs on: numbered landmarks such as `eye.L.upper`, which `eye_rig` names, an `edge["region/*"]`, or
-      another stroke. Without it the stroke lies on the skin.
-    - `laid`: True lays a stroke on the skin though its places are given from a curve. A crease 5 mm above the lid is
-      `{"on": "eye.L.upper", "laid": True, "width": [0, .001, 0], "points": [[0, 0, .003, 0], [.5, 0, .005, 0],
-      [1, 0, .004, 0]]}` on any face.
-    - A stroke on the skin that crosses an open eye or the line between two lips is cut there, and each piece goes with
-      its own side. `state` says in which state its places are, by name or by weights such as `{"eye.blink": 0.5}`: a
-      scar over the eye drawn with `"state": "eye.blink"` is one line when the eye is shut.
+    - `points`: `[x, y, z]` in world space (as `Picture.points_at` reads them off a picture), or `[u, v]` in the
+      `camera` view projected from the world origin onto camera `(right, up)` (front `+Z` by default, matching
+      `kata.render(..., camera=camera, look={"grid": True})`, so in a back `[180, 0]` view `right = -X` regardless of
+      an `orbit_camera` target), which takes the depth of the surface or of the curve it hangs on where that is closer
+      to the camera. On a curve also `[t, out, up, forward]` in the view frame: how far along it, 0 to 1, and how far
+      off it. `report["strokes"]` is `strokes` with the places of those on a curve in this last form, which fits
+      another mesh too.
+    - `on`: what it hangs on: numbered landmarks such as `eye.L.upper`, an `edge["region/*"]`, or another stroke.
+      Without it the stroke lies on the surface.
+    - `laid`: True lays a stroke on the surface though its places are given from a curve. A crease 5 mm above a rim is
+      `{"on": "rim.L", "laid": True, "width": [0, .001, 0], "points": [[0, 0, .003, 0], [.5, 0, .005, 0],
+      [1, 0, .004, 0]]}`.
+    - A stroke on the surface that crosses an opening or seam is cut there, and each piece goes with its own side.
+      `state` says in which state its places are, by name or by weights such as `{"eye.blink": 0.5}`: a scar over a
+      closed opening drawn with `"state": "eye.blink"` forms one line when closed.
     - `width`: one number, or several from start to end; `[0.003, 0]` runs out in a point. A stroke on a curve without a
-      width fills from the curve out to its points, as the body of a lash does. One on the skin gets no wider where a
-      state stretches the skin.
-    - `depth` defaults to zero for a single open sheet. Positive values produce a watertight closed volume: finite
-      ends are capped automatically and zero-depth ends pinch cleanly. A filling stroke thins from the curve to its
-      edge; a pointed child tuft with scalar `depth` tapers smoothly to zero at its tip. `rear_share` is the fraction
-      of depth behind the line, zero by default.
+      width fills from the curve out to its points, as the body of a lash does. One on the surface gets no wider where a
+      state stretches the surface.
+    - `depth` defaults to zero for a single open sheet. Positive values produce a watertight closed volume on hanging
+      and child strokes (finite ends are capped automatically and zero-depth ends pinch cleanly), and offset the sheet
+      outward on laid and sliding strokes. A filling stroke thins from the curve to its edge; a pointed child tuft with
+      scalar `depth` tapers smoothly to zero at its tip. `rear_share` is the fraction of depth behind the line, zero by
+      default.
     - `bevel` (0 to 1, default 0) smoothly crowns thickness across the stroke width from full depth at the center to
       `1 - bevel` at the edges on laid, sliding, ribbon, and child strokes.
-    - `normals` takes "skin" (the nearest skin shading normals, or smooth skin normals) or "geometry".
+    - `normals` takes "skin" (the nearest surface shading normals, or smooth surface normals) or "geometry".
     - A stroke on another starts on the outer edge of a filling stroke or the nearer side of a band. Its width
       says how much edge it takes. `under` moves it back across a fraction of the parent (default zero).
       A stroke's own `lift_m` overrides the layer lift. Children default to 0.00002 m above their parent.
-    - `snap_boundary` moves a front-view endpoint just inside an opening to the nearest rim within one spacing
+    - `snap_boundary` moves a view-plane endpoint just inside an opening to the nearest rim within one spacing
       or half the maximum width, whichever is larger. Set it to False to reject missed endpoints.
-    - `poses`: the same points in another state, for what turns over: `{"eye.blink": [...]}`, or for what moves by
-      itself: `{"brow.angry": [...]}`. In every state without points the stroke goes with what it hangs on. One on the
-      skin that has poses, as a brow, slides over it as a sheet of its own. It stays in front of what the lids do under
-      it, for which it may stand a little off the skin, and is not cut at an opening.
+    - `poses`: the same points in another state, for what turns over: `{"shut": [...]}`, or for what moves by itself:
+      `{"brow.angry": [...]}`. In every state without points the stroke goes with what it hangs on. One on the surface
+      that has poses slides over it as a sheet of its own. It stays in front of what moves under it, for which it may
+      stand a little off the surface, and is not cut at an opening.
     - `uv`: `[u0, v0, u1, v1]`, its place in an image, all of it unless given. `u` runs along the stroke and `v` across
-      it. On a thick one `v` goes over the front to 0.5 and back behind it to 1; of a lash the front is the lower face,
-      from the lid to the edge, and the back the upper one.
+      it. On a thick one `v` goes over the front to 0.5 and back behind it to 1.
 
-    `co_active` lists pairs of driver morph names to check together under sliding and hanging strokes. By default the
-    expression protocol supplies overlay pairs, weighted compound mixes, quadratic `(eye.blink, eye.blink_arc)`
-    arcs, `blink_blend` brow-blink mixes, and `eye_gaze` partial-blink + vertical-gaze mixes. Pass an empty list to
-    check only single morphs.
+    `camera` sets the orthographic view plane for `[u, v]` coordinates, occlusion, and mirroring (`None` for front
+    `+Z`, or `[yaw, pitch]` degrees, camera-from direction `[x, y, z]` such as `[0, 0, -1]` for back, orthographic
+    `orbit_camera(..., height_m=...)`, or an orthographic `picture.camera`). Perspective cameras are rejected; use
+    3D `[x, y, z]` points (such as from `picture.points_at`) instead.
 
-    Of two strokes on the skin that cross, the later one lies on top. Give a part drawn over another a larger `lift_m`.
+    `co_active` lists morph combinations to clear and audit together under sliding (with `poses`) and hanging (with
+    `on`) strokes. Each entry is either a sequence of 2 or more morph names at weight 1.0 (e.g. `["a", "b"]` or
+    `["a", "b", "c"]`) or a `{morph: weight}` mapping (e.g.
+    `{"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0, "brow.angry": 1.0}`). `arcs` lists `[linear, arc]` morph pairs whose
+    quadratic path `w * linear + 4*w*(1-w) * arc` is cleared and audited for `w in [0, 1]`. When omitted (`None`),
+    `layer_strip` reads `driver.whole["co_active"]` and `driver.whole["arcs"]` if present (populated automatically by
+    `face.eye_rig`, `face.brow_rig`, `face.mouth_rig`, and `expression.expression_bind`). No morph names are
+    special-cased in `layer_strip`; if a multi-morph driver carries no table and strokes use `on` or `poses`, a
+    warning is emitted unless `co_active=[]` is passed explicitly. Unknown morph names in `co_active` or `arcs` are
+    reported in `report["warnings"]`.
 
-    `report["landed"]` has how much of each stroke has skin behind it, 0 to 1. The rest is over an opening, as the
-    middle of a scar over an open eye, or behind other skin.
+    Of two strokes on the surface that cross, the later one lies on top. Give a part drawn over another a larger
+    `lift_m`.
+
+    `report["landed"]` has how much of each stroke has surface behind it, 0 to 1.
     `report["clearance_m"]` gives the largest extra forward correction per stroke.
     `report["self_folds"]` reports any stroke and state with residual self-crossings or folded triangles.
+    `report["driver_overlaps"]` reports stroke-triangle crossings inherited from pre-existing overlapping triangles on
+    the driver surface (such as closed lips), separate from real stroke folds.
     `report["stroke_crossings"]` reports any pair of strokes and state or mix with residual inter-stroke crossings.
+    `report["co_active_checked"]` is True when any `co_active` or `arcs` entries (from arguments or `driver.whole`)
+    were checked.
 
     Makeup with an edge is a stroke; what fades out is painted with `texture.paint`.
 
-    `mirror` draws the left side again on the right, with `eye.L.upper` read as `eye.R.upper`. The part has a region for
-    each name up to its first dot, so `lash.1` and `lash.2` are both `lash`, and `lash.L`, `lash.R` when mirrored.
-    Its morphs have the names of the driver's, so the same expressions move both. `report["expressions"]` has those the
-    driver does not know, for `expression_mix(binds=...)`.
+    `mirror` draws both sides across `mirror_center` (defaulting to `0` when the mesh straddles `0` in the view,
+    otherwise the mesh's horizontal centre in the view; passing `mirror_center` with `mirror=False` raises
+    `ValueError`), working whether authored on the positive or negative side and mapping `.L`/`.R` curve names
+    symmetrically. The part has a region for each name up to its first dot, so `lash.1` and `lash.2` are both `lash`,
+    and `lash.L`, `lash.R` when mirrored. Its morphs have the names of the driver's, so the same expressions move both.
+    `report["expressions"]` has those the driver does not know, for `expression_mix(binds=...)`.
 
     See also: `eye_rig`, `mesh.sheets`, `layer_transfer`.
 
@@ -762,10 +783,20 @@ def layer_strip(  # noqa: PLR0913
     if not strokes:
         message = "strokes is empty; give at least one by name"
         raise ValueError(message)
-    desk = _Desk(driver, strokes, lift_m, spacing_m, co_active)
+    desk = _Desk(
+        driver,
+        strokes,
+        lift_m,
+        spacing_m,
+        co_active,
+        arcs=arcs,
+        camera=camera,
+        mirror=mirror,
+        mirror_center=mirror_center,
+    )
     sides = tuple(SIDES) if mirror else ("",)
     drawn, boxes = _draw(desk, sides)
-    geometry = packing.to_geometry(_built(driver, drawn, boxes))
+    geometry = packing.to_geometry(_built(desk, drawn, boxes))
     stems: dict[str, set[str]] = {}
     for name, side in itertools.product(strokes, sides):
         stem = name.split(".")[0]
@@ -782,14 +813,16 @@ def layer_strip(  # noqa: PLR0913
         if morph:
             pose = morph[:-2] if mirror else morph
             fresh.setdefault(pose, set()).add(morph)
-    folds = _self_folds(strokes, sides, drawn, desk.surface)
+    folds, driver_overlaps = _audit_folds(strokes, sides, drawn, desk.surface)
     crossings = stroke_kernel.stroke_crossings(drawn, desk.surface)
     report: dict[str, Any] = {
         "strokes": {name: _told(desk, name, sides, drawn) for name in strokes},
         "landed": {name: round(min(drawn[_grid(name, side)].landed for side in sides), 4) for name in strokes},
         "clearance_m": {name: max(drawn[_grid(name, side)].clearance for side in sides) for name in strokes},
         "self_folds": folds,
+        "driver_overlaps": driver_overlaps,
         "stroke_crossings": crossings,
+        "co_active_checked": bool(desk.surface.co_active or desk.surface.co_mixes or desk.surface.arc_pairs),
         "expressions": {
             pose: {"morphs": [{"morph": morph, "weight": 1.0} for morph in sorted(morphs)]}
             for pose, morphs in sorted(fresh.items())
@@ -814,8 +847,10 @@ def layer_seat(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Set a hard part, such as a button, badge or hair clip, on a surface.
 
-    Seat a rigid base region along the outward axis on a driver region.
-    Pins map names to stable point IDs and constrain tilt.
+    Seat a rigid `geometry` along the outward `axis` onto `driver` (or onto `driver`'s face `region`), keeping
+    `clearance` metres between the part's bottom (or its face region `base`) and the surface. Optional `pins` map
+    names to stable point IDs on `geometry` that must land within `tolerance` metres of the surface; `report["pins"]`
+    records each pin's final gap.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])

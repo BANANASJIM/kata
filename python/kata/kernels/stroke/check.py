@@ -105,12 +105,76 @@ def _line_samples(line: Drawn | Cut, surface: Surface | None) -> list[tuple[str,
     ]
 
 
+def _posed_surface_points(surface: Surface, recipe: _Recipe) -> Array:
+    if not recipe:
+        return surface.positions
+    if len(recipe) == 1 and recipe[0][1] == 1.0:
+        return surface.at(recipe[0][0])
+    pts = surface.positions.copy()
+    for m, w in recipe:
+        if m in surface.states:
+            pts += w * (surface.at(m) - surface.positions)
+    return pts
+
+
+def _driver_crossing_pairs(
+    surface: Surface,
+    recipe: _Recipe,
+    driver_tris: NDArray[np.intp],
+    cache: dict[tuple[_Recipe, bytes], set[tuple[int, int]]],
+) -> set[tuple[int, int]]:
+    """Driver triangle pairs among `driver_tris` that already cross on `surface` in `recipe`."""
+    unique_tris = np.unique(driver_tris)
+    if len(unique_tris) < _MIN_PAIR:
+        return set()
+    key = (recipe, unique_tris.tobytes())
+    if key in cache:
+        return cache[key]
+    sub_corners = surface.triangles[unique_tris]
+    used_verts, remapped = np.unique(sub_corners, return_inverse=True)
+    pts = _posed_surface_points(surface, recipe)[used_verts]
+    sub_tris = remapped.reshape(-1, XYZ).astype(np.uint32)
+    hits = intersecting_pairs([(np.ascontiguousarray(pts, dtype=np.float32), sub_tris)], [(0, 0)], touch=0.0)
+    found: set[tuple[int, int]] = set()
+    for _, _, entry in hits:
+        for a, b in entry["crossing"]:
+            da, db = int(unique_tris[a]), int(unique_tris[b])
+            found.add((da, db) if da < db else (db, da))
+    cache[key] = found
+    return found
+
+
+def _classify_crossings(
+    pairs: NDArray[np.uint32] | None,
+    line: Drawn | Cut,
+    surface: Surface | None,
+    recipe: _Recipe,
+    cache: dict[tuple[_Recipe, bytes], set[tuple[int, int]]],
+) -> tuple[int, int]:
+    """Split crossing pairs into real stroke crossings and overlaps inherited from crossing driver triangles."""
+    if pairs is None or not len(pairs):
+        return 0, 0
+    if surface is None or not isinstance(line, Cut) or line.driver_triangles is None:
+        return len(pairs), 0
+    di = line.driver_triangles[pairs[:, 0]]
+    dj = line.driver_triangles[pairs[:, 1]]
+    driver_hits = _driver_crossing_pairs(surface, recipe, np.concatenate([di, dj]), cache)
+    if not driver_hits:
+        return len(pairs), 0
+    inherited = sum(
+        1
+        for a, b in zip(di.tolist(), dj.tolist(), strict=True)
+        if a != b and ((a, b) if a < b else (b, a)) in driver_hits
+    )
+    return len(pairs) - inherited, inherited
+
+
 def _audit_lines(
     items: Sequence[tuple[str, Drawn | Cut]],
     surface: Surface | None,
-) -> dict[str, dict[str, dict[str, int]]]:
+) -> tuple[dict[str, dict[str, dict[str, int]]], dict[str, dict[str, int]]]:
     meshes: list[tuple[NDArray[np.float32], NDArray[np.uint32]]] = []
-    records: list[tuple[str, str, int, int]] = []
+    records: list[tuple[str, str, Drawn | Cut, _Recipe, int, int]] = []
     for name, line in items:
         tris = stroke_triangles(line)
         if not len(tris):
@@ -121,29 +185,33 @@ def _audit_lines(
             folded = 0 if isinstance(line, Cut) else sheet_folded_triangles(pts, closed=closed)
             mesh_idx = len(meshes)
             meshes.append((np.ascontiguousarray(pts.reshape(-1, XYZ), dtype=np.float32), tris))
-            records.append((name, label, mesh_idx, folded))
+            records.append((name, label, line, recipe, mesh_idx, folded))
     if not meshes:
-        return {}
+        return {}, {}
     hits = intersecting_pairs(meshes, [(k, k) for k in range(len(meshes))], touch=0.0)
-    crossings = {i: len(entry["crossing"]) for i, _, entry in hits}
-    found: dict[str, dict[str, dict[str, int]]] = {}
-    for name, label, mesh_idx, folded in records:
-        cross = crossings.get(mesh_idx, 0)
-        if cross or folded:
-            found.setdefault(name, {})[label] = {"crossings": cross, "folded_triangles": folded}
-    return found
+    crossing_pairs = {i: entry["crossing"] for i, _, entry in hits}
+    folds: dict[str, dict[str, dict[str, int]]] = {}
+    overlaps: dict[str, dict[str, int]] = {}
+    driver_cache: dict[tuple[_Recipe, bytes], set[tuple[int, int]]] = {}
+    for name, label, line, recipe, mesh_idx, folded in records:
+        real, inherited = _classify_crossings(crossing_pairs.get(mesh_idx), line, surface, recipe, driver_cache)
+        if real or folded:
+            folds.setdefault(name, {})[label] = {"crossings": real, "folded_triangles": folded}
+        if inherited:
+            overlaps.setdefault(name, {})[label] = inherited
+    return folds, overlaps
 
 
 def self_folds(line: Drawn | Cut, surface: Surface | None = None) -> dict[str, dict[str, int]]:
     """Audit rest, single-state closure, and active arc/mix poses of a stroke for self-crossings and folds."""
-    return _audit_lines([("", line)], surface).get("", {})
+    return _audit_lines([("", line)], surface)[0].get("", {})
 
 
-def audit_self_folds(
+def audit_folds(
     drawn: Mapping[str, Drawn | Cut],
     surface: Surface | None = None,
-) -> dict[str, dict[str, dict[str, int]]]:
-    """Batch-audit all strokes for self-crossings and sheet folds in one parallel BVH pass."""
+) -> tuple[dict[str, dict[str, dict[str, int]]], dict[str, dict[str, int]]]:
+    """Batch-audit all strokes for real self-folds and driver-inherited boundary overlaps in one parallel BVH pass."""
     return _audit_lines(list(drawn.items()), surface)
 
 

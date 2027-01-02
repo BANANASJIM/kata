@@ -53,7 +53,7 @@ from kata.io import export as io_export
 from kata.io import native
 from kata.io.image import read_image, write_image
 from kata.kernels import native as native_kernels
-from kata.kernels import pose_driver
+from kata.kernels import pose_driver, spring
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.record import note
 from kata.sheets import Sheet, sheet
@@ -1509,6 +1509,25 @@ def _own_pose(
     return rig.pose_skeleton(own, pose=pose, drivers=drivers), pose
 
 
+def _hanging(
+    values: Mapping[str, Value], posed: Skeleton, turns: Mapping[str, Any], springs: str | Mapping[str, float]
+) -> Skeleton:
+    """A posed skeleton with its springs at rest, or in the middle of the move to that pose."""
+    held = values.get("spring_bones")
+    if springs == "off" or not isinstance(held, Data) or not isinstance(held.value, _abc.Mapping):
+        return posed
+    table = held.to_plain()
+    table["springs"] = [
+        row for row in table.get("springs", ()) if not any(entry["joint"] in turns for entry in row["joints"])
+    ]
+    if not table["springs"]:
+        return posed
+    moment = spring.INTO_REST if isinstance(springs, str) else springs
+    hung: Skeleton
+    hung, _ = algorithms.simulate.spring_swing(_own_rig(values), posed, spring_bones=table, **moment)
+    return hung
+
+
 def reach(
     target: Character | Mapping[str, Value],
     reaches: Mapping[str, Any],
@@ -1561,6 +1580,7 @@ def posed(  # noqa: PLR0913
     pose: Data | None = None,
     mirror: bool = False,
     rest: Skeleton | None = None,
+    springs: Literal["rest", "off"] | Mapping[str, float] = "rest",
 ) -> dict[str, Value]:
     """Show a skinned character in a pose, for `kata.render`: every part with weights moves with the skeleton.
 
@@ -1569,6 +1589,10 @@ def posed(  # noqa: PLR0913
     `turns`, `space` and `mirror`, for both sides alike, are those of `rig.pose_skeleton`. They move
     the skeleton in the slot `skeleton`, with the twist and helper joints of the slot `drivers`, and every pose driver
     from `rig.fit_pose_driver` adds its corrective shapes. `kata.reach` gives the turns that put a hand on a place.
+
+    Hair and cloth with springs in the slot `spring_bones` hang as they come to rest after moving into the pose. Give
+    `springs={"over_s": 0.25}` to see them as the body stops after moving there from its rest in a quarter of a second,
+    with `"at_s": 0.4` a little later, and `"off"` for no springs. A chain that `turns` name stays as it was turned.
 
     Turns count from the pose in which the skeleton rests. A VRM file rests in a T whatever you exported. For turns made
     for the original, give its skeleton as `rest`: `kata.posed(kata.io.external.read("body.vrm")[0], turns=turns,
@@ -1612,6 +1636,7 @@ def posed(  # noqa: PLR0913
         if rest is not None:
             turns = algorithms.rig.turns_from(rest, _own_rig(values), turns=turns, drivers=_own_drivers(values))
         skeleton, pose = _own_pose(values, turns, space)
+        skeleton = _hanging(values, skeleton, turns, springs)
     moves_morphs = pose is not None and bool(pose.value.get("morphs"))
 
     def move(slot: str, value: Value) -> Value:

@@ -1,9 +1,9 @@
 {
  "id": "rig.character",
- "version": 1,
+ "version": 2,
  "kind": "recipe",
  "form": "recipe",
- "sha256": "8a4f2e36e4d6a56e755d3cf27e7fcae3801343c79676b05ae7ad2d31385b4186",
+ "sha256": "fa8ee00b15605493809ac21d66c62fafb29fc659d98bebf96260e701c2ff317a",
  "source": "Our own. Where the head turns and how wide the neck blends was read beside finished characters in the same poses.",
  "author": "The Kata authors",
  "license": "MIT",
@@ -11,7 +11,7 @@
  "uses": [
   [
    "rig.body",
-   1
+   2
   ]
  ],
  "extra": {},

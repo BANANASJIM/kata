@@ -43,24 +43,33 @@ def test_generic_kernel_state_rename() -> None:
     assert np.any(original[-1][..., 2] > separate[-1][..., 2])
 
 
-def test_layer_strip_can_override_the_protocol_pairs() -> None:
+def test_layer_strip_treats_renamed_morphs_identically_and_honors_co_active() -> None:
     gaze, smile, blink = "eye.look_down", "eye.smile", "eye.blink"
     surface = _surface(gaze, smile, together=True)
     morphs = {f"morph/{name}": shift for name, shift in surface.states.items()}
     morphs[f"morph/{blink}"] = 2.5 * surface.states[gaze]
     driver = Geometry.polygons(surface.positions, surface.triangles).replace(point=morphs)
+    renamed = Geometry.polygons(surface.positions, surface.triangles).replace(
+        point={
+            "morph/gaze.down": surface.states[gaze],
+            "morph/lid.smile": surface.states[smile],
+            "morph/lid.shut": 2.5 * surface.states[gaze],
+        }
+    )
     strip: layer.Stroke = {
         "points": [[-0.002, 0.009], [0.002, 0.009]],
         "width": 0.001,
         "poses": {"strip.low": [[-0.002, 0.002], [0.002, 0.002]]},
     }
 
-    def height(pairs: Sequence[Sequence[str]] | None) -> float:
-        drawn, _ = layer.layer_strip(driver, strokes={"strip": strip}, co_active=pairs)
+    def height(geom: Geometry, pairs: Sequence[Sequence[str]] | None) -> float:
+        drawn, _ = layer.layer_strip(geom, strokes={"strip": strip}, co_active=pairs)
         return float(drawn.point["morph/strip.low"][:, 2].max())
 
-    assert height(()) < height(None) == height(surface.co_active) < height(((gaze, blink),))
-    assert height([[gaze, smile]]) == height(surface.co_active)
+    # Without co_active, eye.* names receive no special protocol overlays: identical to empty list and renamed morphs.
+    assert height(driver, None) == height(driver, ()) == height(renamed, None)
+    assert height(driver, None) < height(driver, [[gaze, smile]]) < height(driver, ((gaze, blink),))
+    assert height(driver, [[gaze, smile]]) == height(renamed, [["gaze.down", "lid.smile"]])
 
 
 @pytest.mark.parametrize(
@@ -75,7 +84,10 @@ def test_layer_strip_can_override_the_protocol_pairs() -> None:
         [(1, 2)],
         [("a", 1)],
         [("a",)],
-        [("a", "b", "c")],
+        [("a", "a")],
+        [{"a": 1.0}],
+        [{"a": 1.0, "b": 0.0}],
+        [{"a": True, "b": 1.0}],
         [{"a", "b"}],
         {("a", "b")},
     ],

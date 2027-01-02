@@ -1,9 +1,9 @@
 {
  "id": "head.start",
- "version": 4,
+ "version": 5,
  "kind": "recipe",
  "form": "recipe",
- "sha256": "28ca6d100fc098e0084eb02b4368fed78838d6254810d10ed6d9e2b8fa2b4b14",
+ "sha256": "9ca8f11ae8d3ce7b88ca7a1464f3e60e524372b8f9fe72c4d0b2753d587fe18c",
  "source": "Own cage, own curves. Where no reference line spoke (crown, back of the head) the shape descends from \"Anime Head Base Mesh\", https://sketchfab.com/3d-models/anime-head-base-mesh-58e291934379438584012d09faefedf6; changed: new topology, other proportions, mouth, ears and UVs added",
  "author": "Kata; after \"Anime Head Base Mesh\" by MarFab (name on the web page), Coniser in the download (https://sketchfab.com/coniserojas)",
  "license": "CC-BY-4.0",
@@ -19,7 +19,7 @@
   ],
   [
    "head.uv",
-   2
+   3
   ]
  ],
  "extra": {},
