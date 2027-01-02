@@ -555,6 +555,16 @@ def test_uv_pack_atlas_symmetric_regions_and_validation() -> None:
         texture.uv_pack_atlas({"a": torso}, weights={"a": 0.0})
     with pytest.raises(ValueError, match="at least one part"):
         texture.uv_pack_atlas({})
+    for kwargs, field_name in (
+        ({"docks": {"typo": [0.0, 0.0, 0.5, 0.5]}}, "docks"),
+        ({"weights": {"typo": 2.0}}, "weights"),
+        ({"pinned": ["typo"]}, "pinned"),
+        ({"udim": {"typo": 1002}}, "udim"),
+    ):
+        with pytest.raises(ValueError, match=rf"unknown part or region.*'typo'.*{field_name}.*'a'.*'b'"):
+            texture.uv_pack_atlas({"a": torso, "b": hand_l}, **kwargs)
+    with pytest.raises(ValueError, match=r"unknown part or region.*'missing_reg'.*'body'.*'lower'.*'upper'"):
+        texture.uv_pack_atlas({"body": multi}, weights={"missing_reg": 2.0})
     with pytest.raises(ValueError, match="u0 < u1"):
         texture.uv_unwrap(torso, uv_bounds=[0.6, 0.0, 0.4, 1.0])
     for bad_axis in ("invalid_axis", "pca", "bone"):
