@@ -625,10 +625,9 @@ def _pack_part_for_usd(
 
 def _pose_driver_slots(values: Mapping[str, Value]) -> dict[str, tuple[dict[str, Any], Mapping[str, Any]]]:
     found: dict[str, tuple[dict[str, Any], Mapping[str, Any]]] = {}
-    for slot in sorted(values):
+    for slot, held in values.items():
         if slot in ("drivers", "mapping"):
             continue
-        held = values[slot]
         if isinstance(held, Data) and isinstance(held.value, Mapping) and held.value.get("kind") == "pose_driver":
             found[slot] = (dict(_thaw(held.value)), held.arrays)
     return found

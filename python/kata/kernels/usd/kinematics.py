@@ -56,7 +56,7 @@ def _write_table(
     table: tuple[Any, Mapping[str, NDArray[Any]]],
     *,
     custom_name: str | None = None,
-) -> None:
+) -> Any:
     data, arrays = table
     encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
     header = prim.CreateAttribute(prefix, pxr.sdf.ValueTypeNames.String, custom=True)
@@ -73,6 +73,7 @@ def _write_table(
         attr.SetCustomDataByKey("kata:shape", pxr.vt.IntArray(array.shape))
         if name != names[name]:
             attr.SetCustomDataByKey("kata:name", name)
+    return header
 
 
 def _reject_json_constant(token: str) -> Any:
@@ -82,10 +83,13 @@ def _reject_json_constant(token: str) -> Any:
 
 def _check_pose_driver_slot(slot: object) -> str:
     if not isinstance(slot, str) or not slot:
-        message = f"invalid kata:name {slot!r}"
+        message = f"invalid pose driver slot name {slot!r}; use a non-empty slot name such as 'rig/shoulder.L'"
         raise ValueError(message)
     if slot in _RESERVED_SLOTS or slot.startswith(_RESERVED_PREFIXES):
-        message = f"reserved slot name {slot!r}"
+        message = (
+            f"reserved slot name {slot!r} cannot hold a pose driver in USD; "
+            "move it to another slot such as 'rig/...' or pass it as drivers="
+        )
         raise ValueError(message)
     return slot
 
@@ -107,18 +111,20 @@ def write_kinematics(
         if key in rig:
             _write_table(pxr, prim, f"kata:{key}", rig[key])
     if pose_drivers := rig.get("pose_drivers"):
-        for slot in sorted(pose_drivers):
+        for slot in pose_drivers:
             _check_pose_driver_slot(slot)
         slot_names = ScopeNamer(pose_drivers)
-        for slot in sorted(pose_drivers):
+        for order_index, (slot, table) in enumerate(pose_drivers.items()):
             usd_id = slot_names[slot]
-            _write_table(
+            header = _write_table(
                 pxr,
                 prim,
                 f"{_POSE_DRIVERS}:{usd_id}",
-                pose_drivers[slot],
+                table,
                 custom_name=slot if slot != usd_id else None,
             )
+            # `kata.posed` evaluates chained pose drivers in slot order; record that order explicitly.
+            header.SetCustomDataByKey("kata:order", order_index)
 
 
 def _read_table(prim: Any, prefix: str, raw: str) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
@@ -187,6 +193,18 @@ def _read_pose_driver(
     return slot, (data, arrays)
 
 
+def _pose_driver_order(prop: Any, pxr: PxrModules, usd_id: str) -> tuple[int, int, str]:
+    if not isinstance(prop, pxr.usd.Attribute):
+        return (1, 0, usd_id)
+    raw_order = prop.GetCustomDataByKey("kata:order")
+    if raw_order is None:
+        return (1, 0, usd_id)
+    if isinstance(raw_order, bool) or not isinstance(raw_order, int) or raw_order < 0:
+        message = f"invalid kata:order {raw_order!r}"
+        raise ValueError(message)
+    return (0, raw_order, usd_id)
+
+
 def _read_pose_drivers(
     prim: Any, report: dict[str, list[str]]
 ) -> dict[str, tuple[dict[str, Any], dict[str, NDArray[Any]]]]:
@@ -198,13 +216,20 @@ def _read_pose_drivers(
         groups.setdefault(usd_id, None)
         if len(parts) == _POSE_DRIVER_DEPTH:
             groups[usd_id] = prop
-    pose_drivers: dict[str, tuple[dict[str, Any], dict[str, NDArray[Any]]]] = {}
+    ordered: list[tuple[tuple[int, int, str], str, Any]] = []
     for usd_id in sorted(groups):
         prefix = f"{_POSE_DRIVERS}:{usd_id}"
         prop = groups[usd_id]
         if prop is None:
             report["losses"].append(f"USD skeleton: dropped invalid {prefix} (missing header attribute)")
             continue
+        try:
+            ordered.append((_pose_driver_order(prop, pxr, usd_id), usd_id, prop))
+        except ValueError as err:
+            report["losses"].append(f"USD skeleton: dropped invalid {prefix} ({err})")
+    pose_drivers: dict[str, tuple[dict[str, Any], dict[str, NDArray[Any]]]] = {}
+    for _, usd_id, prop in sorted(ordered, key=lambda item: item[0]):
+        prefix = f"{_POSE_DRIVERS}:{usd_id}"
         try:
             slot, table = _read_pose_driver(prim, prop, pxr, usd_id, set(pose_drivers))
             pose_drivers[slot] = table

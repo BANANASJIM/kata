@@ -441,11 +441,57 @@ def test_usd_explicit_drivers_keeps_pose_driver_slots(tmp_path: Path) -> None:
     assert back["rig/arm.L"].value == drv.value
 
 
+@pytest.mark.parametrize("ext", ["usdz", "usda", "usdc"])
+def test_usd_preserves_chained_pose_driver_order_when_names_are_reversed(
+    tmp_path: Path, ext: Literal["usdz", "usda", "usdc"]
+) -> None:
+    skel = rig.append_chains(
+        chains=[[("root", [0, 0, 0]), ("hinge", [1, 0, 0]), ("help", [1, 0.2, 0]), ("tip", [1, 0.4, 0])]]
+    )
+    bent_a = rig.pose_skeleton(skel, turns={"hinge": {"z": 90}, "help": {"z": 40}})
+    drv_first, _ = rig.fit_pose_driver(skel, driver_joints=["hinge"], driven_joints=["help"], samples={"b": bent_a})
+    bent_b = rig.pose_skeleton(skel, turns={"help": {"z": 40}, "tip": {"z": 60}})
+    drv_second, _ = rig.fit_pose_driver(skel, driver_joints=["help"], driven_joints=["tip"], samples={"b": bent_b})
+    part = kata.Geometry.polygons([[1, 0.4, 0], [1.2, 0.4, 0], [1, 0.6, 0]], [0, 1, 2]).replace(
+        point={
+            "skin_joint": np.full((3, 1), 3, dtype=np.uint16),
+            "skin_weight": np.ones((3, 1), dtype=np.float32),
+        },
+        whole={"joints": list(skel.names)},
+    )
+    # Deliberately name the first stage after the second alphabetically.
+    values: dict[str, kata.Geometry | Skeleton | Data] = {
+        "part/a": part,
+        "skeleton": skel,
+        "z/first": drv_first,
+        "a/second": drv_second,
+    }
+    turns = {"hinge": {"z": 90}}
+    expected = kata.posed(values, turns=turns)["part/a"]
+    reversed_order = {"part/a": part, "skeleton": skel, "a/second": drv_second, "z/first": drv_first}
+    wrong = kata.posed(reversed_order, turns=turns)["part/a"]
+    assert isinstance(expected, kata.Geometry)
+    assert isinstance(wrong, kata.Geometry)
+    assert np.linalg.norm(expected.point["position"] - wrong.point["position"], axis=1).max() > 0.1
+
+    out = tmp_path / f"chained.{ext}"
+    _, report = kata.export_usd(values, path=out)
+    assert not report["losses"]
+    back, read = kata.io.external.read(out)
+    assert not read["losses"]
+    keys = list(back)
+    assert keys.index("z/first") < keys.index("a/second")
+    actual = kata.posed(back, turns=turns)["part/a"]
+    assert isinstance(actual, kata.Geometry)
+    np.testing.assert_allclose(actual.point["position"], expected.point["position"], atol=1e-6)
+
+
 @pytest.mark.parametrize("slot", ["", "part/drv", "image/drv"])
 def test_usd_rejects_reserved_or_empty_pose_driver_slot_on_write(slot: str) -> None:
     rest = _make_helper_rig()
     drv = Data({"kind": "pose_driver"})
-    with pytest.raises(ValueError, match=r"(reserved slot name|invalid kata:name)"):
+    expected = r"reserved slot name.*move it to another slot" if slot else r"invalid pose driver slot name.*non-empty"
+    with pytest.raises(ValueError, match=expected):
         kata.export_usd({"skeleton": rest, slot: drv})
 
 
@@ -454,7 +500,8 @@ def test_write_kinematics_rejects_reserved_or_empty_pose_driver_slot(slot: str) 
     pxr = load_pxr()
     stage = Usd.Stage.CreateInMemory()
     prim = stage.DefinePrim("/Character/Skeleton", "Skeleton")
-    with pytest.raises(ValueError, match=r"(reserved slot name|invalid kata:name)"):
+    expected = r"reserved slot name.*move it to another slot" if slot else r"invalid pose driver slot name.*non-empty"
+    with pytest.raises(ValueError, match=expected):
         write_kinematics(pxr, prim, {"pose_drivers": {slot: ({"kind": "pose_driver"}, {})}}, [0], [0])
 
 
@@ -539,6 +586,10 @@ def test_malformed_usd_pose_driver_drops_only_bad_entry(tmp_path: Path) -> None:
     empty = prim.CreateAttribute("kata:poseDrivers:empty_name", Sdf.ValueTypeNames.String, custom=True)
     empty.Set('{"kind":"pose_driver"}')
     empty.SetCustomDataByKey("kata:name", "")
+    # Invalid kata:order customData
+    bad_order = prim.CreateAttribute("kata:poseDrivers:bad_order", Sdf.ValueTypeNames.String, custom=True)
+    bad_order.Set('{"kind":"pose_driver"}')
+    bad_order.SetCustomDataByKey("kata:order", -1)
     # Duplicate slot name
     dup = prim.CreateAttribute("kata:poseDrivers:zzz_dup", Sdf.ValueTypeNames.String, custom=True)
     dup.Set('{"kind":"pose_driver"}')
@@ -566,6 +617,7 @@ def test_malformed_usd_pose_driver_drops_only_bad_entry(tmp_path: Path) -> None:
         "orphan",
         "collide",
         "empty_name",
+        "bad_order",
         "zzz_dup",
     ):
         assert needle in losses
