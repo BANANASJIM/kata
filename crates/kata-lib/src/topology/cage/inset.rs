@@ -16,6 +16,13 @@ const RIM_SHRINK_CAP: f32 = 0.9;
 const MIN_AREA_FRAC: f32 = 0.005;
 const BORDER_AREA_FRAC: f32 = 0.05;
 const CLAMP_PASSES: usize = 8;
+const CLAMP_TOL: f32 = 1e-5;
+
+struct SectorDelta {
+    delta: Vec3,
+    raw_len: f32,
+    sector_limit: f32,
+}
 
 #[derive(Clone, Copy)]
 enum SectorKind {
@@ -279,13 +286,13 @@ fn clamp_delta_to_sector(
     raw_delta: Vec3,
     rim_normals: &[(usize, Vec3)],
     rim_set: &RimSet,
-) -> Vec3 {
+) -> (Vec3, f32) {
     let len = raw_delta.length();
     if len <= 1e-12 {
-        return Vec3::ZERO;
+        return (Vec3::ZERO, f32::INFINITY);
     }
     let dir = raw_delta / len;
-    let mut max_len = len;
+    let mut max_len = f32::INFINITY;
     for &f in &sector.faces {
         let n_f = plan.face_normal_area(f).normalize_or_zero();
         let dir_proj = (dir - n_f * dir.dot(n_f)).normalize_or_zero();
@@ -305,7 +312,8 @@ fn clamp_delta_to_sector(
             max_len = max_len.min(limit / proj);
         }
     }
-    dir * max_len.max(0.0)
+    let sector_limit = max_len.max(0.0);
+    (dir * len.min(sector_limit).max(0.0), sector_limit)
 }
 
 fn compute_two_rim_delta(
@@ -316,9 +324,13 @@ fn compute_two_rim_delta(
     n_v: Vec3,
     thickness_m: f32,
     rim_set: &RimSet,
-) -> Vec3 {
+) -> SectorDelta {
     if thickness_m == 0.0 {
-        return Vec3::ZERO;
+        return SectorDelta {
+            delta: Vec3::ZERO,
+            raw_len: 0.0,
+            sector_limit: f32::INFINITY,
+        };
     }
     let n_end = plan.face_normal_area(spec.f_end).normalize_or_zero();
     let n_start = plan.face_normal_area(spec.f_start).normalize_or_zero();
@@ -350,14 +362,20 @@ fn compute_two_rim_delta(
         tangent * thickness_m
     };
 
-    clamp_delta_to_sector(
+    let raw_len = raw_delta.length();
+    let (delta, sector_limit) = clamp_delta_to_sector(
         plan,
         v,
         sector,
         raw_delta,
         &[(spec.f_end, m_in), (spec.f_start, m_out)],
         rim_set,
-    )
+    );
+    SectorDelta {
+        delta,
+        raw_len,
+        sector_limit,
+    }
 }
 
 fn positive_quad_root_below_one(c2: f32, c1: f32, c0: f32) -> Option<f32> {
@@ -483,16 +501,24 @@ fn compute_one_rim_open_delta(
     u_open: u32,
     thickness_m: f32,
     both_ends_sliding: bool,
-) -> Vec3 {
+) -> SectorDelta {
     if thickness_m == 0.0 {
-        return Vec3::ZERO;
+        return SectorDelta {
+            delta: Vec3::ZERO,
+            raw_len: 0.0,
+            sector_limit: f32::INFINITY,
+        };
     }
     let pv = Vec3::from(plan.old.positions[v as usize]);
     let pu = Vec3::from(plan.old.positions[u_open as usize]);
     let edge_vec = pu - pv;
     let edge_len = edge_vec.length();
     if edge_len <= 1e-12 {
-        return Vec3::ZERO;
+        return SectorDelta {
+            delta: Vec3::ZERO,
+            raw_len: thickness_m,
+            sector_limit: 0.0,
+        };
     }
     let edge_dir = edge_vec / edge_len;
     let n_rim = plan.face_normal_area(f_rim).normalize_or_zero();
@@ -504,7 +530,43 @@ fn compute_one_rim_open_delta(
         thickness_m
     };
     let cap = if both_ends_sliding { 0.45 } else { 0.9 } * edge_len;
-    edge_dir * raw.min(cap)
+    SectorDelta {
+        delta: edge_dir * raw.min(cap),
+        raw_len: raw,
+        sector_limit: cap,
+    }
+}
+
+fn summarize_clamp(
+    entries: &[(u32, Sector, Vec3)],
+    raw_deltas: &[SectorDelta],
+    final_deltas: &[Vec3],
+    thickness_m: f32,
+) -> (usize, Option<f32>) {
+    let mut clamped_vertices = 0usize;
+    let mut min_max_thickness = f32::INFINITY;
+    for ((_, sector, _), (raw, final_delta)) in entries.iter().zip(raw_deltas.iter().zip(final_deltas)) {
+        if matches!(sector.kind, SectorKind::Interior) || raw.raw_len <= 1e-12 {
+            continue;
+        }
+        let final_len = final_delta.length();
+        let threshold = raw.raw_len * (1.0 - CLAMP_TOL);
+        let final_clamped = final_len < threshold;
+        let sector_clamped = raw.sector_limit < threshold;
+        if final_clamped || sector_clamped {
+            clamped_vertices += 1;
+        }
+        if raw.sector_limit.is_finite() {
+            min_max_thickness = min_max_thickness.min(thickness_m * (raw.sector_limit / raw.raw_len));
+        }
+        if final_clamped {
+            min_max_thickness = min_max_thickness.min(thickness_m * (final_len / raw.raw_len));
+        }
+    }
+    (
+        clamped_vertices,
+        min_max_thickness.is_finite().then_some(min_max_thickness),
+    )
 }
 
 fn collect_rim(
@@ -625,6 +687,64 @@ fn record_edge_origins(
     plan.edge_origins = origins;
 }
 
+fn compute_sector_deltas(plan: &Plan<'_>, table: &SectorTable, thickness_m: f32, rim_set: &RimSet) -> Vec<SectorDelta> {
+    table
+        .entries
+        .iter()
+        .map(|(v, sector, n_v)| match sector.kind {
+            SectorKind::Interior => SectorDelta {
+                delta: Vec3::ZERO,
+                raw_len: 0.0,
+                sector_limit: f32::INFINITY,
+            },
+            SectorKind::TwoRim {
+                e_in,
+                f_end,
+                e_out,
+                f_start,
+            } => {
+                let spec = TwoRimSpec {
+                    e_in,
+                    f_end,
+                    e_out,
+                    f_start,
+                };
+                compute_two_rim_delta(plan, *v, sector, spec, *n_v, thickness_m, rim_set)
+            }
+            SectorKind::OneRimOpen { e_rim, f_rim, u_open } => {
+                let both_ends = table.sliding_open_edges.contains(&(u_open, *v));
+                compute_one_rim_open_delta(plan, *v, e_rim, f_rim, u_open, thickness_m, both_ends)
+            }
+        })
+        .collect()
+}
+
+fn build_inset_details(
+    inner_faces: &[u64],
+    border_faces: &[u64],
+    inner_vertices: &[u64],
+    clamped_vertices: usize,
+    max_thickness_m: Option<f32>,
+    thickness_m: f32,
+) -> serde_json::Value {
+    let mut details = json!({
+        "inner_faces": inner_faces,
+        "border_faces": border_faces,
+        "inner_vertices": inner_vertices,
+        "clamped_vertices": clamped_vertices,
+        "max_thickness_m": max_thickness_m,
+    });
+    if clamped_vertices > 0 {
+        let limit = max_thickness_m.unwrap_or(0.0);
+        let msg = format!(
+            "inset thickness_m ({thickness_m:.6} m) exceeded local face span at {clamped_vertices} vertex(es) \
+             and was clamped; max unclamped thickness_m is {limit:.6} m"
+        );
+        details["warnings"] = json!([msg]);
+    }
+    details
+}
+
 pub fn inset(
     plan: &mut Plan<'_>,
     polygons: &[usize],
@@ -645,35 +765,17 @@ pub fn inset(
     }
 
     let table = collect_sector_table(plan, &selected, &vert_faces, &rim_set)?;
-    let mut deltas: Vec<Vec3> = table
-        .entries
-        .iter()
-        .map(|(v, sector, n_v)| match sector.kind {
-            SectorKind::Interior => Vec3::ZERO,
-            SectorKind::TwoRim {
-                e_in,
-                f_end,
-                e_out,
-                f_start,
-            } => {
-                let spec = TwoRimSpec {
-                    e_in,
-                    f_end,
-                    e_out,
-                    f_start,
-                };
-                compute_two_rim_delta(plan, *v, sector, spec, *n_v, thickness_m, &rim_set)
-            }
-            SectorKind::OneRimOpen { e_rim, f_rim, u_open } => {
-                let both_ends = table.sliding_open_edges.contains(&(u_open, *v));
-                compute_one_rim_open_delta(plan, *v, e_rim, f_rim, u_open, thickness_m, both_ends)
-            }
-        })
-        .collect();
-
+    let sector_deltas = compute_sector_deltas(plan, &table, thickness_m, &rim_set);
+    let mut deltas: Vec<Vec3> = sector_deltas.iter().map(|s| s.delta).collect();
     if thickness_m > 0.0 {
         clamp_sector_deltas(plan, &selected, &rim_edges, &table.face_sector, &mut deltas);
     }
+
+    let (clamped_vertices, max_thickness_m) = if thickness_m > 0.0 {
+        summarize_clamp(&table.entries, &sector_deltas, &deltas, thickness_m)
+    } else {
+        (0, None)
+    };
 
     let mut face_vert_map: BTreeMap<(usize, u32), u32> = BTreeMap::new();
     let mut inner_vertices: Vec<u64> = Vec::new();
@@ -720,11 +822,14 @@ pub fn inset(
         border_faces.push(plan.add_id(vec![a, b, b_inner, a_inner], &[f]));
     }
 
-    plan.details = json!({
-        "inner_faces": inner_faces,
-        "border_faces": border_faces,
-        "inner_vertices": inner_vertices,
-    });
+    plan.details = build_inset_details(
+        &inner_faces,
+        &border_faces,
+        &inner_vertices,
+        clamped_vertices,
+        max_thickness_m,
+        thickness_m,
+    );
     Ok(())
 }
 

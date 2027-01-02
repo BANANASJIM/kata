@@ -691,4 +691,232 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn bevel_clamp_reporting_normal_oversized_and_kite_floor() {
+        let grid = grid_cage(5);
+
+        // Normal width on boundary-to-boundary interior chain: no clamping, finite max_width_m ~ 0.9.
+        let (_, normal) = grid
+            .edit(
+                "bevel",
+                &serde_json::json!({"vertices": [2, 7, 12, 17, 22], "width_m": 0.2, "closed": false, "segments": 1}),
+            )
+            .expect("normal bevel");
+        assert_eq!(normal["clamped_vertices"], 0);
+        let max_w = normal["max_width_m"].as_f64().expect("finite max_width_m");
+        assert!(max_w.is_finite() && max_w >= 0.2);
+        assert!((max_w - 0.9).abs() < 1e-5, "expected ~0.9, got {max_w}");
+        assert!(normal.get("warnings").is_none());
+
+        // Exact max_width_m should not trigger false positive clamping from rounding.
+        let (_, at_limit) = grid
+            .edit(
+                "bevel",
+                &serde_json::json!({"vertices": [2, 7, 12, 17, 22], "width_m": 0.9, "closed": false, "segments": 1}),
+            )
+            .expect("at-limit bevel");
+        assert_eq!(at_limit["clamped_vertices"], 0);
+        assert!(at_limit.get("warnings").is_none());
+
+        // Oversized width: clamped_vertices > 0, max_width_m ~ 0.9, actionable clamp warning.
+        let (_, oversized) = grid
+            .edit(
+                "bevel",
+                &serde_json::json!({"vertices": [2, 7, 12, 17, 22], "width_m": 10.0, "closed": false, "segments": 1}),
+            )
+            .expect("oversized bevel");
+        assert_eq!(oversized["clamped_vertices"], 10);
+        let over_max = oversized["max_width_m"].as_f64().expect("finite max_width_m");
+        assert!(over_max < 10.0);
+        assert!((over_max - 0.9).abs() < 1e-5, "expected ~0.9, got {over_max}");
+        let warnings = oversized["warnings"].as_array().expect("clamp warning");
+        assert_eq!(warnings.len(), 1);
+        let msg = warnings[0].as_str().expect("warning string");
+        assert!(
+            msg.contains("clamped") && msg.contains("0.900000"),
+            "unexpected warning: {msg}"
+        );
+
+        // Interior segments=2 with small width_m hitting MIN_KITE_FRAC must NOT report clamping.
+        for (chain, expected_max) in [(&[6u32, 11, 16][..], 0.9), (&[6u32, 11][..], 0.6)] {
+            let (_, small_kite) = grid
+                .edit(
+                    "bevel",
+                    &serde_json::json!({"vertices": chain, "width_m": 0.05, "closed": false, "segments": 2}),
+                )
+                .expect("small interior kite bevel");
+            assert_eq!(small_kite["clamped_vertices"], 0);
+            let kite_max = small_kite["max_width_m"].as_f64().expect("finite max_width_m");
+            assert!(
+                (kite_max - expected_max).abs() < 1e-5,
+                "expected ~{expected_max}, got {kite_max}"
+            );
+            assert!(small_kite.get("warnings").is_none());
+        }
+
+        // Interior single-edge segments=2 with oversized width_m reports DOUBLE_KITE_MAX_FRAC limit (0.6).
+        let (_, over_kite) = grid
+            .edit(
+                "bevel",
+                &serde_json::json!({"vertices": [6, 11], "width_m": 10.0, "closed": false, "segments": 2}),
+            )
+            .expect("oversized single interior kite bevel");
+        assert_eq!(over_kite["clamped_vertices"], 6);
+        let over_kite_max = over_kite["max_width_m"].as_f64().expect("finite max_width_m");
+        assert!((over_kite_max - 0.6).abs() < 1e-5, "expected ~0.6, got {over_kite_max}");
+        let kite_warn = over_kite["warnings"].as_array().expect("kite clamp warning")[0]
+            .as_str()
+            .expect("warning string");
+        assert!(
+            kite_warn.contains("clamped") && kite_warn.contains("0.600000"),
+            "unexpected warning: {kite_warn}"
+        );
+    }
+
+    #[test]
+    fn bevel_mirrored_aggregates_clamped_vertices_across_both_sides() {
+        // Centered X-symmetric 5x3 unit grid: x in [-2..=2], y in [0..=2].
+        let mut positions = Vec::new();
+        let mut point_ids = Vec::new();
+        for y in 0..3usize {
+            for x in 0..5usize {
+                positions.push([x as f32 - 2.0, y as f32, 0.0]);
+                point_ids.push((100 + y * 5 + x) as u64);
+            }
+        }
+        let mut corner_points = Vec::new();
+        let mut face_sizes = Vec::new();
+        let mut face_ids = Vec::new();
+        for y in 0..2usize {
+            for x in 0..4usize {
+                let i = (y * 5 + x) as u32;
+                corner_points.extend([i, i + 1, i + 6, i + 5]);
+                face_sizes.push(4);
+                face_ids.push((700 + y * 4 + x) as u64);
+            }
+        }
+        let corner_groups = corner_points.clone();
+        let cage = Cage {
+            positions,
+            point_ids,
+            corner_points,
+            corner_groups,
+            face_sizes,
+            face_ids,
+            face_regions: BTreeMap::new(),
+        };
+
+        // Chain along x = +1 (indices 3, 8, 13); mirror along x = -1 (indices 1, 6, 11) is disjoint.
+        let (_, one_side) = cage
+            .edit(
+                "bevel",
+                &serde_json::json!({"vertices": [3, 8, 13], "width_m": 10.0, "closed": false, "segments": 1, "mirror": false}),
+            )
+            .expect("single-side oversized bevel");
+        assert_eq!(one_side["clamped_vertices"], 6);
+
+        let (_, mirrored) = cage
+            .edit(
+                "bevel",
+                &serde_json::json!({"vertices": [3, 8, 13], "width_m": 10.0, "closed": false, "segments": 1, "mirror": true}),
+            )
+            .expect("mirrored oversized bevel");
+        assert_eq!(mirrored["clamped_vertices"], 12);
+        let max_w = mirrored["max_width_m"].as_f64().expect("finite max_width_m");
+        assert!((max_w - 0.9).abs() < 1e-5, "expected ~0.9, got {max_w}");
+        let warnings = mirrored["warnings"].as_array().expect("mirrored clamp warning");
+        assert_eq!(warnings.len(), 1);
+        let msg = warnings[0].as_str().expect("warning string");
+        assert!(
+            msg.contains("12 vertex(es)") && msg.contains("clamped") && msg.contains("0.900000"),
+            "unexpected warning: {msg}"
+        );
+
+        let (_, mirrored_ok) = cage
+            .edit(
+                "bevel",
+                &serde_json::json!({"vertices": [3, 8, 13], "width_m": 0.2, "closed": false, "segments": 1, "mirror": true}),
+            )
+            .expect("mirrored normal bevel");
+        assert_eq!(mirrored_ok["clamped_vertices"], 0);
+        assert!(mirrored_ok.get("warnings").is_none());
+    }
+
+    #[test]
+    fn inset_clamp_reporting_normal_oversized_and_pure_extrude() {
+        let unit_quad = grid_cage(2);
+
+        // Normal inset: no clamping, finite max_thickness_m ~ 0.45 >= thickness_m.
+        let (_, normal) = unit_quad
+            .edit(
+                "inset",
+                &serde_json::json!({"polygons": [0], "thickness_m": 0.2, "depth_m": 0.0, "boundary": true}),
+            )
+            .expect("normal inset");
+        assert_eq!(normal["clamped_vertices"], 0);
+        let max_t = normal["max_thickness_m"].as_f64().expect("finite max_thickness_m");
+        assert!(max_t.is_finite() && max_t >= 0.2);
+        assert!((max_t - 0.45).abs() < 1e-5, "expected ~0.45, got {max_t}");
+        assert!(normal.get("warnings").is_none());
+
+        // Exact limit should not falsely report clamping.
+        let (_, at_limit) = unit_quad
+            .edit(
+                "inset",
+                &serde_json::json!({"polygons": [0], "thickness_m": 0.45, "depth_m": 0.0, "boundary": true}),
+            )
+            .expect("at-limit inset");
+        assert_eq!(at_limit["clamped_vertices"], 0);
+        assert!(at_limit.get("warnings").is_none());
+
+        // Oversized inset: clamped_vertices == 4, max_thickness_m ~ 0.45 < thickness_m, warning emitted.
+        let (_, oversized) = unit_quad
+            .edit(
+                "inset",
+                &serde_json::json!({"polygons": [0], "thickness_m": 10.0, "depth_m": 0.0, "boundary": true}),
+            )
+            .expect("oversized inset");
+        assert_eq!(oversized["clamped_vertices"], 4);
+        let over_max = oversized["max_thickness_m"].as_f64().expect("finite max_thickness_m");
+        assert!(over_max < 10.0);
+        assert!((over_max - 0.45).abs() < 1e-5, "expected ~0.45, got {over_max}");
+        let warnings = oversized["warnings"].as_array().expect("inset clamp warning");
+        assert_eq!(warnings.len(), 1);
+        let msg = warnings[0].as_str().expect("warning string");
+        assert!(
+            msg.contains("clamped") && msg.contains("0.450000"),
+            "unexpected warning: {msg}"
+        );
+
+        // Pure extrude (thickness_m == 0.0): no clamping, max_thickness_m == null, no warning.
+        let (_, extrude) = unit_quad
+            .edit(
+                "inset",
+                &serde_json::json!({"polygons": [0], "thickness_m": 0.0, "depth_m": 0.1, "boundary": true}),
+            )
+            .expect("pure extrude inset");
+        assert_eq!(extrude["clamped_vertices"], 0);
+        assert!(extrude["max_thickness_m"].is_null());
+        assert!(extrude.get("warnings").is_none());
+
+        // OneRimOpen sliding sectors (boundary=false on grid_cage(3)) report ~0.9 limit.
+        let grid = grid_cage(3);
+        let (_, open_over) = grid
+            .edit(
+                "inset",
+                &serde_json::json!({"polygons": [0, 2], "thickness_m": 2.0, "depth_m": 0.0, "boundary": false}),
+            )
+            .expect("oversized open-boundary inset");
+        assert_eq!(open_over["clamped_vertices"], 3);
+        let open_max = open_over["max_thickness_m"].as_f64().expect("finite max_thickness_m");
+        assert!((open_max - 0.9).abs() < 1e-5, "expected ~0.9, got {open_max}");
+        let open_warn = open_over["warnings"].as_array().expect("open clamp warning")[0]
+            .as_str()
+            .expect("warning string");
+        assert!(
+            open_warn.contains("clamped") && open_warn.contains("0.900000"),
+            "unexpected warning: {open_warn}"
+        );
+    }
 }

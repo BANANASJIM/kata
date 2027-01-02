@@ -1352,6 +1352,8 @@ def inset(  # noqa: PLR0913
     displace the inset region along its smoothed normal (supporting pure extrude when `thickness_m=0.0`),
     `boundary=False` to slide along un-inset open mesh boundaries without adding border walls there, and
     `mirror=True` on an X=0 symmetric cage to mirror the face selection symmetrically across X=0.
+    The report includes `clamped_vertices` and `max_thickness_m` (`None` for pure extrude) and appends a
+    warning when `thickness_m` exceeds local face span and is clamped.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], range(4), 4)
@@ -1385,6 +1387,8 @@ def bevel(  # noqa: PLR0913
     `vertices` is the name of the line, or point IDs such as `trace_loop(cage, seed_edge)["point_ids"]`. Use
     `segments=1` on closed loops or open lines from border to border; `segments=2` keeps the line in the middle and ends
     it with quads inside the mesh. Set `mirror=True` on an X=0 symmetric cage to bevel both sides symmetrically.
+    The report includes `clamped_vertices` and `max_width_m` and appends a warning when `width_m` exceeds local
+    face span and is clamped.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons(

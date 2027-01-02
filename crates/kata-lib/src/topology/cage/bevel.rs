@@ -12,6 +12,29 @@ const MIN_KITE_FRAC: f32 = 0.15;
 const DOUBLE_KITE_MAX_FRAC: f32 = 0.30;
 const TRI_MIDPOINT_MAX_FRAC: f32 = 0.30;
 const EPS_SQ: f32 = 1e-10;
+const CLAMP_TOL: f32 = 1e-5;
+
+struct ClampTracker {
+    clamped_vertices: usize,
+    max_width_m: f32,
+}
+
+impl ClampTracker {
+    const fn new() -> Self {
+        Self {
+            clamped_vertices: 0,
+            max_width_m: f32::INFINITY,
+        }
+    }
+
+    fn record(&mut self, half_width: f32, half_width_limit: f32, degenerate: bool) {
+        let limit = half_width_limit.max(0.0);
+        self.max_width_m = self.max_width_m.min(2.0 * limit);
+        if degenerate || half_width > limit * (1.0 + CLAMP_TOL) {
+            self.clamped_vertices += 1;
+        }
+    }
+}
 
 fn edge_side_faces(plan: &Plan<'_>, [u, v]: Edge) -> Result<(usize, usize), String> {
     let inc = plan.incident([u, v])?;
@@ -127,13 +150,16 @@ fn create_boundary_flank(
     boundary_nbr: u32,
     half_width: f32,
     uv_uniform: &[bool],
+    clamp: &mut ClampTracker,
 ) -> u32 {
     let pv = Vec3::from(plan.old.positions[v as usize]);
     let pb = Vec3::from(plan.old.positions[boundary_nbr as usize]);
     let len = (pb - pv).length();
     let t = if len > 1e-12 {
+        clamp.record(half_width, MAX_EDGE_FRAC * len, false);
         (half_width / len).clamp(0.0, MAX_EDGE_FRAC)
     } else {
+        clamp.record(half_width, 0.0, true);
         0.0
     };
     let pos = pv.lerp(pb, t).to_array();
@@ -152,7 +178,14 @@ fn create_boundary_flank(
     plan.point(weights, id, pos)
 }
 
-fn create_single_face_flank(plan: &mut Plan<'_>, v: u32, f: usize, id: u64, half_width: f32) -> u32 {
+fn create_single_face_flank(
+    plan: &mut Plan<'_>,
+    v: u32,
+    f: usize,
+    id: u64,
+    half_width: f32,
+    clamp: &mut ClampTracker,
+) -> u32 {
     let pv = Vec3::from(plan.old.positions[v as usize]);
     let corners = &plan.faces[f].corners;
     let n = corners.len();
@@ -163,8 +196,10 @@ fn create_single_face_flank(plan: &mut Plan<'_>, v: u32, f: usize, id: u64, half
         let mid = (Vec3::from(plan.old.positions[prev as usize]) + Vec3::from(plan.old.positions[next as usize])) * 0.5;
         let len = (mid - pv).length();
         let t = if len > 1e-12 {
+            clamp.record(half_width, TRI_MIDPOINT_MAX_FRAC * len, false);
             (half_width / len).clamp(0.0, TRI_MIDPOINT_MAX_FRAC)
         } else {
+            clamp.record(half_width, 0.0, true);
             0.0
         };
         let pos = pv.lerp(mid, t).to_array();
@@ -184,8 +219,10 @@ fn create_single_face_flank(plan: &mut Plan<'_>, v: u32, f: usize, id: u64, half
             / opp_verts.len() as f32;
         let len = (centroid - pv).length();
         let t = if len > 1e-12 {
+            clamp.record(half_width, MAX_EDGE_FRAC * len / std::f32::consts::SQRT_2, false);
             (half_width * std::f32::consts::SQRT_2 / len).clamp(0.0, MAX_EDGE_FRAC)
         } else {
+            clamp.record(half_width, 0.0, true);
             0.0
         };
         let pos = pv.lerp(centroid, t).to_array();
@@ -198,10 +235,18 @@ fn create_single_face_flank(plan: &mut Plan<'_>, v: u32, f: usize, id: u64, half
         }
         return plan.point(weights, id, pos);
     }
+    clamp.record(half_width, 0.0, true);
     plan.point(vec![(v, 1.0)], id, pv.to_array())
 }
 
-fn create_interior_flank(plan: &mut Plan<'_>, v: u32, sector: &[usize], half_width: f32, uv_uniform: &[bool]) -> u32 {
+fn create_interior_flank(
+    plan: &mut Plan<'_>,
+    v: u32,
+    sector: &[usize],
+    half_width: f32,
+    uv_uniform: &[bool],
+    clamp: &mut ClampTracker,
+) -> u32 {
     let pv = Vec3::from(plan.old.positions[v as usize]);
     let min_face = sector
         .iter()
@@ -215,8 +260,10 @@ fn create_interior_flank(plan: &mut Plan<'_>, v: u32, sector: &[usize], half_wid
         let pw = Vec3::from(plan.old.positions[spoke as usize]);
         let len = (pw - pv).length();
         let t = if len > 1e-12 {
+            clamp.record(half_width, MAX_EDGE_FRAC * len, false);
             (half_width / len).clamp(0.0, MAX_EDGE_FRAC)
         } else {
+            clamp.record(half_width, 0.0, true);
             0.0
         };
         let pos = pv.lerp(pw, t).to_array();
@@ -229,7 +276,7 @@ fn create_interior_flank(plan: &mut Plan<'_>, v: u32, sector: &[usize], half_wid
     }
 
     if sector.len() == 1 {
-        return create_single_face_flank(plan, v, sector[0], id, half_width);
+        return create_single_face_flank(plan, v, sector[0], id, half_width, clamp);
     }
 
     // Pole with >= 3 faces in sector: displace along average unit direction of transverse spokes.
@@ -252,6 +299,11 @@ fn create_interior_flank(plan: &mut Plan<'_>, v: u32, sector: &[usize], half_wid
     } else {
         Vec3::ZERO
     };
+    if min_len > 1e-12 {
+        clamp.record(half_width, MAX_EDGE_FRAC * min_len, false);
+    } else {
+        clamp.record(half_width, 0.0, true);
+    }
     let dist = half_width.min(MAX_EDGE_FRAC * min_len);
     let pos = (pv + dir * dist).to_array();
 
@@ -290,12 +342,11 @@ struct KiteCap {
 
 fn create_kite_cap(
     plan: &mut Plan<'_>,
-    v_end: u32,
-    v_adj: u32,
-    f_left: usize,
-    f_right: usize,
+    [v_end, v_adj]: Edge,
+    (f_left, f_right): (usize, usize),
     half_width: f32,
     both_ends_interior: bool,
+    clamp: &mut ClampTracker,
 ) -> Result<KiteCap, String> {
     if plan.faces[f_left].corners.len() != 4 || plan.faces[f_right].corners.len() != 4 {
         return Err("all-quad interior bevel termination requires quad end faces".into());
@@ -308,9 +359,12 @@ fn create_kite_cap(
     } else {
         MAX_EDGE_FRAC
     };
+    // MIN_KITE_FRAC is an intentional lower floor for interior termination, not width overflow.
     let t_c = if edge_len > 1e-12 {
+        clamp.record(half_width, max_t * edge_len, false);
         (half_width / edge_len).clamp(MIN_KITE_FRAC, max_t)
     } else {
+        clamp.record(half_width, 0.0, true);
         MIN_KITE_FRAC
     };
 
@@ -324,8 +378,8 @@ fn create_kite_cap(
     let (b_l, q_l) = face_shoulder_pair(plan, f_left, v_end, v_adj)?;
     let (b_r, q_r) = face_shoulder_pair(plan, f_right, v_end, v_adj)?;
 
-    let left = bilinear_kite_vertex(plan, f_left, v_end, v_adj, b_l, q_l, t_c, half_width);
-    let right = bilinear_kite_vertex(plan, f_right, v_end, v_adj, b_r, q_r, t_c, half_width);
+    let left = bilinear_kite_vertex(plan, f_left, v_end, v_adj, b_l, q_l, t_c, half_width, clamp);
+    let right = bilinear_kite_vertex(plan, f_right, v_end, v_adj, b_r, q_r, t_c, half_width, clamp);
 
     Ok(KiteCap {
         center,
@@ -369,6 +423,7 @@ fn bilinear_kite_vertex(
     q: u32,
     t_c: f32,
     half_width: f32,
+    clamp: &mut ClampTracker,
 ) -> u32 {
     let p_end = Vec3::from(plan.old.positions[v_end as usize]);
     let p_adj = Vec3::from(plan.old.positions[v_adj as usize]);
@@ -377,8 +432,10 @@ fn bilinear_kite_vertex(
 
     let min_trans = (p_b - p_end).length().min((p_q - p_adj).length());
     let s = if min_trans > 1e-12 {
+        clamp.record(half_width, MAX_EDGE_FRAC * min_trans, false);
         (half_width / min_trans).clamp(0.0, MAX_EDGE_FRAC)
     } else {
+        clamp.record(half_width, 0.0, true);
         0.0
     };
 
@@ -402,6 +459,7 @@ struct BevelState {
     flank_right: Vec<Option<u32>>,
     flank_vertices: Vec<u64>,
     bevel_faces: Vec<u64>,
+    clamp: ClampTracker,
 }
 
 fn split_chain_vertices(
@@ -424,6 +482,7 @@ fn split_chain_vertices(
         flank_right: vec![None; n_verts],
         flank_vertices: Vec::new(),
         bevel_faces: Vec::new(),
+        clamp: ClampTracker::new(),
     };
 
     for idx in 0..n_verts {
@@ -438,24 +497,24 @@ fn split_chain_vertices(
             let (ls, rs) = boundary_endpoint_sectors(&fans[idx], l_f, r_f, true)?;
             let (b_in, _) = plan.face_neighbors(ls[ls.len() - 1], v);
             let (_, b_out) = plan.face_neighbors(rs[0], v);
-            let vl = create_boundary_flank(plan, v, &ls, b_in, half_width, uv_uniform);
-            let vr = create_boundary_flank(plan, v, &rs, b_out, half_width, uv_uniform);
+            let vl = create_boundary_flank(plan, v, &ls, b_in, half_width, uv_uniform, &mut state.clamp);
+            let vr = create_boundary_flank(plan, v, &rs, b_out, half_width, uv_uniform, &mut state.clamp);
             (ls, rs, vl, vr)
         } else if is_end {
             let (l_f, r_f) = side_faces[n_edges - 1];
             let (ls, rs) = boundary_endpoint_sectors(&fans[idx], l_f, r_f, false)?;
             let (_, b_out) = plan.face_neighbors(ls[0], v);
             let (b_in, _) = plan.face_neighbors(rs[rs.len() - 1], v);
-            let vl = create_boundary_flank(plan, v, &ls, b_out, half_width, uv_uniform);
-            let vr = create_boundary_flank(plan, v, &rs, b_in, half_width, uv_uniform);
+            let vl = create_boundary_flank(plan, v, &ls, b_out, half_width, uv_uniform, &mut state.clamp);
+            let vr = create_boundary_flank(plan, v, &rs, b_in, half_width, uv_uniform, &mut state.clamp);
             (ls, rs, vl, vr)
         } else {
             let prev_edge = if idx == 0 { n_edges - 1 } else { idx - 1 };
             let (l_in, r_in) = side_faces[prev_edge];
             let (l_out, r_out) = side_faces[idx];
             let (ls, rs) = interior_sectors(plan, v, &fans[idx], l_in, r_in, l_out, r_out)?;
-            let vl = create_interior_flank(plan, v, &ls, half_width, uv_uniform);
-            let vr = create_interior_flank(plan, v, &rs, half_width, uv_uniform);
+            let vl = create_interior_flank(plan, v, &ls, half_width, uv_uniform, &mut state.clamp);
+            let vr = create_interior_flank(plan, v, &rs, half_width, uv_uniform, &mut state.clamp);
             (ls, rs, vl, vr)
         };
 
@@ -488,7 +547,14 @@ fn attach_kite_cap(
     single_edge_both: bool,
     is_start: bool,
 ) -> Result<KiteCap, String> {
-    let cap = create_kite_cap(plan, v_end, v_adj, f_l, f_r, half_width, single_edge_both)?;
+    let cap = create_kite_cap(
+        plan,
+        [v_end, v_adj],
+        (f_l, f_r),
+        half_width,
+        single_edge_both,
+        &mut state.clamp,
+    )?;
     if chain_verts.contains(&cap.left_shoulder) || chain_verts.contains(&cap.right_shoulder) {
         return Err("bevel chain folds back onto an interior endpoint's adjacent shoulder vertex".into());
     }
@@ -599,6 +665,32 @@ struct BevelOutput {
     center_vertices: Vec<u64>,
     flank_vertices: Vec<u64>,
     bevel_faces: Vec<u64>,
+    clamped_vertices: usize,
+    max_width_m: f32,
+}
+
+fn build_bevel_details(out: &BevelOutput, width_m: f32) -> serde_json::Value {
+    let max_width_m = if out.max_width_m.is_finite() {
+        out.max_width_m
+    } else {
+        0.0
+    };
+    let mut details = json!({
+        "center_vertices": out.center_vertices,
+        "flank_vertices": out.flank_vertices,
+        "bevel_faces": out.bevel_faces,
+        "clamped_vertices": out.clamped_vertices,
+        "max_width_m": max_width_m,
+    });
+    if out.clamped_vertices > 0 {
+        let msg = format!(
+            "bevel width_m ({width_m:.6} m) exceeded local face span at {} vertex(es) and was clamped; \
+             max unclamped width_m is {max_width_m:.6} m",
+            out.clamped_vertices
+        );
+        details["warnings"] = json!([msg]);
+    }
+    details
 }
 
 fn bevel_single(
@@ -709,16 +801,14 @@ fn bevel_single(
         center_vertices,
         flank_vertices: state.flank_vertices,
         bevel_faces: state.bevel_faces,
+        clamped_vertices: state.clamp.clamped_vertices,
+        max_width_m: state.clamp.max_width_m,
     })
 }
 
 pub fn bevel(plan: &mut Plan<'_>, vertices: &[u32], width_m: f32, closed: bool, segments: usize) -> Result<(), String> {
     let out = bevel_single(plan, vertices, width_m, closed, segments)?;
-    plan.details = json!({
-        "center_vertices": out.center_vertices,
-        "flank_vertices": out.flank_vertices,
-        "bevel_faces": out.bevel_faces,
-    });
+    plan.details = build_bevel_details(&out, width_m);
     Ok(())
 }
 
@@ -768,11 +858,9 @@ pub fn bevel_mirrored(
             out.center_vertices.extend(other.center_vertices);
             out.flank_vertices.extend(other.flank_vertices);
             out.bevel_faces.extend(other.bevel_faces);
-            plan.details = json!({
-                "center_vertices": out.center_vertices,
-                "flank_vertices": out.flank_vertices,
-                "bevel_faces": out.bevel_faces,
-            });
+            out.clamped_vertices += other.clamped_vertices;
+            out.max_width_m = out.max_width_m.min(other.max_width_m);
+            plan.details = build_bevel_details(&out, width_m);
             Ok(())
         }
     }

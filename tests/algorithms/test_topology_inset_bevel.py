@@ -581,3 +581,42 @@ def test_bevel_validation_errors() -> None:
         topo.bevel(grid, vertices=[101], width_m=0.1, segments=1)
     with pytest.raises(ValueError, match="unknown point ID"):
         topo.bevel(grid, vertices=[101, 9999], width_m=0.1, segments=1)
+
+
+def test_bevel_and_inset_report_and_warn_on_clamping() -> None:
+    grid = _grid(4)
+    # Normal bevel reports zero clamping and finite max_width_m without warnings.
+    _, ok_bevel = topo.bevel(grid, vertices=[101, 105, 109, 113], width_m=0.2, segments=1)
+    assert ok_bevel["clamped_vertices"] == 0
+    assert ok_bevel["max_width_m"] == pytest.approx(0.9, abs=1e-5)
+    assert ok_bevel["warnings"] == []
+
+    # Oversized bevel reports clamped_vertices, max_width_m, and an actionable warning.
+    _, clamped_bevel = topo.bevel(grid, vertices=[101, 105, 109, 113], width_m=5.0, segments=1)
+    assert clamped_bevel["clamped_vertices"] == 8
+    assert clamped_bevel["max_width_m"] == pytest.approx(0.9, abs=1e-5)
+    assert any("clamped" in w and "max unclamped width_m" in w for w in clamped_bevel["warnings"])
+
+    # Interior segments=2 with small width hitting MIN_KITE_FRAC does not falsely warn.
+    grid5 = _grid(5)
+    _, kite_ok = topo.bevel(grid5, vertices=[106, 111, 116], width_m=0.05, segments=2)
+    assert kite_ok["clamped_vertices"] == 0
+    assert kite_ok["warnings"] == []
+
+    # Normal inset reports zero clamping; oversized inset warns with clamped_vertices and max_thickness_m.
+    single = _grid(2)
+    _, ok_inset = topo.inset(single, faces=[700], thickness_m=0.2)
+    assert ok_inset["clamped_vertices"] == 0
+    assert ok_inset["max_thickness_m"] == pytest.approx(0.45, abs=1e-5)
+    assert ok_inset["warnings"] == []
+
+    _, clamped_inset = topo.inset(single, faces=[700], thickness_m=5.0)
+    assert clamped_inset["clamped_vertices"] == 4
+    assert clamped_inset["max_thickness_m"] == pytest.approx(0.45, abs=1e-5)
+    assert any("clamped" in w and "max unclamped thickness_m" in w for w in clamped_inset["warnings"])
+
+    # Pure normal extrude (thickness_m=0.0) has no clamping and max_thickness_m is None.
+    _, ext_rep = topo.inset(grid, faces=[704], thickness_m=0.0, depth_m=0.1)
+    assert ext_rep["clamped_vertices"] == 0
+    assert ext_rep["max_thickness_m"] is None
+    assert ext_rep["warnings"] == []
