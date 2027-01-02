@@ -62,6 +62,15 @@ def test_a_picture_is_as_high_as_the_camera_says_whatever_its_shape(size: tuple[
     assert [int(shown.any(axis=axis).sum()) for axis in (0, 1)] == [20, 20]
 
 
+@pytest.mark.parametrize("literal", ["item[1]", "item?"])
+@pytest.mark.parametrize("key", ["only", "hide"])
+def test_frame_camera_matches_brackets_and_question_marks_literally(literal: str, key: str) -> None:
+    keep, omit = (literal, "item1") if key == "only" else ("item1", literal)
+    scene = {keep: _box((0, 0, 0)), omit: _box((100, 0, 0))}
+    for look in ({key: literal}, kata.Data({key: literal})):
+        assert kata.frame_camera(scene, look=look)["look_at"] == [0, 0, 0]
+
+
 def test_orbit_camera_geometry_poles_lens_and_roll() -> None:
     target = (0.1, 0.8, -0.2)
     front = kata.orbit_camera(target, azimuth_deg=0.0, elevation_deg=0.0, distance_m=2.0)

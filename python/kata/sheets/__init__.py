@@ -339,7 +339,7 @@ def sheet(  # noqa: PLR0913
     height_m: float | None = None,
     size: tuple[int, int] | None = None,
 ) -> Sheet:
-    """See a model from many sides in one picture, or compare several side by side, such as yours and a reference.
+    """Show turntable views of a model from all sides in one picture, or compare models side by side.
 
     `kata.sheet({"game": reference, "mine": character}).save("all.png")` is a whole comparison. Each model is a
     `Character`, a mapping of slots, or one `Geometry`. A `Character` shows every part it holds, also those it was made

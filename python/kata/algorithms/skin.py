@@ -218,9 +218,10 @@ def closest_points(  # noqa: PLR0913
     max_angle_deg: _NormalAngle | None = None,
     max_distance_m: NonNegative | None = None,
 ) -> dict[str, NDArray[Any]]:
-    """Measure the distance or gap between two meshes, as of hat and head, or how far points stand off a surface.
+    """Measure the gap between two meshes, as of hat and head, or find floating straps and rings.
 
     Find the nearest surface points and stable face IDs, optionally filtering by normal and distance.
+    To check how far a strap stands off a shoulder, give the shoulder mesh and the attachment points on the strap.
 
     Each row gives the closest XYZ `point`, `distance`, `signed_distance`, stable polygon `face` ID (uint64),
     and the original fan `triangle` row (uint32) with its `barycentric` weights, even within a `region`.
