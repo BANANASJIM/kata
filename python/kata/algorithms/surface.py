@@ -3641,9 +3641,12 @@ def extract_strands(  # noqa: PLR0913
 
     Inspect `unresolved` before using `surface_trace_guides(support, rows=report["rows"])`.
     The reader compares the fitted sections with their own source piece in both directions.
-    It skips a piece if the maximum exceeds either `max_deviation` times the source bounding-box
-    diagonal or `max_deviation_m` in metres. See `deviation` for both distances and the limit.
-    A welded mass, a solid tail or a fork can be impossible to represent as strips.
+    `repairs` names editable strips with a reversed rim or local errors above `max_deviation_m` or
+    `max_deviation` times the source width estimate (area over half the outline, using at least
+    the source diagonal for length). Each interval gives root-to-tip fractions `u`, maximum error
+    in metres and a fold flag. A poor corner alone keeps the strip. A broad surface without strip
+    paths or multiple tips collapsed to one path can be skipped if the 90th percentile exceeds
+    the local tolerance and the peak also exceeds the absolute limit. See `deviation` for both.
 
     The drawing under `curves` carries curve_width, curve_thickness and curve_normal at each station.
     The rows give transverse lines and section profiles. At narrow openings over a lower layer or
@@ -3758,6 +3761,8 @@ def coverage_raycast(  # noqa: PLR0913
     `fit` result lists `exposed_roots`, `exposed_skin` where the original covered the support, and
     `breakthroughs` where a lower source strip now comes to the surface. Inspect these candidates in
     oblique views. A fold or a change in visibility at a silhouette can also change the ray order.
+    `over_limit` lists original piece numbers above tolerance on the loft. `repairs` retains the
+    reader's named intervals for editing. `unresolved` retains the missing or ambiguous input pieces.
 
     For skin that shows where hair or cloth should hide it, such as a bald spot on a scalp.
     Pure read-only diagnostic returning `total_count`, `covered_count`, `uncovered_count`, `uncovered_ratio`,

@@ -97,7 +97,8 @@ def test_row_audit_distinguishes_a_gap_from_a_lower_strip_breaking_through() -> 
     assert audit["exposed_roots"] == ["fan/0"]
     assert audit["breakthroughs"] == [{"strip": "fan/0", "over_source": 1, "rays": 1}]
     assert len(audit["exposed_skin"]) == 1
-    assert "0" in audit["unresolved"]
+    assert "0" in audit["over_limit"]
+    assert not audit["unresolved"]
     assert audit["deviation"]["0"]["width_ratio"] > 0.25
 
 
@@ -212,3 +213,36 @@ def test_fitted_rows_name_unsupported_settings_and_return_curve_profiles() -> No
     for key, value in {"smooth_radius_m": 0.02, "detach_u": 0.2, "lift_profile": [0.01]}.items():
         with pytest.raises(ValueError, match=key):
             surface.surface_trace_guides(support, rows=rows, **{key: value})
+
+
+def test_a_local_error_keeps_the_strip_and_names_its_interval() -> None:
+    original = _pleats()
+    _, read = surface.extract_strands(original, root_direction=(0, 1, 0), max_deviation_m=0.002)
+    assert read["rows"]
+    assert read["repairs"]
+    for name, repair in read["repairs"].items():
+        row, i = name.rsplit("/", 1)
+        assert repair["source"] == read["sources"][row][int(i)]
+        assert str(repair["source"]) not in read["unresolved"]
+        worst = max(repair["intervals"], key=lambda section: section["maximum_m"])
+        assert worst["maximum_m"] > 0.002
+        assert 0 <= worst["u"][0] < worst["u"][1] <= 1
+
+
+def test_fitted_warning_points_to_editable_lines() -> None:
+    support = Geometry.polygons([[-1, -1, 0.1], [1, -1, 0.1], [0, 1, 0.1]], [[0, 1, 2]])
+    _, read = surface.extract_strands(_pleats(), root_direction=(0, 1, 0))
+    _, report = surface.surface_trace_guides(support, rows=read["rows"])
+    assert report["warnings"]
+    for message in report["warnings"]:
+        assert "crosswise lines" in message
+        assert "lift_profile" not in message
+        assert "detach_u" not in message
+
+
+def test_a_fold_is_reported_even_when_closest_points_are_near() -> None:
+    path = np.array([[0.0, 0, 0], [0, 0.01, 0], [0, 0.02, 0]])
+    across = np.array([[1.0, 0, 0], [0.6, 0.8, 0], [0.6, 0.8, 0]])
+    strip = measure_rows.Strip(0, path, across, np.full(3, 0.04), np.zeros(3), np.zeros(3), 0.02, 1)
+    measure_rows.repair_intervals([strip], np.zeros(8), np.zeros(9), 0.025)
+    assert strip.repairs == [{"interval": 0, "maximum_m": 0, "fold": True}]

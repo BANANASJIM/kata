@@ -172,6 +172,7 @@ def finish_lock(  # noqa: PLR0913
 ) -> kata.Character:
     """Add a named offset to the free part of one fitted lock before lofting. Moves use millimetres."""
     rails = geometry(c, slot)
+    known(lock, (key[7:-2] for key in rails.edge if key.startswith("region/") and key.endswith("/T")), "fitted lock")
     indices = []
     shared = np.zeros(len(rails.point["id"]), dtype=np.bool_)
     for key, mask in rails.edge.items():
@@ -187,8 +188,15 @@ def finish_lock(  # noqa: PLR0913
     mid = (a + b) / 2
     arc = distances(mid)
     factor = _spread(width, arc / arc[-1])[:, None]
-    half = (b - a) * factor / 2
-    changed = shift((mid - half, mid + half, t), moves)
+    side = b - a
+    half = side * factor / 2
+    # Preserve the crest height and its share of the chord. The rims meet at a pointed tip.
+    squared = (side * side).sum(axis=1, keepdims=True)
+    lateral = np.divide(
+        ((t - mid) * side).sum(axis=1, keepdims=True), squared, out=np.zeros_like(squared), where=squared > 0
+    )
+    crest = t + (factor - 1) * lateral * side
+    changed = shift((mid - half, mid + half, crest), moves)
     free = ~shared[points].any(axis=0)
     ids = rails.point["id"][points[:, free]].ravel()
     delta = (np.asarray(changed) - original)[:, free].reshape(-1, 3) / 1000

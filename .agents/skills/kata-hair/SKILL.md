@@ -34,6 +34,8 @@ Open the style and change it lock by lock, or draw on a head of your own. Import
 
 ## Change one lock
 
+For a [fitted row](references/draw.md#read-a-drawing-from-finished-strips), use `finish_lock` to move or narrow one strip in a removable step. For a drawn layer, use `revise_lock` as below.
+
 ```python
 import sys
 from pathlib import Path

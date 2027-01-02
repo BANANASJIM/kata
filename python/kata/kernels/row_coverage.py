@@ -85,49 +85,68 @@ def _piece(mesh: Mesh, mask: NDArray[Any]) -> Mesh:
     return p[take], inv.reshape(-1, 3).astype(np.uint32)
 
 
-def _distance(mesh: Mesh, samples: NDArray[Any]) -> float:
+def _closest(mesh: Mesh, samples: NDArray[Any]) -> dict[str, NDArray[Any]]:
     p, t = mesh
-    hit = native.closest_points({"positions": p, "indices": t}, samples, np.arange(len(t)))
-    return float(hit["distance"].max())
+    return native.closest_points({"positions": p, "indices": t}, samples, np.arange(len(t)))
 
 
-def deviation(ref: Mesh, output: Mesh, relative: float, absolute: float) -> dict[str, float]:
-    """Base the acceptance limit on the source alone, even when a fold inflates the fitted width."""
-    missing = _distance(output, ref[0])
-    excess = _distance(ref, output[0])
-    span = float(np.linalg.norm(np.ptp(ref[0], axis=0)))
-    return {
-        "missing_m": missing,
-        "excess_m": excess,
-        "maximum_m": max(missing, excess),
+def _dimensions(mesh: Mesh) -> tuple[float, float, float]:
+    """Use area over half the outline as a width estimate, with the diagonal for closed pieces."""
+    p, t = mesh
+    a, b, c = p[t].transpose(1, 0, 2)
+    area = float(np.linalg.norm(np.cross(b - a, c - a), axis=1).sum() / 2)
+    span = float(np.linalg.norm(np.ptp(p, axis=0)))
+    edges = np.sort(np.stack([t, np.roll(t, 1, axis=1)], axis=2).reshape(-1, 2), axis=1)
+    unique, counts = np.unique(edges, axis=0, return_counts=True)
+    start, end = p[unique[counts == 1]].transpose(1, 0, 2)
+    length = max(span, float(np.linalg.norm(end - start, axis=1).sum() / 2))
+    return span, area / length, area / span**2
+
+
+def deviation(
+    ref: Mesh, output: Mesh, relative: float, absolute: float
+) -> tuple[dict[str, float], NDArray[Any], NDArray[Any]]:
+    """Keep local outliers separate from the error over the body of a strip."""
+    missing = _closest(output, ref[0])
+    excess = _closest(ref, output[0])["distance"]
+    span, width, compactness = _dimensions(ref)
+    peak = np.zeros(len(output[1]))
+    np.maximum.at(peak, missing["triangle"], missing["distance"])
+    dist = missing["distance"]
+    record = {
+        "missing_m": float(dist.max()),
+        "excess_m": float(excess.max()),
+        "maximum_m": float(max(dist.max(), excess.max())),
+        "p90_m": float(max(np.percentile(dist, 90), np.percentile(excess, 90))),
         "source_span_m": span,
-        "limit_m": min(relative * span, absolute),
+        "source_width_m": width,
+        "area_over_span_squared": compactness,
+        "limit_m": min(relative * width, absolute),
     }
-
-
-def reason(key: str, record: Mapping[str, float]) -> str:
-    return (
-        f"Piece {key} cannot be fitted as strips. Maximum deviation {record['maximum_m'] * 1000:.2f} mm "
-        f"exceeds {record['limit_m'] * 1000:.2f} mm. Separate welded branches or draw the missing strips"
-    )
+    return record, peak, excess
 
 
 def deviations(
     reference: Mesh, fit: Mesh, source: NDArray[Any], made: NDArray[Any], read: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Two-sided vertex-to-triangle maxima, grouped by the source component including its reverse wall."""
-    unknown = dict(read["unresolved"])
+    over_limit = []
     records = {}
     for i in np.unique(made):
         key = str(i)
         ref = _piece(reference, source == i)
         output = _piece(fit, made == i)
-        record = deviation(ref, output, read["max_deviation"], read["max_deviation_m"])
+        record, _, _ = deviation(ref, output, read["max_deviation"], read["max_deviation_m"])
         width = read["peak_width_m"][key]
         records[key] = {**record, "width_m": width, "width_ratio": record["maximum_m"] / width}
         if record["maximum_m"] > record["limit_m"]:
-            unknown[key] = reason(key, record)
-    return {"deviation": records, "unresolved": unknown}
+            over_limit.append(key)
+    return {
+        "deviation": records,
+        "over_limit": over_limit,
+        "unresolved": read["unresolved"],
+        "repairs": read.get("repairs", {}),
+    }
 
 
 # Probe from inside the rim up to a neighbouring strip one eighth of a width away.

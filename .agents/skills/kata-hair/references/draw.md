@@ -196,8 +196,9 @@ reapplying offsets by point ID. When saving a preset, start from a separate alig
 the fitted rows and edit steps remain.
 
 For long strips, add `row_spacing_m=0.04` when reading to get more stations.
-A welded mass or a braid may have no usable rows. The reader skips pieces that exceed either
-a fraction of the original span or an absolute error in metres. `topology` identifies pieces
+Use `read["repairs"]` to find a strip, the affected interval from root to tip, its maximum
+error in metres and whether a rim folds back. A large local error keeps the strip editable.
+Only poor fits without a usable strip layout are omitted. `topology` identifies pieces
 read by tracing paired triangles and those needing geometric sections. `widened` records added width
 per station. Set `width_overlap=1` to leave widths alone. `open_gaps` lists exposed intervals.
 

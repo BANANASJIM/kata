@@ -21,7 +21,7 @@ import lines
 import part_fit
 import take_ref
 from common import BASE, geometry
-from kata.algorithms import mesh, skin, surface
+from kata.algorithms import hair, mesh, skin, source, surface
 
 SKILLS = Path(__file__).parents[2] / ".agents" / "skills"
 
@@ -280,3 +280,27 @@ def test_a_wrong_name_is_answered_with_the_right_ones() -> None:
         take_ref.reference(model, {"part/skn": None})
     with pytest.raises(ValueError, match=r"No joint 'hand_L'\. There are hand\.L"):
         take_ref.reference(model, {"part/skin": None}, ankle=("hand_L", "index1.L"))
+
+
+def test_narrow_a_fitted_strip_with_an_off_centre_crest(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path)
+    support = kata.Geometry.polygons([[-1, -1, -1], [1, -1, -1], [0, 1, -1]], [[0, 1, 2]])
+    base = lib.add("support", support, kind="geometry", source="test", author="test", license="MIT")
+    c = kata.Character(lib).apply(source.load, "skin", id="start", value=base)
+    profile = {
+        "width_m": [0.04, 0.04, 0.0],
+        "crest_m": [0.004, 0.004, 0.0],
+        "bias": [0.4] * 3,
+        "across": [[1, 0, 0]] * 3,
+    }
+    row = {"start": [[0, 0.2, 0]], "through": [[[0, 0.1, 0]]], "end": [[0, 0, 0]], "count": 1, "profiles": [profile]}
+    c = c.apply(surface.surface_trace_guides, "lines", id="trace", surface=kata.Live("skin"), rows={"fan": row})
+    with pytest.raises(ValueError, match="fan/0"):
+        lines.finish_lock(c, "lines", "fan/8", "miss")
+    for width in (0.8, 0.6):
+        result = lines.finish_lock(c, "lines", "fan/0", "narrow", width=[1, width, width])
+        g = geometry(result, "lines")
+        hair.hair_sheet(g, pairs="named")
+        edges = g.edge["point"][g.edge["region/fan/0/T"]]
+        crest = g.point["position"][edges[len(edges) // 2, 0]]
+        np.testing.assert_allclose(crest, [0.04 * 0.4 * width, 0.1, 0.004], atol=1e-6)

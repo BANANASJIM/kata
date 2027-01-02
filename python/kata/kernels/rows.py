@@ -252,9 +252,12 @@ def layout(
         strip = [np.asarray(tree.regions[f"{key}/{side}"]) for side in "ABT"]
         depth = float(np.max(depths[edge["point"][np.concatenate(strip)]]))
         if depth > spec["clearance_m"]:
-            report["warnings"].append(
-                f"{key}: {depth * 1000:.2f} mm inside support. Raise lift_profile, give through lines or detach_u"
+            advice = (
+                "Move the fitted crosswise lines outward"
+                if "profiles" in rows[key.rsplit("/", 1)[0]]
+                else "Raise lift_profile, give through lines or detach_u"
             )
+            report["warnings"].append(f"{key}: {depth * 1000:.2f} mm inside support. {advice}")
     return point, edge, report
 
 

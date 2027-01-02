@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -28,6 +28,9 @@ _MAX_BIAS = 0.4
 _MIN_RISE = 0.02
 _PROBES = np.linspace(-0.6, 0.6, 13)
 _MAX_RISE = 0.36
+# A sheet three or more widths long can still be a strip with a poorly fitted end.
+_BROAD_AREA = 1 / 3
+_FAN_TIPS = 4
 
 
 @dataclass
@@ -42,6 +45,7 @@ class Strip:
     branches: int
     child: bool = False
     root: str = ""
+    repairs: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _starts(xyz: Array, tri: np.ndarray[Any, Any], extent: Array) -> np.ndarray[Any, Any]:
@@ -203,6 +207,34 @@ def _fit_runs(  # noqa: PLR0913
     return candidates
 
 
+def repair_intervals(parts: list[Strip], faces: Array, vertices: Array, limit: float) -> None:
+    # Each interval has four triangles and each station three points in _section_mesh.
+    errors = faces.reshape(-1, 4).max(1)
+    nodes = vertices.reshape(-1, 3).max(1)
+    offset = 0
+    for i, part in enumerate(parts):
+        count = len(part.center) - 1
+        stations = nodes[offset + i : offset + i + count + 1]
+        worst = np.maximum(errors[offset : offset + count], np.maximum(stations[:-1], stations[1:]))
+        chord = part.axis * part.width[:, None]
+        along = np.diff(part.center, axis=0)
+        # A rim doubling back on the centre line pinches the surface even when it stays near the source.
+        folds = abs((along * np.diff(chord, axis=0)).sum(1)) / 2 > (along * along).sum(1)
+        for j in np.flatnonzero((worst > limit) | folds):
+            part.repairs.append({"interval": int(j), "maximum_m": float(worst[j]), "fold": bool(folds[j])})
+        offset += count
+
+
+def _reject(info: dict[str, Any], check: dict[str, float], runs: int, absolute: float) -> str:
+    if info["method"] == "topology" or check["p90_m"] <= check["limit_m"] or check["maximum_m"] <= absolute:
+        return ""
+    if check["area_over_span_squared"] >= _BROAD_AREA:
+        return "broad surface without continuous strip paths"
+    if info["tips"] >= _FAN_TIPS and runs == 1:
+        return "multiple tips collapsed into one path"
+    return ""
+
+
 def measure(  # noqa: PLR0913
     xyz: Array,
     tri: np.ndarray[Any, Any],
@@ -256,11 +288,17 @@ def measure(  # noqa: PLR0913
             unknown.setdefault(str(i), "No continuous strip sections")
             continue
         source = (points.astype(np.float32), indices.reshape(-1, 3).astype(np.uint32))
-        check = row_coverage.deviation(source, _section_mesh(candidates, origin), max_deviation, max_deviation_m)
+        check, face_error, vertex_error = row_coverage.deviation(
+            source, _section_mesh(candidates, origin), max_deviation, max_deviation_m
+        )
         errors[str(i)] = check
-        if check["maximum_m"] > check["limit_m"]:
-            unknown[str(i)] = row_coverage.reason(str(i), check)
+        if why := _reject(topology[str(i)], check, len(candidates), max_deviation_m):
+            unknown[str(i)] = (
+                f"Piece {i}: {why}. 90th percentile deviation {check['p90_m'] * 1000:.2f} mm "
+                f"exceeds {check['limit_m'] * 1000:.2f} mm"
+            )
             continue
+        repair_intervals(candidates, face_error, vertex_error, check["limit_m"])
         strips.extend(candidates)
     pairs = {str(key): value for key, value in paired.items()}
     owner = row_coverage.source_ids((xyz, tri), pairs)
@@ -571,9 +609,17 @@ def read(  # noqa: PLR0913
     prominent = []
     pieces = {}
     roots = {}
+    repairs = {}
     for index, indices in enumerate(_groups(parts) if parts else []):
         name = f"row{index}"
         group = [parts[i] for i in indices]
+        for i, part in enumerate(group):
+            if part.repairs:
+                shift = int(part.root.startswith("under"))
+                for issue in part.repairs:
+                    j = issue.pop("interval") + shift
+                    issue["u"] = [j / (len(part.center) - 1), (j + 1) / (len(part.center) - 1)]
+                repairs[f"{name}/{i}"] = {"source": part.piece, "intervals": part.repairs}
         rows[name] = _record(group, origin)
         pieces[name] = [p.piece for p in group]
         roots.update({f"{name}/{i}": p.root for i, p in enumerate(group)})
@@ -588,6 +634,7 @@ def read(  # noqa: PLR0913
         "peak_width_m": widths,
         "rows": rows,
         "roots": roots,
+        "repairs": repairs,
         "sources": pieces,
         "prominent": prominent,
         "inferred": inferred,
