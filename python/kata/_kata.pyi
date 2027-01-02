@@ -379,7 +379,13 @@ def kernel_bind_chains(
     cut: Sequence[bool] | None = None,
     rings: ArrayLike | None = None,
 ) -> tuple[NDArray[np.uint16], NDArray[np.float32], dict[str, Any]]: ...
-def kernel_flip_caps(positions: ArrayLike, faces: ArrayLike) -> tuple[NDArray[np.uint32], dict[str, Any]]: ...
+def kernel_flip_caps(
+    positions: ArrayLike,
+    faces: ArrayLike,
+    *,
+    point_ids: ArrayLike | None = None,
+    face_ids: ArrayLike | None = None,
+) -> tuple[NDArray[np.uint32], dict[str, Any]]: ...
 def kernel_boundary_loops(positions: ArrayLike, faces: ArrayLike) -> list[NDArray[np.uint32]]: ...
 def kernel_intersecting_faces(
     a_positions: ArrayLike,

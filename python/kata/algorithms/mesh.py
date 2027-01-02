@@ -148,13 +148,16 @@ def flip_caps(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
     (True, 0)
     """
     _require_face_mesh(geometry, "flip_caps", allow_empty=True)
-    if len(geometry.face["size"]) == 0:
-        return geometry, {"caps": [], "flips": [], "kept": [], "finished": True, "faces": [], "hinge_faults": 0}
     if (geometry.face["size"] != TRIANGLE).any():
         message = "flip_caps needs a triangle geometry"
         raise ValueError(message)
     judged = geometry.point.get("rest", geometry.point["position"])
-    triangles, raw = native.flip_caps(judged, packing.triangles(geometry))
+    triangles, raw = native.flip_caps(
+        judged,
+        packing.triangles(geometry),
+        point_ids=geometry.point["id"],
+        face_ids=geometry.face["id"],
+    )
     report = mesh_topology.flip_caps_report(geometry.point["id"], raw)
     corner = mesh_topology.remap_flipped_corners(geometry.corner, triangles, raw["faces"])
     return geometry.replace(corner=corner), report

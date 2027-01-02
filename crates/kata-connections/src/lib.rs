@@ -34,7 +34,7 @@ use anchors::Sample;
 pub use anchors::{Found, Places, cut_since, mirrored};
 pub use attachment::{Attachment, Target};
 pub use follow::selected_rows;
-pub use kata_geodesic::{Flip, Flipped, flip_caps};
+pub use kata_geodesic::{Flip, Flipped, flip_caps, flip_caps_with_ids};
 use kinds::{End, Kind, Rigid, fit, fit_shell};
 pub use shells::{components, count_split_faces, grouped_shells, labels};
 use std::collections::{BTreeSet, HashMap};
