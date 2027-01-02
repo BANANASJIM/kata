@@ -495,6 +495,24 @@ def _crossing_warnings(crossings: Mapping[str, Mapping[str, int]]) -> list[str]:
     return found
 
 
+def _unknown_co_active_warning(desk: _Desk, drawn: Mapping[str, _Line]) -> list[str]:
+    referenced = {
+        *(name for pair in desk.surface.co_active for name in pair),
+        *(name for mix in desk.surface.co_mixes for name, _ in mix),
+        *(name for pair in desk.surface.arc_pairs for name in pair),
+    }
+    if not referenced:
+        return []
+    available = set(desk.surface.states) | {state for one in drawn.values() for state in one.states if state}
+    if missing := sorted(referenced - available):
+        message = (
+            f"co_active/arcs references morphs {missing} not present on the driver or strokes; "
+            f"known morphs: {sorted(available)}"
+        )
+        return [message]
+    return []
+
+
 def _warnings(
     desk: _Desk,
     sides: Sequence[str],
@@ -546,6 +564,7 @@ def _warnings(
                 f"alone in them. The surface takes {desk.known()}"
             )
     found.extend(_crossing_warnings(crossings))
+    found.extend(_unknown_co_active_warning(desk, drawn))
     return found
 
 
@@ -655,10 +674,12 @@ def layer_strip(  # noqa: PLR0913
     Each stroke takes the following keys. Only `points` is required. Lengths are in metres.
 
     - `points`: `[x, y, z]` in world space (as `Picture.points_at` reads them off a picture), or `[u, v]` in the
-      `camera` view (front `+Z` by default, matching `kata.render(..., camera=camera, look={"grid": True})`), which
-      takes the depth of the surface or of the curve it hangs on where that is closer to the camera. On a curve also
-      `[t, out, up, forward]` in the view frame: how far along it, 0 to 1, and how far off it. `report["strokes"]` is
-      `strokes` with the places of those on a curve in this last form, which fits another mesh too.
+      `camera` view projected from the world origin onto camera `(right, up)` (front `+Z` by default, matching
+      `kata.render(..., camera=camera, look={"grid": True})`, so in a back `[180, 0]` view `right = -X` regardless of
+      an `orbit_camera` target), which takes the depth of the surface or of the curve it hangs on where that is closer
+      to the camera. On a curve also `[t, out, up, forward]` in the view frame: how far along it, 0 to 1, and how far
+      off it. `report["strokes"]` is `strokes` with the places of those on a curve in this last form, which fits
+      another mesh too.
     - `on`: what it hangs on: numbered landmarks such as `eye.L.upper`, an `edge["region/*"]`, or another stroke.
       Without it the stroke lies on the surface.
     - `laid`: True lays a stroke on the surface though its places are given from a curve. A crease 5 mm above a rim is
@@ -670,10 +691,11 @@ def layer_strip(  # noqa: PLR0913
     - `width`: one number, or several from start to end; `[0.003, 0]` runs out in a point. A stroke on a curve without a
       width fills from the curve out to its points, as the body of a lash does. One on the surface gets no wider where a
       state stretches the surface.
-    - `depth` defaults to zero for a single open sheet. Positive values produce a watertight closed volume: finite
-      ends are capped automatically and zero-depth ends pinch cleanly. A filling stroke thins from the curve to its
-      edge; a pointed child tuft with scalar `depth` tapers smoothly to zero at its tip. `rear_share` is the fraction
-      of depth behind the line, zero by default.
+    - `depth` defaults to zero for a single open sheet. Positive values produce a watertight closed volume on hanging
+      and child strokes (finite ends are capped automatically and zero-depth ends pinch cleanly), and offset the sheet
+      outward on laid and sliding strokes. A filling stroke thins from the curve to its edge; a pointed child tuft with
+      scalar `depth` tapers smoothly to zero at its tip. `rear_share` is the fraction of depth behind the line, zero by
+      default.
     - `bevel` (0 to 1, default 0) smoothly crowns thickness across the stroke width from full depth at the center to
       `1 - bevel` at the edges on laid, sliding, ribbon, and child strokes.
     - `normals` takes "skin" (the nearest surface shading normals, or smooth surface normals) or "geometry".
@@ -690,13 +712,16 @@ def layer_strip(  # noqa: PLR0913
       it. On a thick one `v` goes over the front to 0.5 and back behind it to 1.
 
     `camera` sets the view plane for `[u, v]` coordinates, occlusion, and mirroring (`None` for front `+Z`, or
-    `[yaw, pitch]`, `[x, y, z]`, `orbit_camera(...)`, or `picture.camera`).
+    `[yaw, pitch]` degrees, camera-from direction `[x, y, z]` such as `[0, 0, -1]` for back, `orbit_camera(...)`, or
+    `picture.camera`).
 
-    `co_active` lists morph combinations to clear and audit together under sliding and hanging strokes. Each entry is
-    either a sequence of 2 or more morph names at weight 1.0 (e.g. `["a", "b"]` or `["a", "b", "c"]`) or a
-    `{morph: weight}` mapping (e.g. `{"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0, "brow.angry": 1.0}`). `arcs` lists
-    `[linear, arc]` morph pairs whose quadratic path `w * linear + 4*w*(1-w) * arc` is cleared and audited for
-    `w in [0, 1]`. By default only single morphs are checked; no morph names are special-cased.
+    `co_active` lists morph combinations to clear and audit together under sliding (with `poses`) and hanging (with
+    `on`) strokes. Each entry is either a sequence of 2 or more morph names at weight 1.0 (e.g. `["a", "b"]` or
+    `["a", "b", "c"]`) or a `{morph: weight}` mapping (e.g.
+    `{"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0, "brow.angry": 1.0}`). `arcs` lists `[linear, arc]` morph pairs whose
+    quadratic path `w * linear + 4*w*(1-w) * arc` is cleared and audited for `w in [0, 1]`. By default only single
+    morphs are checked; no morph names are special-cased. Unknown morph names in `co_active` or `arcs` are reported in
+    `report["warnings"]`.
 
     Of two strokes on the surface that cross, the later one lies on top. Give a part drawn over another a larger
     `lift_m`.

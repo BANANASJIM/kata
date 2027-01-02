@@ -281,6 +281,7 @@ def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
     assert bled_u8.colorspace == "srgb"
     assert bled_u8.pixels.dtype == np.uint8
     assert bled_u8.pixels.shape == (8, 20, 4)
+    assert rep_u8["bleed_px"] == 4
     assert rep_u8["dilated_pixels"] == 32
     assert rep_u8["stitched_pixels"] == 0
     # Columns 8, 9 are strictly closer to left island (col 7); columns 10, 11 to right island (col 12).

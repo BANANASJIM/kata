@@ -739,13 +739,16 @@ def paint(  # noqa: PLR0913
 ) -> tuple[Image, dict[str, Any]]:
     """Paint SVG graphics onto a surface from any camera view: makeup, blush, lip colour, freckles, decals, tattoos.
 
-    `svg` is what goes inside an `<svg>`, drawn over the `camera` view in metres, y up and horizontal coordinates
-    matching `kata.render(..., camera=camera, look={"grid": True})`: `<circle cx=".03" cy=".05" r=".008"
-    fill="#e8605a"/>`. Put `<g transform="scale(.001)">` around coordinates written in millimetres. `camera` defaults
-    to the front (`+Z`) view and accepts `[yaw, pitch]`, `[x, y, z]`, `orbit_camera(...)`, or `picture.camera`
-    (orthographic or perspective). The result is a picture for `geometry.corner[uv]`, for `open_pbr.base_color`: over
-    `base`, a picture or an sRGB colour, or transparent without one. The drawing goes on what faces and is seen from
-    the camera, and fades out where the surface turns away.
+    `svg` is what goes inside an `<svg>`, drawn over the `camera` view in metres with view coordinates `(cx, cy)`
+    projected from the world origin onto camera `(right, up)` (y up, matching
+    `kata.render(..., camera=camera, look={"grid": True})`, so in a back `[180, 0]` view `right = -X` regardless of
+    an `orbit_camera` target): `<circle cx=".03" cy=".05" r=".008" fill="#e8605a"/>`. Put
+    `<g transform="scale(.001)">` around coordinates written in millimetres. `camera` defaults to the front (`+Z`)
+    view and accepts `[yaw, pitch]` (degrees), a camera-from direction `[x, y, z]` (e.g. `[0, 0, -1]` for back),
+    `orbit_camera(...)`, or `picture.camera` (orthographic or perspective). The result is a picture for
+    `geometry.corner[uv]`, for `open_pbr.base_color`: over `base`, a picture or an sRGB colour, or transparent
+    without one. The drawing goes on what faces and is seen from the camera, and fades out where the surface turns
+    away.
 
     `state` paints on the geometry in one of its morph states (or a weighted mapping of states), so the drawing moves
     with the surface when that morph changes. `mirror` reflects the drawn side across `mirror_center` (defaulting to
@@ -897,7 +900,8 @@ def uv_bleed(
     Rasterizes the island mask from `geometry.corner[uv]`, dilates island pixels outward by `bleed_px`
     via exact Voronoi copy, and when `stitch_seams=True` samples across corresponding 3D welded seam edges
     into opposing island gutters to prevent seam lines under mipmapping. Preserves `image.colorspace`,
-    dtype (`uint8`, `uint16` or `float32`) and channel count.
+    dtype (`uint8`, `uint16` or `float32`) and channel count. Returns `(Image, report)` with `bleed_px`,
+    `stitch_seams`, `seam_edges`, `dilated_pixels`, `stitched_pixels`, `uv`, and `warnings`.
 
     >>> import numpy as np
     >>> from kata.core.value import Geometry, Image
@@ -1499,8 +1503,9 @@ def uv_pack_atlas(  # noqa: PLR0913
     Each tile uses a common texel-density scale multiplied by per-part or per-region `weights`.
     Dock boxes `[u0, v0, u1, v1]` are tile-local. Split continuous UV islands before assigning them to
     different docks, tiles or density weights. Pinned islands keep their corner coordinates unless
-    `udim` assigns a different tile, in which case only the integer offset changes. Unintended overlaps
-    within or between islands, insufficient clearance and zero-area UV islands raise `ValueError`.
+    `udim` assigns a different tile, in which case only the integer offset changes. Unknown part or
+    face-region names in `docks`, `weights`, `pinned`, `udim`, or `stack`, as well as unintended overlaps
+    within or between islands, insufficient clearance, and zero-area UV islands, raise `ValueError`.
 
     With `symmetric=True`, movable `.L`/`.R` or `_L`/`_R` pairs share a vertical origin and mirrored inner
     edges across tile-local U = 0.5, even when their dimensions differ. Both must be in the same tile.
@@ -1898,10 +1903,12 @@ def uv_project(  # noqa: PLR0913
     Project deterministic coordinates onto `corner[uv]`.
 
     Modes:
-    - `"ortho"`: seam-free orthographic projection from `camera` (front `+Z` by default, or `[yaw, pitch]`,
-      `[x, y, z]`, `orbit_camera(...)`, or `picture.camera`), optionally sharing global bounds from `bounds_from`.
-    - `"cylindrical"`: cylindrical projection around `axis` (`"+y"` by default, or `"+x"`, `"-x"`, `"+z"`,
-      `"principal"`, or a nonzero `[x, y, z]` vector mapped to `-V`) with seam-aware polygon wrap correction.
+    - `"ortho"`: seam-free orthographic projection from `camera` (front `+Z` by default, or `[yaw, pitch]` degrees,
+      camera-from direction `[x, y, z]` such as `[0, 0, -1]` for back, `orbit_camera(...)`, or `picture.camera`),
+      optionally sharing global bounds from `bounds_from`.
+    - `"cylindrical"`: cylindrical projection around `axis` (`"+y"` by default, or `"-y"`, `"+x"`, `"-x"`, `"+z"`,
+      `"-z"`, `"principal"`, or a nonzero `[x, y, z]` vector mapped to `-V`) with seam-aware polygon wrap correction
+      (seam-crossing polygons may extend slightly past `U = 1.0`).
 
     For sampling surface UVs at curve roots (such as hair guides), use `texture.uv_sample_roots`.
 

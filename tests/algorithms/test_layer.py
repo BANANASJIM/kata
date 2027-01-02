@@ -4382,6 +4382,16 @@ def test_layer_strip_generic_co_active_weighted_mixes_and_arcs() -> None:
             > 0
         ), weights
 
+    # Unknown morph names in co_active or arcs emit a warning rather than silently doing nothing.
+    _, typo_rep = layer_strip(
+        driver,
+        strokes=stroke,
+        lift_m=0.0001,
+        co_active=[["upper_slides", "missing_morph"]],
+        arcs=[["upper_slides", "missing_arc"]],
+    )
+    assert any("missing_morph" in w and "missing_arc" in w for w in typo_rep.get("warnings", ()))
+
     # Invalid arcs raise clear errors.
     with pytest.raises(TypeError, match="arcs must be a sequence"):
         layer_strip(driver, strokes=stroke, arcs="upper_slides")
