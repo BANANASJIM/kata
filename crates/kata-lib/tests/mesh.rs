@@ -82,4 +82,22 @@ fn boundaries_split_bowtie_vertices_and_reject_nonmanifold_edges() {
         boundary_loops(&points, &[[0, 1, 2], [1, 0, 3], [0, 1, 4]]),
         Vec::<Vec<u32>>::new()
     );
+
+    // A 3x3 quad grid with a double-sided fin [1, 5, k], [5, 1, k] on interior edge 1-5 still keeps its outer rim.
+    let mut grid_pts: Vec<[f32; 3]> = (0_u8..16).map(|i| [f32::from(i % 4), f32::from(i / 4), 0.0]).collect();
+    grid_pts.push([1.0, 0.5, 1.0]); // vertex 16 = k
+    let mut grid_tris = Vec::new();
+    for r in 0..3u32 {
+        for c in 0..3u32 {
+            let i = r * 4 + c;
+            grid_tris.push([i, i + 1, i + 5]);
+            grid_tris.push([i, i + 5, i + 4]);
+        }
+    }
+    grid_tris.push([1, 5, 16]);
+    grid_tris.push([5, 1, 16]);
+    assert_eq!(
+        boundary_loops(&grid_pts, &grid_tris),
+        vec![vec![0, 1, 2, 3, 7, 11, 15, 14, 13, 12, 8, 4]]
+    );
 }

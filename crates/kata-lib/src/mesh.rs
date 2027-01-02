@@ -211,15 +211,30 @@ fn decompose_simple_loops(
     }
 }
 
-fn boundary_fan_pairs(
+fn boundary_pairs(
     valid_faces: &[[u32; 3]],
     edge_faces: &HashMap<(u32, u32), Vec<usize>>,
     boundary_face: &HashMap<(u32, u32), usize>,
 ) -> HashMap<(u32, (u32, u32)), (u32, u32)> {
+    let mut adj: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
+    for &key in boundary_face.keys() {
+        adj.entry(key.0).or_default().push(key);
+        adj.entry(key.1).or_default().push(key);
+    }
+
     let mut pairs = HashMap::new();
-    for (&start_key, &start_face) in boundary_face {
-        for v in <[u32; 2]>::from(start_key) {
-            let mut cur_face = start_face;
+    for (v, edges) in adj {
+        if let &[e0, e1] = edges.as_slice() {
+            pairs.insert((v, e0), e1);
+            pairs.insert((v, e1), e0);
+            continue;
+        }
+        if edges.len() <= 2 {
+            continue;
+        }
+        // Only bow-tie vertices (>2 boundary edges) walk manifold triangle fans to split loops.
+        for start_key in edges {
+            let mut cur_face = boundary_face[&start_key];
             let mut cur_other = if start_key.0 == v { start_key.1 } else { start_key.0 };
             for _ in 0..valid_faces.len() {
                 let Some(next_other) = valid_faces[cur_face].into_iter().find(|&x| x != v && x != cur_other) else {
@@ -247,8 +262,9 @@ fn boundary_fan_pairs(
 
 /// Simple cycles of singly incident edges after welding.
 ///
-/// Follows the winding at the first vertex when possible without relying on consistent winding across faces, and pairs
-/// boundary edges across each incident manifold triangle fan at bow-tie vertices.
+/// Follows the winding at the first vertex when possible without relying on consistent winding across faces, pairs
+/// degree-2 boundary vertices directly, and pairs boundary edges across each incident manifold triangle fan at
+/// bow-tie vertices (>2 boundary edges).
 #[must_use]
 pub fn boundary_loops(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<Vec<u32>> {
     let first = position_remap(positions);
@@ -276,7 +292,7 @@ pub fn boundary_loops(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<Vec<u32
             }
         }
     }
-    let pairs = boundary_fan_pairs(&valid_faces, &edge_faces, &boundary_face);
+    let pairs = boundary_pairs(&valid_faces, &edge_faces, &boundary_face);
     let mut visited: HashSet<(u32, u32)> = HashSet::new();
     let mut loops = Vec::new();
     for (&start_key, &[dir_u, dir_v]) in &boundary_dir {

@@ -244,8 +244,6 @@ def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint64]]:
     [[70, 80, 90]]
     """
     _require_face_mesh(geometry, "boundary_loops", allow_empty=True)
-    if len(geometry.face["size"]) == 0:
-        return []
     loops = native.boundary_loops(geometry.point["position"], packing.triangles(geometry))
     return [geometry.point["id"][rows] for rows in loops]
 
