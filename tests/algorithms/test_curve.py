@@ -1651,7 +1651,49 @@ def test_a_braid_is_as_wide_as_its_curve_and_closer_where_it_is_thinner() -> Non
         return float(lower / upper)
 
     assert center_ratio(braid(tapered)) == pytest.approx(0.015 / 0.025, rel=0.15)
-    assert center_ratio(braid(tapered, width_m=0.006)) == pytest.approx(1.0, rel=0.1)
+    assert center_ratio(braid(tapered, width_m=0.02)) == pytest.approx(1.0, rel=0.1)
+
+
+def test_curve_braid_width_m_overrides_total_width_pitch_and_strand_width() -> None:
+    raw = Geometry(
+        point={"id": list(range(6)), "position": [[0.0, 0.5 - 0.1 * i, 0.0] for i in range(6)]},
+        edge={"point": [[i, i + 1] for i in range(5)]},
+        whole={"deliver": False},
+    )
+    for pattern in ("three_strand", "french"):
+        by_param, rep_param = curve.curve_braid(raw, pattern=pattern, width_m=0.05)
+        by_attr, rep_attr = curve.curve_braid(
+            raw.replace(point={"curve_width": np.full(6, 0.05, dtype=np.float32)}), pattern=pattern
+        )
+        assert rep_param["output_points"] == rep_attr["output_points"]
+        np.testing.assert_allclose(by_param.point["position"], by_attr.point["position"], atol=1e-6)
+        np.testing.assert_allclose(by_param.point["curve_width"], by_attr.point["curve_width"], atol=1e-6)
+
+    # Large-scale 5m rope: width_m=0.5 scales crossing pitch identically to curve_width=0.5 (no 5937-pt blowup).
+    rope = Geometry(
+        point={"id": list(range(5)), "position": [[0.0, 5.0 - 1.25 * i, 0.0] for i in range(5)]},
+        edge={"point": [[i, i + 1] for i in range(4)]},
+        whole={"deliver": False},
+    )
+    _, rep_5m_param = curve.curve_braid(rope, width_m=0.5)
+    _, rep_5m_attr = curve.curve_braid(rope.replace(point={"curve_width": np.full(5, 0.5, dtype=np.float32)}))
+    assert rep_5m_param["output_points"] == rep_5m_attr["output_points"] < 400
+
+    # Changing width_m on an authored guide rescales both crossing density and lateral span.
+    authored = hair.hair_guides(guides={"b": {"points": [[0, 0.5, 0], [0, 0.25, 0], [0, 0, 0]], "width": 0.06}})
+    narrow, rep_narrow = curve.curve_braid(authored, width_m=0.01)
+    wide, rep_wide = curve.curve_braid(authored, width_m=0.05)
+    assert rep_narrow["output_points"] > 2 * rep_wide["output_points"]
+    assert float(np.ptp(narrow.point["position"][:, 0])) < 0.35 * float(np.ptp(wide.point["position"][:, 0]))
+
+    # Narrow braids whose thickness is not reduced report negative clearance and emit an overlap warning.
+    _, rep_thin_raw = curve.curve_braid(raw, width_m=0.005)
+    assert rep_thin_raw["min_strand_clearance_m"] < 0.0
+    assert any("overlap" in w for w in rep_thin_raw["warnings"])
+    thin_guide = hair.hair_guides(guides={"b": {"points": [[0, 0.5, 0], [0, 0.25, 0], [0, 0, 0]], "width": 0.005}})
+    _, rep_thin_guide = curve.curve_braid(thin_guide)
+    assert rep_thin_guide["min_strand_clearance_m"] < 0.0
+    assert any("overlap" in w for w in rep_thin_guide["warnings"])
 
 
 def test_a_braid_along_a_strip_lies_below_its_surface() -> None:
@@ -1870,7 +1912,7 @@ def test_braid_respects_a_concave_rim_from_every_corner(
 ) -> None:
     spine = _straight_curve(z=0.015)
     spine = spine.replace(point={"curve_normal": -spine.point["curve_normal"]})
-    options = {"pattern": pattern, "crossings": 6.0, "width_m": 0.032, "feed_end_u": 0.5}
+    options = {"pattern": pattern, "crossings": 6.0, "width_m": 0.10, "feed_end_u": 0.5}
     points = [[x, y, 0.0] for x, y in outline]
     reference, expected = curve.curve_braid(spine, surface=Geometry.polygons(points, triangles), **options)
     assert any("curve_member 3 " in w for w in expected["warnings"])
