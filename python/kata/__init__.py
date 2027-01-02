@@ -12,6 +12,7 @@ import inspect as _inspect
 import json as _json
 import re as _re
 import sys as _sys
+import typing as _typing
 import warnings as _warnings
 import zipfile as _zipfile
 from collections import abc as _abc
@@ -24,6 +25,7 @@ from kata import inspect as _inspect_mod
 from kata import search as _search
 from kata.core import algorithm, evaluate, events, receipt
 from kata.core import store as _store
+from kata.core import value as _value
 from kata.core.algorithm import QUERIES, TABLE, Algorithm
 from kata.core.asset import Asset, Library
 from kata.core.character import At, Character, Live
@@ -642,16 +644,107 @@ def _spec_id(id: str, version: int | None, library: Library | None) -> dict[str,
     named = _spec_api_item(id, version) or _spec_qualified(id, version) or _spec_library_id(id, version, library)
     if named:
         return named
-    if fields := _spec_type(id):
+    if fields := _spec_type(id, version):
         return fields
     return _spec_by_words(id, version, library)
 
 
-def _spec_type(name: str) -> dict[str, Any] | None:
-    """The fields of a mapping that built-in tools take, such as `SubdStageSpec`."""
+def _collect_target_aliases(target: Any, shared: dict[str, Any]) -> dict[str, list[_typing.TypeAliasType]]:
+    mod = _sys.modules.get(getattr(target, "__module__", ""))
+    globalns = getattr(target, "__globals__", None) or (vars(mod) if mod is not None else {})
+    lookup = {**shared, **globalns}
+    found: dict[str, list[_typing.TypeAliasType]] = {}
+    seen: set[object] = set()
+    try:
+        hints = _typing.get_type_hints(target, globalns=lookup, include_extras=True)
+    except (NameError, TypeError, AttributeError):
+        anns = getattr(target, "__annotations__", None)
+        if not isinstance(anns, dict):
+            return found
+        for raw in anns.values():
+            candidates = (
+                [lookup.get(token) for token in _re.findall(r"\b[A-Za-z_]\w*\b", raw)]
+                if isinstance(raw, str)
+                else [raw]
+            )
+            for candidate in candidates:
+                if isinstance(candidate, _typing.TypeAliasType):
+                    algorithm.collect_type_aliases(candidate, found, seen, globalns=lookup)
+        return found
+    for hint in hints.values():
+        algorithm.collect_type_aliases(hint, found, seen, globalns=lookup)
+    return found
+
+
+@_functools.cache
+def _api_type_aliases() -> dict[str, dict[_typing.TypeAliasType, list[str]]]:
+    """Cached PEP 695 type aliases referenced by top-level API targets."""
+    shared: dict[str, Any] = {
+        "Callable": _abc.Callable,
+        "Collection": _abc.Collection,
+        "Iterable": _abc.Iterable,
+        "Mapping": _abc.Mapping,
+        "MutableMapping": _abc.MutableMapping,
+        "Sequence": _abc.Sequence,
+        "Algorithm": Algorithm,
+        "Asset": Asset,
+        "Character": Character,
+        "Data": Data,
+        "Geometry": Geometry,
+        "Image": Image,
+        "Library": Library,
+        "Picture": Picture,
+        "Query": algorithm.Query,
+        "Receipt": Receipt,
+        "Recipe": Recipe,
+        "Sheet": Sheet,
+        "Skeleton": Skeleton,
+        "Step": Step,
+        "Use": Use,
+        "Value": _value.Value,
+    }
+    by_name: dict[str, dict[_typing.TypeAliasType, list[str]]] = {}
+    for api_name, obj, _ in _all_api_targets():
+        for alias_name, aliases in _collect_target_aliases(_api_doc_target(obj), shared).items():
+            for alias in aliases:
+                by_name.setdefault(alias_name, {}).setdefault(alias, []).append(api_name)
+    return by_name
+
+
+def _spec_type_alias(name: str) -> dict[str, Any] | None:
+    """The expanded type of a PEP 695 type alias used by built-in tools or top-level API, such as `Chain`."""
+    by_alias: dict[_typing.TypeAliasType, list[str]] = {}
+    for tool, entry in sorted(_catalog().items()):
+        found: dict[str, list[_typing.TypeAliasType]] = {}
+        seen: set[object] = set()
+        globalns = getattr(entry.function, "__globals__", None)
+        for hint in entry._type_hints.values():  # noqa: SLF001
+            algorithm.collect_type_aliases(hint, found, seen, globalns=globalns)
+        for alias in found.get(name, ()):
+            by_alias.setdefault(alias, []).append(tool)
+    for alias, api_names in _api_type_aliases().get(name, {}).items():
+        by_alias.setdefault(alias, []).extend(api_names)
+    if not by_alias:
+        return None
+    if len(by_alias) == 1:
+        alias, used_by = next(iter(by_alias.items()))
+        return {"name": name, "kind": "type", **algorithm.describe_type_alias(alias), "used_by": used_by}
+    definitions = [{**algorithm.describe_type_alias(alias), "used_by": used_by} for alias, used_by in by_alias.items()]
+    return {"name": name, "kind": "type", "definitions": definitions}
+
+
+def _spec_type(name: str, version: int | None = None) -> dict[str, Any] | None:
+    """The fields of a mapping or definition of a type alias that built-in tools take, such as `SubdStageSpec`."""
     using = {tool: entry.spec["schemas"] for tool, entry in _catalog().items() if name in entry.spec.get("schemas", {})}
     if not using:
-        return None
+        alias_spec = _spec_type_alias(name)
+        if alias_spec and version is not None:
+            message = f"type {name!r} is not versioned; omit version"
+            raise Refused(message)
+        return alias_spec
+    if version is not None:
+        message = f"type {name!r} is not versioned; omit version"
+        raise Refused(message)
     about = next(iter(_catalog()[tool].spec.get("type_docs", {}).get(name) for tool in using))
     said = {"doc": about} if about else {}
     return {"name": name, "kind": "type", **said, "fields": next(iter(using.values()))[name], "used_by": list(using)}
@@ -709,7 +802,7 @@ def _brief(full: dict[str, Any]) -> dict[str, Any]:
             f"{len(rest)} more letters{about}: kata.spec({name!r}, search='...') finds the part about something, "
             "help() on the function prints all"
         )
-    if "schemas" in full and full["module"].startswith("kata.algorithms."):
+    if "schemas" in full and full.get("module", "").startswith("kata.algorithms."):
         schemas = full["schemas"]
         fields = " ".join(field["type"] for schema in schemas.values() for field in schema.values())
         inner = [name for name in schemas if _re.search(rf"\b{name}\b", fields)]
@@ -750,7 +843,8 @@ def spec(  # noqa: PLR0913
     A step or query lists declared numeric ranges and Literal choices under `parameters`, in `range` and `options`.
     A range applies to every number, including sequence items and mapping values. Square brackets include an
     endpoint and parentheses exclude it. Checked floats must be finite. `schemas` has the fields of a mapping
-    that a parameter takes, and `types` names those inside of it: `kata.spec("SubdStageSpec")` lists the fields of one.
+    that a parameter takes, `types` names those inside of it, and naming a type or alias (`kata.spec("SubdStageSpec")`,
+    `kata.spec("Chain")`, `kata.spec("Rotation")`) explains it.
     A long docstring ends early, and `more` says so. `registered(id).spec` in `kata.core.algorithm` has everything.
 
     `kata.spec("standard")` lists the standard names: the part slots (`head/face`, `eye/iris`), joints, expressions and

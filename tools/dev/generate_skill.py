@@ -160,6 +160,7 @@ def render_skill() -> str:
         'kata.spec(search="stop the skirt clipping the legs")  # the tools that do it, best first',
         'kata.spec("subd_fit", search="keep both sides the same")  # the parts of one long docstring about something',
         'kata.spec("clearance")  # one tool in full: parameters, ranges, docstring; also "Character.apply"',
+        'kata.spec("Rotation")  # inspect a type alias or TypedDict schema and which tools use it',
         "kata.spec()  # every module, what it is about and its tools",
         'kata.spec(module="shading")  # one module; input_type="Skeleton" lists what takes that type',
         'kata.spec("api")  # top-level functions, types, and Character signatures',
