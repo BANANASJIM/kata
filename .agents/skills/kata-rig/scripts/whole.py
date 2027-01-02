@@ -10,7 +10,7 @@ import argparse
 import sys
 import warnings
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -61,11 +61,14 @@ def loose(character: kata.Character) -> dict[str, kata.Geometry]:
     return {name: part for name, part in in_pose(character, {}).items() if "skin_joint" not in part.point}
 
 
-def in_pose(character: kata.Character, turns: Turns) -> dict[str, kata.Geometry]:
-    """The finished parts of a character in a pose, both arms and legs alike."""
+def in_pose(
+    character: kata.Character, turns: Turns, springs: Literal["rest", "off"] | dict[str, float] = "rest"
+) -> dict[str, kata.Geometry]:
+    """The finished parts of a character in a pose. Turns of the left side alone count for both."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", kata.StepWarning)  # of parts without weights
-        parts = kata.posed(character, turns=turns, mirror=any(".L" in joint for joint in turns))
+        one_side = any(".L" in joint for joint in turns) and not any(".R" in joint for joint in turns)
+        parts = kata.posed(character, turns=turns, mirror=one_side, springs=springs)
     return {name: part for name, part in parts.items() if isinstance(part, kata.Geometry) and len(part.face["size"])}
 
 
