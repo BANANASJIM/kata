@@ -98,17 +98,20 @@ def stroke(  # noqa: PLR0913
     return p - half, p + half, p + half * _spread(bias, u)[:, None] + outward * along(height)
 
 
-def apply_layer(c: kata.Character, name: str, locks: Layer, section: str = "crescent") -> kata.Character:
-    """Two steps for all locks of a layer: their lines in `rails/<name>`, their surface in `hair/<name>`."""
-    guides = {
+def lock_guides(locks: Layer) -> dict[str, Any]:
+    """The three lines of each lock in metres, as `hair.hair_guides` takes them."""
+    return {
         f"{key}/{side}": {"points": (np.asarray(line) / 1000).tolist(), "width": 0.00045}
         for key, lines in locks.items()
         for side, line in zip("ABT", lines, strict=True)
     }
-    pairs = [[f"{key}/{side}" for side in "ABT"] for key in sorted(locks)]
-    c = c.apply(hair.hair_guides, f"rails/{name}", id=f"{name}_draw", guides=guides)
+
+
+def apply_layer(c: kata.Character, name: str, locks: Layer, section: str = "crescent") -> kata.Character:
+    """Two steps for all locks of a layer: their lines in `rails/<name>`, their surface in `hair/<name>`."""
+    c = c.apply(hair.hair_guides, f"rails/{name}", id=f"{name}_draw", guides=lock_guides(locks))
     rails = kata.Live(f"rails/{name}")
-    return c.apply(hair.hair_sheet, f"hair/{name}", id=f"{name}_loft", rails=rails, pairs=pairs, section=section)
+    return c.apply(hair.hair_sheet, f"hair/{name}", id=f"{name}_loft", rails=rails, pairs="named", section=section)
 
 
 def _lower(rows: dict[str, Any], shifts: dict[str, Any]) -> None:

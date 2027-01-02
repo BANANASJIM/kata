@@ -22,6 +22,7 @@ import part_fit
 import take_ref
 from common import BASE, geometry
 from kata.algorithms import curve, hair, mesh, skin, source, surface
+from kata.core import selection
 
 SKILLS = Path(__file__).parents[2] / ".agents" / "skills"
 
@@ -233,6 +234,24 @@ def test_the_steps_for_drawing_hair_run_one_after_another(tmp_path: Path, monkey
     replay = edited.revise("trace_fit", rows=fresh["rows"])
     np.testing.assert_array_equal(geometry(replay, "fit").point["position"], changed.point["position"])
     np.testing.assert_array_equal(geometry(replay.remove("lift_tip"), "fit").point["position"], raw.point["position"])
+
+
+def test_the_locks_named_in_the_hair_skill_are_taken_out_and_redrawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = (SKILLS / "kata-hair/SKILL.md").read_text(encoding="utf-8")
+    monkeypatch.chdir(SKILLS.parents[1])
+    monkeypatch.setattr(sys, "path", [*sys.path])
+    made: dict[str, Any] = {}
+    exec("\n".join(block.split("```")[0] for block in text.split("```python\n")[1:]), made)  # noqa: S102
+    c = made["c"]
+    report = c.report("fringe")
+    assert (report["removed"], report["replaced"], report["added"]) == (["hook", "petal"], ["heart"], [])
+    swept = c.remove("fringe")
+    before, after = (geometry(k, "hair/outer") for k in (swept, c))
+    old, left = ({key[7:] for key in g.face if key.endswith("/T")} for g in (before, after))
+    assert old - left == {"hook/T", "petal/T"}
+    for name in left - {"heart/T"}:
+        places = [g.point["position"][selection.region_point_mask(g, name)] for g in (before, after)]
+        np.testing.assert_array_equal(*places)
 
 
 def test_hair_covers_the_head_and_one_lock_changes_alone(tmp_path: Path) -> None:
