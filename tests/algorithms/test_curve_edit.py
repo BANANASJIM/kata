@@ -203,7 +203,15 @@ def _columns(g: kata.Geometry, name: str) -> dict[str, np.ndarray[Any, Any]]:
 def _lock(x: float, *, name: str = "hem/1", points: int = 9) -> kata.Geometry:
     line = [[x, y, 0.01] for y in np.linspace(0, 0.1, points)]
     sides = {"A": [-0.01, 0, 0], "B": [0.01, 0, 0], "T": [0, 0, 0.005]}
-    return hair.hair_guides(guides={f"{name}/{k}": {"points": np.add(line, v).tolist()} for k, v in sides.items()})
+    g = hair.hair_guides(guides={f"{name}/{k}": {"points": np.add(line, v).tolist()} for k, v in sides.items()})
+    assert isinstance(g, kata.Geometry)
+    return g
+
+
+def _report(c: kata.Character, step: str) -> dict[str, Any]:
+    report = c.report(step)
+    assert report is not None
+    return report
 
 
 def _same_but_for(before: kata.Geometry, after: kata.Geometry, *names: str) -> None:
@@ -222,8 +230,8 @@ def test_taking_out_a_strip_leaves_its_neighbours_and_their_loft(tmp_path: Path)
     _same_but_for(before, after, "hem/1")
     assert not [key for key in after.edge if key.startswith(("region/hem/1", "region/hem/edge/"))]
     assert len(after.point["id"]) == len(np.unique(after.edge["point"]))
-    assert out.report("drop")["removed"] == ["hem/1"]
-    assert out.report("loft")["names"] == ["hem/0", "hem/2"]
+    assert _report(out, "drop")["removed"] == ["hem/1"]
+    assert _report(out, "loft")["names"] == ["hem/0", "hem/2"]
     hair.hair_sheet(curve.curve_edit(after, edits={"hem/0": {"width_scale": 0.5}})[0], pairs="named")
     assert digest(_lines(out.remove("drop"))) == digest(before)
     with pytest.raises(ValueError, match=r"no strip or line 'hem/1'.*earlier step.*did you mean 'hem/[02]'"):
@@ -260,7 +268,7 @@ def test_a_redrawn_strip_takes_the_old_name_and_later_edits(tmp_path: Path) -> N
     c = c.apply(curve.curve_edit, "lines", id="lift", curves=kata.At("lines"), edits=edit)
     after = _lines(c)
     _same_but_for(before, after, "hem/1")
-    assert c.report("redraw")["replaced"] == ["hem/1"]
+    assert _report(c, "redraw")["replaced"] == ["hem/1"]
     for side in "ABT":
         drawn = _path(_lock(0.06), f"hem/1/{side}")
         np.testing.assert_allclose(_path(after, f"hem/1/{side}"), np.add(drawn, [0, 0, 0.01]), atol=1e-7)
