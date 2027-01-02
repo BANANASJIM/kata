@@ -409,10 +409,11 @@ def render_skill() -> str:
         ),
         (
             "| Give a head eyes | `face.eye_rig(head)` -> `face.eye_layers` with its `face` and `skeleton` -> "
-            "`layer.layer_strip` for lashes on `eye.L.upper`, crease and brow (pass explicit `co_active` morph groups "
-            "and `arcs` `[linear, arc]` pairs when strokes must clear combined morphs) -> `face.eye_gaze(skeleton, "
-            "expressions, blink=0.5)` -> `rig.pose_skeleton` -> `skin.pose_skin` on every part, whose morphs share "
-            "names |"
+            "`layer.layer_strip` for lashes on `eye.L.upper`, crease and brow (`face.eye_rig`, `face.brow_rig`, "
+            "`face.mouth_rig`, and `expression.expression_bind` write `whole['co_active']` and `whole['arcs']` onto "
+            "the face mesh so `layer_strip` clears combined morphs automatically; for custom morphs pass explicit "
+            "`co_active`/`arcs` or store them in `driver.whole`) -> `face.eye_gaze(skeleton, expressions, blink=0.5)` "
+            "-> `rig.pose_skeleton` -> `skin.pose_skin` on every part, whose morphs share names |"
         ),
         (
             "| UV unwrap, project, pack and bleed | "
@@ -426,10 +427,11 @@ def render_skill() -> str:
             "| Paint decals or draw surface strips from any view | "
             "Pick `cam = [yaw, pitch]` (degrees, e.g. `[180, 0]` for back; view coords project from world origin "
             "onto camera `(right, up)`) or `kata.orbit_camera(...)` / `picture.camera`: "
-            "`texture.paint(mesh, svg=svg, camera=cam, mirror=True, uv='uv')` for soft SVG decals (auto-centers "
-            "mirroring on shifted meshes, or set `mirror_center`), or "
+            "`texture.paint(mesh, svg=svg, camera=cam, mirror=True, uv='uv')` for soft SVG decals (orthographic or "
+            "perspective; auto-centers mirroring on shifted meshes, or set `mirror_center` with `mirror=True`), or "
             "`layer.layer_strip(mesh, strokes={'trim': {'points': [...], 'width': 0.002}}, camera=cam, mirror=True)` "
-            "for crisp strips (add `on`/`poses` and `co_active`/`arcs` to clear combined morphs); check "
+            "for crisp strips (orthographic `camera`, or 3D `[x, y, z]` points; reads `driver.whole['co_active']` / "
+            "`whole['arcs']` automatically when present, or pass `co_active`/`arcs` with `on`/`poses`); check "
             "`report['self_folds']` separately from `report['driver_overlaps']` |"
         ),
         (

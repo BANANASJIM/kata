@@ -603,11 +603,6 @@ def test_uv_project_ortho_cylindrical_axis_camera_and_sample_roots() -> None:
         assert sl_stats["flipped_triangles"] == 0
         assert sl_stats["stretch_l2"] < 1.2
 
-    with pytest.raises(ValueError, match="axis is only used"):
-        texture.uv_project(lower, mode="ortho", axis="+x")
-    with pytest.raises(ValueError, match="camera is only used"):
-        texture.uv_project(cyl, mode="cylindrical", camera=[90, 0])
-
     # uv_sample_roots samples source_surface.corner[uv] onto point["curve_root_uv"].
     surface = Geometry.polygons(
         [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
@@ -646,6 +641,19 @@ def test_uv_project_ortho_cylindrical_axis_camera_and_sample_roots() -> None:
     with_root_uv1, root_rep1 = texture.uv_sample_roots(curves, surface, uv="uv1")
     assert root_rep1["uv"] == "uv1"
     np.testing.assert_allclose(with_root_uv1.point["curve_root_uv"][:3], np.tile([0.625, 0.75], (3, 1)), atol=1e-5)
+
+
+def test_uv_project_rejects_mismatched_and_invalid_axis_args() -> None:
+    quad = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
+    cyl = _open_quad_cylinder(segs=12, rows=3)
+    with pytest.raises(ValueError, match="axis is only used"):
+        texture.uv_project(quad, mode="ortho", axis="+x")
+    with pytest.raises(ValueError, match="camera is only used"):
+        texture.uv_project(cyl, mode="cylindrical", camera=[90, 0])
+    with pytest.raises(ValueError, match="axis vector must be non-zero"):
+        texture.uv_project(cyl, mode="cylindrical", axis=[0, 0, 0])
+    with pytest.raises(ValueError, match="unknown axis"):
+        texture.uv_project(cyl, mode="cylindrical", axis="diagonal")
 
 
 def test_uv_pack_udim_without_target_density_on_unit_and_rectified_islands() -> None:

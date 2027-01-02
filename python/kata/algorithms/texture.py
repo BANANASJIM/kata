@@ -611,11 +611,11 @@ class _Drawing:
         blocked = rays[hits["distance"] < dist[rays] - 2.0 * _CLEAR_M]
         return np.unique(blocked).astype(np.intp)
 
-    def landed(self) -> tuple[float, float]:
-        """How much of the drawing lies on visible surface in this view, and how much is on the dropped mirror side."""
+    def landed(self) -> tuple[float, float, float | None]:
+        """Visible landing share (both sides when mirrored), dropped mirror-side share, and mirrored-side share."""
         span = float((self.high - self.low).max())
         if span <= 0.0 and not (self.facing > _FACING[0]).any():
-            return 0.0, 0.0
+            return 0.0, 0.0, (0.0 if self.mirror else None)
         reach = _AROUND * max(span, 1e-6) / 2
         if self.mirror:
             u_half = max(abs(float(self.low[0]) - self.center), abs(float(self.high[0]) - self.center))
@@ -626,7 +626,7 @@ class _Drawing:
         picture, scale = _front_drawing(self.elements, middle - reach, middle + reach, 1e-12, _LOOKED)
         amount = picture[..., _RGB_CHANNELS].astype(float)
         if not (total := float(amount.sum())):
-            return 0.0, 0.0
+            return 0.0, 0.0, (0.0 if self.mirror else None)
         out = 0.0
         if self.mirror:
             half = amount.shape[1] // 2
@@ -640,11 +640,21 @@ class _Drawing:
                 amount[:, :half] = 0
         rows, columns = np.nonzero(amount)
         x, y = middle[0] - reach + (columns + 0.5) / scale, middle[1] + reach - (rows + 0.5) / scale
-        hits = self._hits_from_view(x, y)
-        order = np.lexsort((hits["distance"], hits["ray"]))
-        ray, first = np.unique(hits["ray"][order], return_index=True)
-        good = ray[self.facing[self.faces[hits["triangle_row"][order[first]]]].mean(axis=1) > _FACING[0]]
-        return float(amount[rows[good], columns[good]].sum() / max(float(amount.sum()), 1.0)), out
+        weights = amount[rows, columns]
+        denom = max(float(weights.sum()), 1.0)
+
+        def _hit_share(xs: NDArray[np.float64], ys: NDArray[np.float64]) -> float:
+            hits = self._hits_from_view(xs, ys)
+            order = np.lexsort((hits["distance"], hits["ray"]))
+            ray, first = np.unique(hits["ray"][order], return_index=True)
+            good = ray[self.facing[self.faces[hits["triangle_row"][order[first]]]].mean(axis=1) > _FACING[0]]
+            return float(weights[good].sum() / denom)
+
+        primary = _hit_share(x, y)
+        if not self.mirror:
+            return primary, out, None
+        mirrored = _hit_share(2.0 * self.center - x, y)
+        return 0.5 * (primary + mirrored), out, mirrored
 
     def on(
         self, geometry: Geometry, uvs: NDArray[Any], mask: NDArray[np.bool_] | None, size: tuple[int, int]
@@ -722,6 +732,32 @@ def _ground(base: Image | Sequence[float] | None, width: int, height: int) -> tu
     return _solid_pixels(width, height, solid, "srgb"), "srgb"
 
 
+def _paint_warnings(
+    landed: float,
+    out: float,
+    mirrored_landed: float | None,
+    drawing: _Drawing,
+    *,
+    shared: bool,
+) -> list[str]:
+    warnings = []
+    if landed < _LANDED:
+        warnings.append(f"only {landed:.0%} of the drawing lands on visible surface in this view")
+    if mirrored_landed is not None and mirrored_landed < _LANDED:
+        warnings.append(
+            f"only {mirrored_landed:.0%} of the mirrored side lands on visible surface across "
+            f"mirror_center={drawing.center:.3g}; pass mirror_center=... if the mesh is not centered there"
+        )
+    if out > _SHARED:
+        warnings.append(
+            f"{out:.0%} of the drawing is on the opposite side of mirror_center={drawing.center:.3g} and left out, "
+            "since mirror copies the primary side"
+        )
+    if shared and not drawing.mirror:
+        warnings.append("both sides share their UVs, so what is drawn on one shows on the other too")
+    return warnings
+
+
 @register(id="paint")
 def paint(  # noqa: PLR0913
     geometry: Geometry,
@@ -769,6 +805,9 @@ def paint(  # noqa: PLR0913
     >>> image.pixels[10, 30].tolist(), image.pixels[30, 30].tolist()
     ([255, 0, 0, 255], [255, 255, 255, 255])
     """
+    if mirror_center is not None and not mirror:
+        message = "mirror_center requires mirror=True"
+        raise ValueError(message)
     size = base.pixels.shape[1::-1] if isinstance(base, Image) else (_PAINTED, _PAINTED)
     width, height = (own if given is None else given for own, given in zip(size, (width, height), strict=True))
     if 0 in size:
@@ -783,7 +822,7 @@ def paint(  # noqa: PLR0913
     mask = _region_face_mask(geometry, region)
     frame = _camera_frame(camera)
     drawing = _Drawing(points, faces, normals, _upright(svg), frame, mirror=mirror, mirror_center=mirror_center)
-    landed, out = drawing.landed()
+    landed, out, mirrored_landed = drawing.landed()
     if not landed:
         low, high = drawing.low, drawing.high
         message = (
@@ -798,17 +837,7 @@ def paint(  # noqa: PLR0913
         message = f"nothing of the drawing is on region {region!r}"
         raise ValueError(message)
     report: dict[str, Any] = {"landed": round(landed, 4)}
-    warnings = []
-    if landed < _LANDED:
-        warnings.append(f"only {landed:.0%} of the drawing lands on visible surface in this view")
-    if out > _SHARED:
-        warnings.append(
-            f"{out:.0%} of the drawing is on the opposite side of mirror_center={drawing.center:.3g} and left out, "
-            "since mirror copies the primary side"
-        )
-    if shared and not mirror:
-        warnings.append("both sides share their UVs, so what is drawn on one shows on the other too")
-    if warnings:
+    if warnings := _paint_warnings(landed, out, mirrored_landed, drawing, shared=shared):
         report["warnings"] = warnings
     rgb = linear_to_srgb(color[seen, :_RGB_CHANNELS] / color[seen, _RGB_CHANNELS:])
     strokes = _from_unit_float(np.c_[rgb, color[seen, _RGB_CHANNELS:]], np.dtype(np.uint8))
@@ -1898,7 +1927,7 @@ def uv_project(  # noqa: PLR0913
     camera: Data | Mapping[str, Any] | Sequence[float] | None = None,
     bounds_from: Geometry | Sequence[Geometry] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Make simple UVs by orthographic projection from any camera angle or cylindrical projection around any axis.
+    """Make simple UVs by projecting from any camera view or wrapping round a cylinder along any axis (e.g. a sleeve).
 
     Project deterministic coordinates onto `corner[uv]`.
 
@@ -1950,7 +1979,7 @@ def uv_project(  # noqa: PLR0913
     if camera is not None:
         message = "camera is only used with mode='ortho'; pass axis for mode='cylindrical'"
         raise ValueError(message)
-    axis_vec = uv_kernels.resolve_align_axis(pos, "+y" if axis is None else axis)
+    axis_vec = uv_kernels.resolve_align_axis(pos, "+y" if axis is None else axis, name="axis")
     basis = _cylindrical_basis(axis_vec)
     lo, hi = _project_bounds(geometry, bounds_from, basis)
     local = pos @ basis.T

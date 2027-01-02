@@ -850,6 +850,26 @@ def test_paint_camera_views_and_shifted_mirror() -> None:
     assert _painted(img_mc, 30, 40) == _painted(img_mc, -10, 40) == red
     assert _painted(img_mc, -30, 40) == white
 
+    # 6. Mirrored paint on a lopsided mesh reports both-sides landing share and warns when mirrored side misses.
+    lopsided = Geometry.polygons(
+        [[-0.01, 0, 0], [0.10, 0, 0], [0.10, 0.05, 0], [-0.01, 0.05, 0]],
+        [0, 1, 2, 3],
+        4,
+    ).replace(corner={"uv": [[0, 1], [1, 1], [1, 0], [0, 0]]})
+    _, lop_rep = texture.paint(
+        lopsided,
+        svg='<circle cx="0.05" cy="0.025" r="0.005" fill="#ff0000"/>',
+        mirror=True,
+        width=100,
+        height=100,
+    )
+    assert lop_rep["landed"] == pytest.approx(0.5, abs=0.05)
+    assert any("mirrored side" in w for w in lop_rep.get("warnings", ()))
+
+    # 7. Passing mirror_center without mirror=True raises ValueError rather than silently ignoring it.
+    with pytest.raises(ValueError, match="mirror_center requires mirror=True"):
+        texture.paint(panel, svg='<circle cx="0.03" cy="0.04" r="0.005" fill="#ff0000"/>', mirror_center=0.01)
+
 
 def test_paint_on_sides_that_share_their_uvs() -> None:
     panel = _panel()
