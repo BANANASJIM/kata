@@ -24,11 +24,11 @@ kata-hair = { path = "crates/kata-hair" }
 kata-garment = { path = "crates/kata-garment" }
 kata-face = { path = "crates/kata-face" }
 kata-anatomy = { path = "crates/kata-anatomy" }
-kata-stark = { path = "crates/kata-stark" }
+kata-stark = { path = "crates/kata-stark", default-features = false }
 kata-uipc = { path = "crates/kata-uipc" }
 kata-gpu = { path = "crates/kata-gpu" }
 kata-connections = { path = "crates/kata-connections" }
-kata-simulate = { path = "crates/kata-simulate" }
+kata-simulate = { path = "crates/kata-simulate", default-features = false }
 kata-dembones = { path = "crates/kata-dembones" }
 kata-geodesic = { path = "crates/kata-geodesic" }
 kata-view = { path = "crates/kata-view" }

@@ -1369,7 +1369,7 @@ version = "0.1.0"
 dependencies = [
  "cmake",
  "kata-physics",
- "rustix",
+ "kata-system",
  "serde",
  "serde_json",
  "sha2",

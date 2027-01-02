@@ -15,6 +15,10 @@ crate-type = ["cdylib"]
 test = false
 doctest = false
 
+[features]
+default = ["stark"]
+stark = ["kata-simulate/stark"]
+
 [dependencies]
 glam.workspace = true
 kata-anatomy.workspace = true

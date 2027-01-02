@@ -254,7 +254,8 @@ pub enum Error {
 pub trait Solver: Send + Sync {
     fn name(&self) -> &'static str;
     fn meta(&self) -> BackendMeta;
-    fn available(&self) -> bool;
+    /// Or why it cannot run here, and what to do about it.
+    fn available(&self) -> Result<(), String>;
     fn capabilities(&self) -> Capabilities;
     fn solve(&self, problem: &Problem, config: &Config) -> Result<Reply, Error>;
 }

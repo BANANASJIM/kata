@@ -49,7 +49,8 @@ fmt = { cmd = "cargo fmt --all && ruff format . && taplo fmt && biome format --w
     ] },
 ] }
 fmt-rs = "cargo fmt --all --check"
-clippy = "cargo clippy --workspace --all-targets --locked -- -D warnings"
+# The second time without the solver, which a system may lack.
+clippy = "cargo clippy --workspace --all-targets --locked -- -D warnings && cargo clippy --package kata-py --no-default-features --locked -- -D warnings"
 test-rs = "cargo test --workspace --locked"
 develop = "maturin develop --locked --release"
 vrm-validator = "npm ci --ignore-scripts --prefix tools/vrm-validator"

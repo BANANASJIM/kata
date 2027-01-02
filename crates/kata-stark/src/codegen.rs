@@ -1,5 +1,6 @@
 //! `SymX` writes shared libraries in place. Hold a shared lock on warm runs and an exclusive lock
 //! on cold builds, publishing the manifest only after a successful helper run.
+use kata_system::programs::LOADED_LIBRARY;
 use std::{
     fs::{self, File},
     io::{self, Seek, Write},
@@ -18,7 +19,7 @@ fn libraries(dir: &Path) -> io::Result<String> {
     let mut names = vec![];
     for entry in fs::read_dir(dir)? {
         let name = entry?.file_name();
-        if name.as_encoded_bytes().ends_with(b".so") {
+        if name.as_encoded_bytes().ends_with(LOADED_LIBRARY.as_bytes()) {
             names.push(name.to_string_lossy().into_owned());
         }
     }
