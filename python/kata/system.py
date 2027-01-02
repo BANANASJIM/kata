@@ -30,7 +30,8 @@ def cache_dir() -> Path:
 @contextmanager
 def temporary_folder() -> Iterator[Path]:
     """Give a new folder, removed at the end."""
-    with tempfile.TemporaryDirectory() as folder:
+    # Windows keeps a file that is still open. That error would hide the one that left it open.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         yield Path(folder)
 
 

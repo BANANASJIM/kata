@@ -56,7 +56,6 @@ jobs:
       - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
         with:
           pixi-version: v0.84.2
-          activate-environment: true
           cache-write: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -65,12 +64,12 @@ jobs:
           restore-keys: sccache-windows-
       # Without the solver, which compiles on Windows only on the branch `windows`. There this is `pixi run develop`.
       - run: pixi run maturin develop --locked --release --no-default-features
-      - run: sccache --show-stats
+      - run: pixi run sccache --show-stats
       - if: github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/sccache
           key: sccache-windows-${{ github.sha }}
       # The process and file code that differs between systems has its tests in Rust.
-      - run: cargo test --locked --package kata-system
+      - run: pixi run cargo test --locked --package kata-system
       - run: pixi run --skip-deps test-fast "tests/architecture tests/core tests/io tests/kernels"
