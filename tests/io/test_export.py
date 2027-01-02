@@ -3433,3 +3433,66 @@ def test_pmx_opaque_material_imports_with_depth_write(tmp_path: Path) -> None:
     skin_material = values["material/skin"]
     assert isinstance(skin_material, Data)
     assert skin_material.value["draw"]["alpha_mode"] == "opaque"
+
+
+@pytest.mark.parametrize(
+    ("fmt", "kwargs", "expected"),
+    [
+        ("gltf", {"path": "out.glb"}, "path"),
+        ("gltf", {"meta": META}, "meta"),
+        ("gltf", {"image_files": {"image/a": "a.png"}}, "image_files"),
+        ("gltf", {"normals": "recompute"}, "normals"),
+        ("gltf", {"normals": "transform"}, "normals"),
+        ("gltf", {"look_at": "bone"}, "look_at"),
+        ("gltf", {"look_at": "auto"}, "look_at"),
+        ("gltf", {"look_at_output_scale": 15.0}, "look_at_output_scale"),
+        ("gltf", {"look_at_ranges": 30.0}, "look_at_ranges"),
+        ("gltf", {"first_person": {"part/a": "both"}}, "first_person"),
+        ("gltf", {"include_non_deliver": True}, "include_non_deliver"),
+        ("gltf", {"include_non_deliver": False}, "include_non_deliver"),
+        ("vrm1", {"meta": META, "path": "out.vrm"}, "path"),
+        ("vrm1", {"meta": META, "image_files": {"image/a": "a.png"}}, "image_files"),
+        ("vrm1", {"meta": META, "include_non_deliver": True}, "include_non_deliver"),
+        ("mtlx", {"path": "out.mtlx"}, "path"),
+        ("mtlx", {"meta": META}, "meta"),
+        ("mtlx", {"mapping": {"bones": {}}}, "mapping"),
+        ("mtlx", {"drivers": {}}, "drivers"),
+        ("mtlx", {"spring_bones": {"springs": []}}, "spring_bones"),
+        ("mtlx", {"shading_normals": "keep"}, "shading_normals"),
+        ("mtlx", {"normals": "recompute"}, "normals"),
+        ("mtlx", {"look_at": "bone"}, "look_at"),
+        ("mtlx", {"include_non_deliver": True}, "include_non_deliver"),
+        ("usd", {"meta": META}, "meta"),
+        ("usda", {"normals": "recompute"}, "normals"),
+        ("usdc", {"shading_normals": "keep"}, "shading_normals"),
+        ("usdz", {"look_at": "bone"}, "look_at"),
+        ("usd", {"look_at_output_scale": 10.0}, "look_at_output_scale"),
+        ("usd", {"look_at_ranges": 20.0}, "look_at_ranges"),
+        ("usd", {"first_person": {"part/a": "both"}}, "first_person"),
+    ],
+)
+def test_export_rejects_unsupported_format_options(
+    fmt: Literal["gltf", "vrm1", "mtlx", "usd", "usda", "usdc", "usdz"],
+    kwargs: dict[str, Any],
+    expected: str,
+) -> None:
+    tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    with pytest.raises(ValueError, match=expected):
+        kata.export({"part/tri": tri}, fmt, **kwargs)
+
+
+def test_export_path_error_explains_writing_returned_output(tmp_path: Path) -> None:
+    tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    out = tmp_path / "never_created.glb"
+    options: dict[str, Any] = {"path": out}
+    with pytest.raises(ValueError, match=r"path.*USD"):
+        kata.export({"part/tri": tri}, "gltf", **options)
+    assert not out.exists()
+
+
+def test_export_unknown_format_reports_format_before_options() -> None:
+    tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    bad_fmt: Any = "fbx"
+    options: dict[str, Any] = {"path": "out.fbx"}
+    with pytest.raises(ValueError, match="unknown export format"):
+        kata.export({"part/tri": tri}, bad_fmt, **options)
