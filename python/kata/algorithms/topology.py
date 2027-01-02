@@ -42,6 +42,7 @@ type Faces = str | Sequence[int | str]
 type Point = int | str
 type Ring = tuple[str, Mapping[str, Any]]
 _EDGE_ARITY = 2
+_MIN_OPENING_POINTS = 3
 _QUAD_SIZE = 4
 _MAX_SUBDIVIDE_LEVELS = 3
 # Point IDs that a warning lists.
@@ -796,10 +797,18 @@ def roll_in(  # noqa: PLR0913
     if not closed:
         msg = f"the line {vertices!r} is open; give the whole opening, as mesh.boundary_loops returns it"
         raise ValueError(msg)
+    if len(rows) < _MIN_OPENING_POINTS:
+        msg = f"roll_in needs a closed opening of at least {_MIN_OPENING_POINTS} points, got {len(rows)}"
+        raise ValueError(msg)
     if len(rings) and len(offsets):
         msg = "give rings or offsets, not both"
         raise ValueError(msg)
-    if not isinstance(vertices[0], int | np.integer) and any(len(row) > 1 for row in offsets):
+    explicit_ids = (
+        not isinstance(vertices, str | bytes | bytearray | Mapping)
+        and isinstance(vertices, Sequence | np.ndarray)
+        and all(isinstance(v, int | np.integer) and not isinstance(v, bool | np.bool_) for v in vertices)
+    )
+    if not explicit_ids and any(len(row) > 1 for row in offsets):
         msg = (
             f"offsets for each point need to know the order of the points, which the name {vertices!r} does not say; "
             "give vertices=trace_loop(cage, name)['point_ids'] and offsets in that order, or a single vector per row"
