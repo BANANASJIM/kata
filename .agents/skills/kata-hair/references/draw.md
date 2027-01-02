@@ -52,7 +52,7 @@ kata.sheet({"lock": worn}, {"front": (0, 0), "turn": (40, 5), "side": (90, 0)}).
 - The root begins 3 mm inside the head. A fringe lies 5 to 6 mm off the forehead: nearer, its underside cuts into the skin, and much farther, it looks like a visor from the side.
 - One number for `width` or `height` narrows by itself at both ends. A list is spread evenly along the lock, and then the ends are up to you.
 - `bias` moves the crest to one edge, and `roll` turns the lock slowly. Without both, all locks look like leaves of one plant.
-- `emerge(lock, 0.15)` keeps a lock thin until it comes out from under its neighbour. `shift` moves a part of it. `Scalp.clear` lifts what lies in the head.
+- `emerge(lock, 0.15)` keeps a lock thin until it comes out from under its neighbour. To move part of a finished lock, [edit its lines](../SKILL.md#change-one-lock). `Scalp.clear` lifts what lies in the head.
 
 If Kata says that a section twists or a crest is outside the rims, it names a pair and a station. The pair is the number in `sorted(locks)`. Two points are usually too close to each other, or the path turns back near the root.
 
@@ -99,7 +99,7 @@ kata.sheet({"tied": worn}, {"turn": (30, 10), "side": (90, 0), "behind": (150, 1
 - **Roots** go 3 mm into the head, along the line where the part begins, or under another part. A root halfway down a smooth part is the first thing one sees. `exposed_roots` in `c.report("sheets_loft")` names those with nothing over them. Give the layer above as `cover`, and look from above too.
 - **Ends.** They end together on a line, here in the tie. The last two places lie on and in the shaft, so that the tips are inside the ponytail. Begin the locks of the tail on the same `shaft`, and wind one or two locks round it to cover the place. For hair that hangs, end the shared edge higher up and give each of the two neighbours its own places from there on, and tips of different length. They narrow to a point by themselves.
 - **Widths.** Vary them in `cuts`, and the heights, or it looks like a pumpkin.
-- **To move a shared edge**, change `back/edge/3` in `guides` and give them to `c.revise("sheets_draw", guides=guides)`. Both neighbours follow.
+- **To move a shared edge**, use [curve_edit](../SKILL.md#change-one-lock) on `rails/sheets` with `edits={"back/edge/3": {"move_m": [[0, 0, 0, 0.001]]}}`. Both crests follow. Past the fork the change fades out along both rims.
 
 ## In which order
 
@@ -168,8 +168,8 @@ c = c.revise("trace", rows={"back.L": dict(rows["back.L"], count=9)})
   set `lift_profile` in metres and `detach_u` where it should leave the support.
 - Inspect the parting from above and the joins from below. Vary spacing, release and thickness before adding fine
   strands. Keep changes on the named guides so the live loft follows them.
-- Edit a shared edge once with `shape.offset` on the lines slot before lofting. For example,
-  `shape.offset(rails, ids="back/edge/3", delta=[0, 0, .001], frame="world")` moves both neighbours.
+- A [hand edit](../SKILL.md#change-one-lock) to one strip or its rim leaves the shared part fixed. To move
+  both neighbours, name their [common edge](#large-parts-locks-that-share-an-edge).
 
 ## Read a drawing from finished strips
 
@@ -179,20 +179,21 @@ Keep the fitted drawing as the first step. Add each hand correction between the 
 Here the body grows 15% wider and lifts 2 mm. Its tip swings out 8 mm. Other strips keep their positions.
 
 ```python
-from lines import finish_lock
+from kata.algorithms import curve
 
 _, read = surface.extract_strands(c["hair/rows"], surface=c["head/skin"], root_direction=(0, 1, 0), samples=20)
 demo = c.apply(surface.surface_trace_guides, "fit", id="trace_fit", surface=kata.Live("head/skin"), rows=read["rows"])
-moves = [(0, 0, 0, 0), (0.5, 0, 2, 1), (1, 8, 0, 0)]
-demo = finish_lock(demo, "fit", "row0/0", "lift_tip", moves=moves, width=[1, 1.15, 1])
+moves = [[0, 0, 0, 0], [0.5, 0, 0.002, 0.001], [1, 0.008, 0, 0]]
+edits = {"row0/0": {"move_m": moves, "width_scale": [1, 1.15, 1]}}
+demo = demo.apply(curve.curve_edit, "fit", id="lift_tip", curves=kata.At("fit"), edits=edits)
 demo = demo.apply(hair.hair_sheet, "locks", id="locks", rails=kata.Live("fit"), pairs="named")
 ```
 
 First inspect `read["unresolved"]` and choose a strip by name. Each move gives the length fraction
-and XYZ shift in millimetres. Shared sections stay put. Undo just this correction with
-`demo.remove("lift_tip")`. To read the same selection again, call `demo.revise("trace_fit", rows=fresh["rows"])`.
-Keep row membership, names and sampling stable. If they change, check the new correspondence before
-reapplying offsets by point ID. When saving a preset, start from a separate aligned head so that only
+and XYZ shift in metres. Shared sections stay put. Undo just this correction with
+`demo = demo.remove("lift_tip")`. To read the same selection again, call `demo.revise("trace_fit", rows=fresh["rows"])`.
+The edit follows a change of sampling. If the strips change order or membership, check which strip
+the name now selects. When saving a preset, start from a separate aligned head so that only
 the fitted rows and edit steps remain.
 
 For long strips, add `row_spacing_m=0.04` when reading to get more stations.
@@ -206,3 +207,25 @@ Before editing, compare the finished loft against the source with
 `surface.coverage_raycast(skin, locks, reference=reference, read=read, loft=loft_report)["fit"]`.
 Check the roots, exposed skin and layer changes in matching views. A fork can yield multiple strips.
 Change `count` to redistribute a row. Keep a copy of the unedited drawing.
+
+## Close a long gap
+
+1. Make a side view of the finished loft with `board = kata.sheet({"hair": demo["locks"]}, {"side": (90, 10)})`.
+   Pick **just outside** the gap on each side, halfway down. Read `board.pick(x, y)["regions"]`. Picking inside the opening can give a lock on the far side of the head.
+   Check again higher up. Two consecutive numbers need not be neighbours in this view.
+2. Inspect the two strips' A and B lines from the same camera. Find the two rims facing the gap.
+   If they are already one shared edge, moving it shifts the join on both strips. For two separate rims,
+   extend one towards the other. Moving a whole strip can uncover its opposite side.
+3. Here the two strips were `row27/31` and `row27/32`. The first strip's B rim needed to go back
+   about 4 mm (negative Z). Keep root and tip fixed. Substitute the name and direction from your view.
+
+```python
+rim = "row27/31/B"
+moves = [[0, 0, 0, 0], [0.25, 0, 0, -0.004], [0.65, 0, 0, -0.004], [1, 0, 0, 0]]
+repair = {"move_m": moves}
+```
+
+Apply it with `closed = demo.apply(curve.curve_edit, "fit", id="cover", curves=kata.At("fit"), edits={rim: repair})`.
+`closed.report("cover")["changed_lines"]` gave `row27/31/B` and `row27/31/T`.
+Compare the loft from the side and high above. If the gap grows, check the picked names and
+the direction before increasing the distance.
