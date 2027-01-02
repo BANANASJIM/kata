@@ -345,7 +345,7 @@ Combine, cut, mirror, weld, name and check meshes; find crossings, holes and loo
 | `ray_hits` | query | Shoot rays at a mesh (raycast) and get where they hit, as to find the surface in front of a point. | — |
 | `repetition_report` | query | Measure whether repeated parts, such as pleats, locks or teeth, are even: spacing, width and turn of each. | `flat_eps: float >= 0`, `samples: int >= 2` |
 | `seam_check` | query | Check whether two open borders will weld cleanly: gaps, normals, UVs, weights. | `tolerance_m: float finite`, `expected_open_loops: int >= 0 \| None` |
-| `seam_sync` | step | Align and synchronize an open boundary where two parts meet, moving one to close a neck or wrist gap or step. | `position_blend: float [0, 1]`, `transition_rings: int >= 0`, `max_distance_m: float >= 0` |
+| `seam_sync` | step | Align and synchronize the boundary vertices of two meshes that meet, moving one to close a neck or wrist gap. | `position_blend: float [0, 1]`, `transition_rings: int >= 0`, `max_distance_m: float >= 0` |
 | `set_deliver` | step | Leave a part out of exported files, such as a helper mesh (`False`), or mark it as finished (`True`). | — |
 | `set_landmarks` | step | Name places on a mesh, such as the chin or the tip of the nose, by point ID, name or nearest position. | — |
 | `sheets` | step | Turn grids of points that you computed into one mesh. | — |
@@ -453,7 +453,7 @@ Skin weights: bind, copy, smooth, paint, fit to poses, correct and measure. Impo
 | `bind_chains` | step | Skin hair, ribbons or a skirt by distance to chains of bones, weighting each strand to its own chain only. | `isolate_by: Literal['region', 'structure'] \| None`, `metric: Literal['euclidean', 'geodesic']`, `falloff_m: float > 0`, `root_blend_m: float >= 0`, `smooth_iters: int >= 0`, `max_influences: int >= 1` |
 | `bind_lines` | step | Make skin weights for a body, a hand or a sleeve, from the lines where it bends: fingers, elbow, knee, spine. | `rows: (int \| Mapping[str, int]) >= 0`, `Blend.widths: float > 0` |
 | `bind_rigid` | step | Attach a hard part, such as an earring, armor or a button, fully to one bone. | — |
-| `closest_points` | query | Measure the distance or gap between two meshes, or how far points stand off a surface: nearest point and side. | `max_angle_deg: float [0, 180] \| None`, `max_distance_m: float >= 0 \| None` |
+| `closest_points` | query | Measure the distance or gap between two meshes, as of hat and head, or how far points stand off a surface. | `max_angle_deg: float [0, 180] \| None`, `max_distance_m: float >= 0 \| None` |
 | `extend_joints` | step | Update the bone list of a skinned mesh after joints were added to its skeleton; the weights stay as they are. | — |
 | `fit_bone_transforms` | step | Solve bone motion from deformed or animated vertices: the joint transforms, and weights, that reproduce them. | `limit: int [1, 2147483647]`, `iterations: int [0, 2147483647]`, `transform_iterations: int [0, 2147483647]`, `weight_iterations: int [0, 2147483647]`, `smooth: float >= 0`, `smooth_step: float >= 0`, `affine: float >= 0`, `affine_norm: float > 0`, `prior_lock: float [0, 1]` |
 | `limb_crossings` | query | Check whether a posed body cuts into itself: where a hand or arm clips the body or penetrates a torso or limb. | `fold_m: float >= 0` |

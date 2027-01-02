@@ -544,7 +544,7 @@ def seam_sync(  # noqa: PLR0913
     transition_rings: NonNegativeInt = 1,
     max_distance_m: NonNegative = 0.02,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Align and synchronize an open boundary where two parts meet, moving one to close a neck or wrist gap or step.
+    """Align and synchronize the boundary vertices of two meshes that meet, moving one to close a neck or wrist gap.
 
     Performs one-sided synchronization (leaving `source` untouched): automatically pairs the closest open boundary
     loops (or uses `source_loop` / `target_loop`, each a named line, edge `Selector` expression, or ordered stable

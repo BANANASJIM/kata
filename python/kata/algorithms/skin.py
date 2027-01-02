@@ -305,7 +305,7 @@ def closest_points(  # noqa: PLR0913
     max_angle_deg: _NormalAngle | None = None,
     max_distance_m: NonNegative | None = None,
 ) -> dict[str, NDArray[Any]]:
-    """Measure the distance or gap between two meshes, or how far points stand off a surface: nearest point and side.
+    """Measure the distance or gap between two meshes, as of hat and head, or how far points stand off a surface.
 
     Find the nearest surface points and stable face IDs, optionally filtering by normal and distance.
 
