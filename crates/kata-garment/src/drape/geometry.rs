@@ -1,10 +1,21 @@
 use super::{Assembly, Draft, Id, Mesh, Named, Vec3, station};
 use crate::fit::{self, Collider};
 use kata_lib::intersect::{self_intersecting_faces, surface};
+use kata_lib::topology::average_by_leader;
 use kata_model::Anchor;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+
+impl Assembly {
+    fn weld(&self, xyz: &mut [Vec3]) {
+        let mut fixed = vec![false; xyz.len()];
+        for (i, &r) in self.leader.iter().enumerate() {
+            fixed[r] |= self.pinned[i];
+        }
+        average_by_leader(xyz, &self.leader, |i| self.pinned[i] || !fixed[self.leader[i]]);
+    }
+}
 
 impl Draft {
     fn surface(&self, a: &Assembly) -> Result<Mesh, String> {

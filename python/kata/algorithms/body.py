@@ -1,4 +1,4 @@
-"""Change body proportions, shape muscles, fit bones inside the body, check its open ends."""
+"""Change body proportions, shape muscles and fit bones inside the body."""
 
 from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Literal, Required, TypedDict
@@ -7,7 +7,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from kata.core import packing, selection
-from kata.core.algorithm import points_by_output, query, register
+from kata.core.algorithm import points_by_output, register
 from kata.core.arguments import Finite, NonNegative, NonNegativeInt, Positive, PositiveInt, Range, Vec3
 from kata.core.value import Geometry, Skeleton
 from kata.kernels import native
@@ -182,38 +182,6 @@ def _reject_bool_ids(value: Any, *, label: str) -> None:
             _reject_bool_ids(item, label=label)
 
 
-def _cuff_chains(
-    geometry: Geometry,
-    cuffs: Sequence[str | Sequence[int | str] | selection.Selector]
-    | Mapping[str, str | Sequence[int | str] | selection.Selector],
-    *,
-    label: str,
-) -> dict[str, list[int]]:
-    if isinstance(cuffs, str | bytes | bytearray) or not isinstance(cuffs, Mapping | Sequence):
-        message = f"{label} must be a sequence or mapping of cuff names/point IDs, got {type(cuffs).__name__}"
-        raise TypeError(message)
-    if isinstance(cuffs, Mapping) and selection.is_selector(cuffs):
-        message = (
-            f"{label}: pass a named cuff mapping (e.g. {{'neck': selector}}) or a sequence of cuffs "
-            f"(e.g. [selector]), not a bare Selector with keys {sorted(cuffs)}"
-        )
-        raise ValueError(message)
-    items: list[tuple[str, str | Sequence[int | str] | selection.Selector]] = (
-        [(str(k), v) for k, v in cuffs.items()]
-        if isinstance(cuffs, Mapping)
-        else [(v if isinstance(v, str) else f"cuff_{i}", v) for i, v in enumerate(cuffs)]
-    )
-    resolved: dict[str, list[int]] = {}
-    for name, spec in items:
-        item_label = f"{label}[{name!r}]"
-        _reject_bool_ids(spec, label=item_label)
-        chain, closed = selection.chain_ids(geometry, spec, label=item_label)
-        ids = [*chain, chain[0]] if closed else chain
-        rows, _ = selection.lookup_ids(geometry.point["id"], ids, name=item_label, label="cuff point")
-        resolved[name] = rows.tolist()
-    return resolved
-
-
 @register(id="body_proportion", point_sources=points_by_output())
 def body_proportion(  # noqa: PLR0913
     *,
@@ -296,57 +264,6 @@ def body_proportion(  # noqa: PLR0913
     if skeleton is not None:
         result["skeleton"] = Skeleton(skeleton.names, {**skeleton.joint, **joint})
     return result, report
-
-
-@query(id="cuff_check")
-def cuff_check(  # noqa: PLR0913
-    geometry: Geometry,
-    *,
-    cuffs: Mapping[str, str | Sequence[int | str] | selection.Selector] | None = None,
-    reference: Geometry | None = None,
-    reference_cuffs: Mapping[str, str | Sequence[int | str] | selection.Selector] | None = None,
-    skeleton: Skeleton | None = None,
-    symmetry_axis: Literal["x", "y", "z"] = "x",
-) -> dict[str, Any]:
-    """Check whether neck, wrist and ankle openings match, to swap heads, hands and feet: counts, flatness, symmetry.
-
-    Measure modular basemodel open-loop cuffs: vertex counts, planarity, edge lengths, symmetry and alignment.
-
-    Discovers all open boundary loops automatically (labeled by protocol joints when `skeleton` is provided),
-    or inspects explicitly named edge lines, point-ID chains, or edge `Selector` expressions in `cuffs`. When
-    `reference` is given (for example a mating head, hand or foot cage), reports cross-part alignment distances,
-    vertex count differences, perimeter ratios and normal angles without imposing pass/fail gates.
-
-    >>> from kata.core.value import Geometry
-    >>> ring = [[1,0,0],[0,0,1],[-1,0,0],[0,0,-1],[1,1,0],[0,1,1],[-1,1,0],[0,1,-1]]
-    >>> tube = Geometry.polygons(ring, [[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]], 4)
-    >>> report = cuff_check(tube)
-    >>> report["loop_count"], sorted(c["vertex_count"] for c in report["cuffs"].values())
-    (2, [4, 4])
-    """
-    axis_map = {"x": 0, "y": 1, "z": 2}
-    if not isinstance(symmetry_axis, str) or symmetry_axis not in axis_map:
-        message = f"symmetry_axis must be 'x', 'y', or 'z', got {symmetry_axis!r}"
-        raise ValueError(message)
-    axis_index = axis_map[symmetry_axis]
-    resolved_cuffs = None if cuffs is None else _cuff_chains(geometry, cuffs, label="cuffs")
-    resolved_ref_cuffs = (
-        None
-        if reference is None or reference_cuffs is None
-        else _cuff_chains(reference, reference_cuffs, label="reference_cuffs")
-    )
-    joints: dict[str, list[float]] | None = None
-    if skeleton is not None:
-        world = native.world_matrices(packing.from_skeleton(skeleton))[:, :3, 3].astype(float).tolist()
-        joints = dict(zip(skeleton.names, world, strict=True))
-    return native_body.body_cuff_check(
-        packing.from_geometry(geometry),
-        cuffs=resolved_cuffs,
-        reference=None if reference is None else packing.from_geometry(reference),
-        reference_cuffs=resolved_ref_cuffs,
-        joints=joints,
-        symmetry_axis=axis_index,
-    )
 
 
 class MuscleSectionSpec(TypedDict, total=False):

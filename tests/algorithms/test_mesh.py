@@ -1,6 +1,5 @@
 """Mesh algorithms (`weld`, `flip_caps`, `sheets`, `cap_holes`, `mirror`) and read-only mesh queries."""
 
-import json
 import math
 import shutil
 from pathlib import Path
@@ -3534,137 +3533,7 @@ def test_a_side_set_off_by_spaces_is_a_side(left: str, right: str) -> None:
     assert mesh.mirror(there)[0].names == (left,)
 
 
-def _rhythm_boundary(heights: list[float]) -> kata.Geometry:
-    positions = [[x, y, 0] for x, y in enumerate(heights)]
-    positions += [[x, -2, 0] for x in range(len(heights))]
-    n = len(heights)
-    quads = [[i + n, i + n + 1, i + 1, i] for i in range(n - 1)]
-    return kata.Geometry.polygons(positions, quads, 4, point_ids=np.arange(100, 100 + 2 * n))
-
-
-def test_repetition_boundary_distinguishes_uniform_and_staggered_extrema() -> None:
-    axes = ([0, 2, 0], [3, 0, 0])
-    uniform = mesh.repetition_report(_rhythm_boundary([0, 2, 0, 2, 0, 2, 0]), axes=axes)["boundary"]
-    staggered = mesh.repetition_report(_rhythm_boundary([0, 2, 0.5, 3, 0, 2, 0]), axes=axes)["boundary"]
-    assert uniform["axes"] == [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]
-    assert uniform["tips"]["spread"] == 0.0
-    assert uniform["tips"]["pitches"] == [2.0, 2.0]
-    assert uniform["notches"]["spread"] == 0.0
-    assert staggered["tips"]["spread"] == 1.0
-    assert staggered["notches"]["spread"] == 0.5
-    assert [tip["point_ids"] for tip in staggered["tips"]["extrema"]] == [[101], [103], [105]]
-    assert [tip["median_deviation"] for tip in staggered["tips"]["extrema"]] == [0.0, 1.0, 0.0]
-
-
-def test_repetition_boundary_groups_full_plateaus_and_preserves_clipped_ids() -> None:
-    g = _rhythm_boundary([0, 2, 2.01, 2.02, 0, 2, 2, 0])
-    axes = ([0, 1, 0], [1, 0, 0])
-    section = mesh.repetition_report(g, axes=axes, band=(0.5, 3.0), flat_eps=0.025)["boundary"]
-    tips = section["tips"]["extrema"]
-    assert [tip["point_ids"] for tip in tips] == [[101, 102, 103], [105, 106]]
-    assert [tip["across_interval"] for tip in tips] == [[1.0, 3.0], [5.0, 6.0]]
-    assert section["notches"]["along_range"] is None
-    assert any(set(run["samples"][0]["point_ids"]) == {100, 101} for run in section["runs"])
-    clipped = mesh.repetition_report(g, axes=axes, band=(0.5, 1.0))["boundary"]
-    assert clipped["tips"]["extrema"] == []
-
-
-def test_repetition_tracks_arc_sampling_and_asymmetric_mirror() -> None:
-    g = kata.Geometry(
-        point={
-            "id": [90, 93, 94, 30, 31, 39],
-            "position": [[-1, 0, 0], [-1, 0.5, 0], [-1, 2, 0], [2, 0, 0], [2, 1, 0], [2, 2, 0]],
-            "curve_width": [0, 0.5, 2, 0, 0, 0],
-        }
-    )
-    output = mesh.repetition_report(
-        g, tracks={"left": [90, 93, 94], "right": [30, 31, 39]}, samples=5, mirror_plane=([1, 0, 0], 0.0)
-    )["tracks"]
-    left = output["tracks"]["left"]
-    assert left["centers"] == [[-1.0, y, 0.0] for y in (0.0, 0.5, 1.0, 1.5, 2.0)]
-    assert left["profiles"]["width"]["peak"] == {"value": 2.0, "stations": [1.0]}
-    assert left["profiles"]["bow"]["values"] == [None] * 5
-    assert left["profiles"]["support_gap"]["peak"] == {"value": None, "stations": []}
-    assert left["profiles"]["turn_deg"]["values"] == [None, 0.0, 0.0, 0.0, None]
-    assert left["profiles"]["turn_deg"]["peak"]["stations"] == [0.25, 0.5, 0.75]
-    pair = output["pairs"][0]
-    assert pair["mirror_rms_m"] == 1.0
-    assert pair["profiles"]["width"]["raw_rms"] == pytest.approx(np.sqrt(1.5))
-    assert pair["profiles"]["width"]["normalized_rms"] == pytest.approx(np.sqrt(1.5) / 2.0)
-    assert pair["profiles"]["turn_deg"] == {"raw_rms": 0.0, "scale": 0.0, "normalized_rms": 0.0}
-    assert pair["profiles"]["bow"]["raw_rms"] is None
-
-
-def test_repetition_patch_width_bow_and_support_gap() -> None:
-    g = kata.Geometry.polygons(
-        [[0, 0, 0], [1, 0, 1], [2, 0, 0], [0, 2, 0], [1, 2, 1], [2, 2, 0]],
-        [[0, 1, 4, 3], [1, 2, 5, 4]],
-        4,
-    )
-    g, _ = mesh.tag_region(g, "panel", faces=[0, 1])
-    g, _ = mesh.tag_region(g, "panel/root", line=[0, 1, 2])
-    support = kata.Geometry.polygons([[-1, -1, -1], [3, -1, -1], [3, 3, -1], [-1, 3, -1]], [[0, 1, 2, 3]], 4)
-    result = mesh.repetition_report(
-        g, tracks={"patch": "panel", "direct": [[0, 1, 2], [3, 4, 5]]}, support=support, samples=3
-    )["tracks"]
-    patch = result["tracks"]["patch"]
-    assert patch["point_ids"] == [[0, 1, 2], [3, 4, 5]]
-    assert patch["profiles"]["width"]["values"] == pytest.approx([2 * np.sqrt(2)] * 3)
-    assert patch["profiles"]["bow"]["values"] == [1.0] * 3
-    assert patch["profiles"]["support_gap"]["values"] == pytest.approx([1.0] * 3)
-    assert result["pairs"][0]["profiles"]["width"]["normalized_rms"] == 0.0
-
-
-def test_repetition_keeps_overlapping_boundary_runs_separate() -> None:
-    g = _rhythm_boundary([0, 2, 0, 2, 0])
-    vertices = g.point["position"]
-    quads = g.corner["point"].reshape(-1, 4)
-    doubled = kata.Geometry.polygons(
-        np.concatenate([vertices, vertices + np.array([0.0, 0.0, 1.0])]),
-        np.concatenate([quads, quads + len(vertices)]),
-        4,
-    )
-    boundary = mesh.repetition_report(doubled, axes=([0, 1, 0], [1, 0, 0]))["boundary"]
-    assert [len(run["tips"]) for run in boundary["runs"] if run["tips"]] == [2, 2]
-    assert boundary["tips"]["pitches"] == [2.0, 2.0]
-
-
-def test_repetition_inclusive_band_keeps_unclipped_extrema_and_serializes_numpy_scalars() -> None:
-    axes = ([0, 1, 0], [1, 0, 0])
-    even = _rhythm_boundary([0, 2, 0, 2, 0, 2, 0])
-    bounds: Any = (np.float32(0.0), np.float32(2.0))
-    eps_zero: Any = np.float32(0.0)
-    exact = mesh.repetition_report(even, axes=axes, band=bounds, flat_eps=eps_zero)["boundary"]
-    assert [tip["point_ids"] for tip in exact["tips"]["extrema"]] == [[101], [103], [105]]
-    assert [notch["point_ids"] for notch in exact["notches"]["extrema"]] == [[102], [104]]
-
-    mixed = _rhythm_boundary([0, 2, 0, 3, 0, 2, 0])
-    clipped = mesh.repetition_report(mixed, axes=axes, band=(-0.5, 2.0))["boundary"]
-    assert [tip["point_ids"] for tip in clipped["tips"]["extrema"]] == [[101], [105]]
-    assert [notch["point_ids"] for notch in clipped["notches"]["extrema"]] == [[102], [104]]
-
-    tracks_geom = kata.Geometry(
-        point={
-            "id": [1, 2, 3, 4],
-            "position": np.array([[-1, 0, 0], [-1, 1, 0], [1, 0, 0], [1, 1, 0]], dtype=np.float32),
-        }
-    )
-    band_f32: Any = (np.float32(0.0), np.float32(1.0))
-    eps_f32: Any = np.float32(1e-4)
-    report = mesh.repetition_report(
-        tracks_geom,
-        axes=axes,
-        band=band_f32,
-        flat_eps=eps_f32,
-        tracks={"a": [1, 2], "b": [3, 4]},
-        samples=3,
-        mirror_plane=([1, 0, 0], tracks_geom.point["position"][0, 1]),
-    )
-    encoded = json.dumps(report)
-    assert isinstance(encoded, str)
-
-
-def test_mesh_domain_selectors_landmarks_extract_repetition_and_specs() -> None:
+def test_mesh_domain_selectors_landmarks_extract_and_specs() -> None:
     # 1. set_landmarks: copy face-interior landmark, resolve single-point name & Selector, catch ambiguity.
     g = kata.Geometry.polygons(
         [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
@@ -3737,43 +3606,7 @@ def test_mesh_domain_selectors_landmarks_extract_repetition_and_specs() -> None:
             keep_point={"intersect": ["seam_a", "upper"], "exclude": ["seam_a"]},
         )
 
-    # 3. repetition_report: named edge region and edge Selector resolve as 1D track, quad patch still wins.
-    strip = kata.Geometry.polygons(
-        [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0]],
-        [[0, 1, 4, 3], [1, 2, 5, 4]],
-        4,
-        point_ids=[10, 20, 30, 40, 50, 60],
-    )
-    strip, _ = mesh.tag_region(strip, "part_a", line=[10, 20])
-    strip, _ = mesh.tag_region(strip, "part_b", line=[20, 30])
-    strip, _ = mesh.tag_region(strip, "full", line=[10, 20, 30])
-    rep = mesh.repetition_report(
-        strip,
-        tracks={
-            "direct": [10, 20, 30],
-            "by_line": "full",
-            "by_prefixed": "region/full",
-            "by_sel": {"union": ["part_a", "part_b"]},
-        },
-        samples=3,
-    )["tracks"]["tracks"]
-    for key in ("by_line", "by_prefixed", "by_sel"):
-        assert rep[key]["point_ids"] == rep["direct"]["point_ids"]
-        assert rep[key]["centers"] == rep["direct"]["centers"]
-
-    # Stripping 'region/' checks 'only_face' (not 'region/only_face') and detects grid+line collisions.
-    strip_face = strip.replace(face={"region/only_face": [True, False]})
-    with pytest.raises(ValueError, match="patch 'only_face' needs a face region and a root edge line"):
-        mesh.repetition_report(strip_face, tracks={"bad": "region/only_face"})
-    colliding, _ = mesh.tag_region(strip, "panel", faces=[0, 1])
-    colliding, _ = mesh.tag_region(colliding, "panel/root", line=[10, 20, 30])
-    colliding, _ = mesh.tag_region(colliding, "panel", line=[10, 40])
-    with pytest.raises(ValueError, match=r"matches both a quad-grid patch and an edge line.*'union': \['panel'\]"):
-        mesh.repetition_report(colliding, tracks={"x": "panel"})
-    via_sel = mesh.repetition_report(colliding, tracks={"x": {"union": ["panel"]}}, samples=3)["tracks"]["tracks"]["x"]
-    assert via_sel["point_ids"] == [10, 40]
-
-    # 4. tag_region: border empty/invalid selector errors + points Selector with face region.
+    # 3. tag_region: border empty/invalid selector errors + points Selector with face region.
     with pytest.raises(ValueError, match="border: selector matched no edges"):
         mesh.tag_region(g, "empty_border", border={"union": ["e0"], "exclude": ["e0"]})
     with pytest.raises(ValueError, match="border"):
@@ -3782,7 +3615,7 @@ def test_mesh_domain_selectors_landmarks_extract_repetition_and_specs() -> None:
     assert pt_rep["faces"] == 2
     assert tagged_pt_sel.face["region/from_tri0"].tolist() == [True, True]
 
-    # 5. kata.spec exposes Selector across updated mesh steps & queries.
+    # 4. kata.spec exposes Selector across updated mesh steps & queries.
     for algo_id in (
         "flip_faces",
         "locate",
@@ -3793,7 +3626,6 @@ def test_mesh_domain_selectors_landmarks_extract_repetition_and_specs() -> None:
         "cull_faces",
         "tag_region",
         "set_landmarks",
-        "repetition_report",
     ):
         assert "Selector" in registered(algo_id).spec["schemas"], algo_id
 

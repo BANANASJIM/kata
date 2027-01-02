@@ -1,4 +1,4 @@
-"""Tests for portrait orbit framing, `frame_camera`, perspective `image_camera`, `contact_sheet`, `compare_metrics`."""
+"""Tests for `frame_camera`, perspective `image_camera`, `contact_sheet`."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.inspect import compare_metrics, contact_sheet, frame_camera, image_camera, orbit_camera, render_orbit
+from kata.inspect import contact_sheet, frame_camera, image_camera, orbit_camera
 from kata.kernels.camera import CameraPlane, solve_perspective_pnp
 from kata.view.intersections import layer_intersections
 from kata.view.overlay import intersection_overlay
@@ -52,30 +52,6 @@ def _rect_box(
     if landmarks:
         geom = geom.replace(whole={"landmarks": landmarks})
     return geom
-
-
-@pytest.mark.gpu
-def test_portrait_render_orbit_fills_tall_subject_without_clipping() -> None:
-    # Tall standing proportions (0.4 m wide x 1.6 m tall x 0.3 m deep) in a 1:2 portrait viewport.
-    tall = _rect_box(center=(0.0, 0.8, 0.0), half=(0.2, 0.8, 0.15))
-    shots = render_orbit(
-        {"figure": tall},
-        azimuths=(0.0, 45.0, 90.0),
-        looks=({"shader": "clay"},),
-        size=(128, 256),
-    )
-    assert len(shots) == 3
-    for pic in shots:
-        mask = pic.images["mask"].pixels
-        rows = np.flatnonzero(mask.any(axis=1))
-        cols = np.flatnonzero(mask.any(axis=0))
-        height_fraction = (rows[-1] - rows[0] + 1) / mask.shape[0]
-        assert rows[0] > 0, "subject clipped at top"
-        assert rows[-1] < mask.shape[0] - 1, "subject clipped at bottom"
-        assert cols[0] > 0, "subject clipped at left"
-        assert cols[-1] < mask.shape[1] - 1, "subject clipped at right"
-        # Old bounding-sphere min(aspect, 1.0) bug shrank this to <45%; projected fit fills ~85-96%.
-        assert height_fraction > 0.82, f"portrait fill too small: {height_fraction:.3f}"
 
 
 @pytest.mark.gpu
@@ -260,69 +236,6 @@ def test_perspective_pnp_rejects_bools_bad_fov_collinear_pixels_and_ortho_angles
 
 
 @pytest.mark.gpu
-def test_contact_sheet_and_compare_metrics_exact_measurements() -> None:
-    # Flat quads have uniform +Z normals, so a pure lateral shift keeps overlap normal RMSE == 0 deg.
-    def _flat_square(cx: float) -> kata.Geometry:
-        pts = np.array(
-            [[cx - 0.2, -0.2, 0.0], [cx + 0.2, -0.2, 0.0], [cx + 0.2, 0.2, 0.0], [cx - 0.2, 0.2, 0.0]],
-            dtype=np.float32,
-        )
-        return kata.Geometry.polygons(pts, [[0, 1, 2, 3]], 4)
-
-    box_a = _flat_square(0.0)
-    # Shift box_b right by 0.04 m (4 pixels at height=1.28 m on 128x128 ortho -> 0.01 m/px = 10 mm/px).
-    box_b = _flat_square(0.04)
-    cam = orbit_camera((0.0, 0.0, 0.0), height_m=1.28)
-    pic_a = kata.render({"a": box_a}, cam, look={"shader": "clay"}, size=(128, 128))
-    pic_b = kata.render({"b": box_b}, cam, look={"shader": "clay"}, size=(128, 128))
-
-    # Identical renders yield exact 1.0 IoU and 0.0 errors.
-    same = compare_metrics(pic_a, pic_a)
-    assert same["silhouette_iou"] == pytest.approx(1.0)
-    assert same["contour_chamfer_mean_px"] == pytest.approx(0.0)
-    assert same["contour_chamfer_p95_px"] == pytest.approx(0.0)
-    assert same["contour_chamfer_mean_mm"] == pytest.approx(0.0)
-    assert same["rgb_l1"] == pytest.approx(0.0)
-    assert same["masked_rgb_l1"] == pytest.approx(0.0)
-    assert same["normal_mean_deg"] == pytest.approx(0.0)
-    assert same["normal_rmse_deg"] == pytest.approx(0.0)
-    assert same["normal_p95_deg"] == pytest.approx(0.0)
-    assert "passed" not in same  # Pure measurements only (no arbitrary gates).
-
-    # 4-px horizontal shift on a 40x40 square: overlap = 36x40 = 1440, union = 44x40 = 1760 -> IoU = 36/44 = 9/11.
-    shifted = compare_metrics(pic_a, pic_b)
-    assert shifted["silhouette_iou"] == pytest.approx(36.0 / 44.0, abs=0.02)
-    assert shifted["a_only_ratio"] == pytest.approx(4.0 / 44.0, abs=0.02)
-    assert shifted["b_only_ratio"] == pytest.approx(4.0 / 44.0, abs=0.02)
-    assert shifted["contour_hausdorff_px"] == pytest.approx(4.0, abs=0.5)
-    assert 1.0 < shifted["contour_chamfer_mean_px"] < 3.5
-    # Ortho pixel scale = 10 mm/px -> chamfer_mm == chamfer_px * 10.
-    assert shifted["contour_chamfer_mean_mm"] == pytest.approx(shifted["contour_chamfer_mean_px"] * 10.0, rel=1e-4)
-    assert shifted["masked_rgb_rmse"] > shifted["rgb_rmse"] > 0.0
-    assert shifted["normal_rmse_deg"] == pytest.approx(0.0, abs=1e-3)
-
-    # Rotating the quad geometry by 30 deg around Y rotates its world-space normal by 30 deg.
-    angle = math.radians(30.0)
-    cos_a, sin_a = math.cos(angle), math.sin(angle)
-    rot_y = np.array([[cos_a, 0.0, sin_a], [0.0, 1.0, 0.0], [-sin_a, 0.0, cos_a]], dtype=np.float32)
-    tilted_pts = box_a.point["position"] @ rot_y.T
-    box_tilted = kata.Geometry.polygons(tilted_pts, [[0, 1, 2, 3]], 4)
-    tilted = kata.render({"a": box_tilted}, cam, look={"shader": "clay"}, size=(128, 128))
-    rot_m = compare_metrics(pic_a, tilted)
-    assert rot_m["normal_valid_px"] > 0
-    assert rot_m["normal_mean_deg"] == pytest.approx(30.0, abs=0.25)
-    assert rot_m["normal_rmse_deg"] == pytest.approx(30.0, abs=0.25)
-    assert rot_m["normal_p95_deg"] == pytest.approx(30.0, abs=0.25)
-    assert rot_m["normal_max_deg"] == pytest.approx(30.0, abs=0.25)
-
-    # Raw Image pair reports RGB metrics without requiring foreground/normal buffers.
-    img_m = compare_metrics(pic_a.images["color"], pic_b.images["color"])
-    assert img_m["rgb_l1"] == pytest.approx(shifted["rgb_l1"])
-    assert img_m["silhouette_iou"] is None
-    assert img_m["normal_rmse_deg"] is None
-
-
-@pytest.mark.gpu
 def test_contact_sheet_layout_and_control_char_sanitization() -> None:
     pts = np.array([[-0.2, -0.2, 0.0], [0.2, -0.2, 0.0], [0.2, 0.2, 0.0], [-0.2, 0.2, 0.0]], dtype=np.float32)
     box_a = kata.Geometry.polygons(pts, [[0, 1, 2, 3]], 4)
@@ -359,11 +272,9 @@ def test_contact_sheet_layout_and_control_char_sanitization() -> None:
 
 def test_top_level_and_spec_exports_for_new_helpers() -> None:
     assert kata.frame_camera is frame_camera
-    assert kata.compare_metrics is compare_metrics
     api_names = {entry["name"] for entry in kata.spec("api")["functions"]}
-    assert {"kata.frame_camera", "kata.compare_metrics", "kata.inspect.contact_sheet"} <= api_names
+    assert {"kata.frame_camera", "kata.inspect.contact_sheet"} <= api_names
     assert kata.spec("frame_camera")["name"] == "kata.frame_camera"
-    assert kata.spec("compare_metrics")["name"] == "kata.compare_metrics"
     assert kata.spec("contact_sheet")["name"] == "kata.inspect.contact_sheet"
 
 

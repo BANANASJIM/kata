@@ -3,19 +3,17 @@ mod anchors;
 mod cloth;
 mod edit;
 mod geometry;
-mod guide;
 mod machine;
 mod metric;
 mod pleat;
 mod report;
 mod route;
 mod shell;
-pub use edit::{align, apply_folds};
+pub use edit::align;
 pub use geometry::{measure, seam_anchors};
 pub use shell::shell;
 
 use cloth::{Moduli, Sheet};
-use guide::Fold;
 use report::Measures;
 use std::collections::BTreeMap;
 

@@ -109,10 +109,6 @@ def mouth_layers(  # noqa: PLR0913, PLR0917
     return {role: _marked(part) for role, part in parts.items()}, report
 
 
-def face_measure(parts: Mapping[str, Mesh], skeleton: Mesh | None, mapping: Mesh, options: Mesh) -> dict[str, Any]:
-    return _kata.kernel_face_measure(_parts(parts), _optional_skeleton(skeleton), mapping, options)
-
-
 def anatomy_extract(
     parts: Mapping[str, Mesh], standard: Mesh, target: str, expressions: Mesh, hints: Mesh
 ) -> dict[str, Any]:

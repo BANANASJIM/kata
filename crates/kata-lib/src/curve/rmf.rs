@@ -1499,7 +1499,7 @@ mod tests {
     use std::f64::consts::PI;
 
     use super::*;
-    use crate::curve::fair::curve_curvature;
+    use crate::curve::fair::curvature;
 
     #[test]
     fn an_unresolved_chord_does_not_reverse_the_normal_on_a_small_turn() {
@@ -1624,7 +1624,8 @@ mod tests {
                 },
             )
             .expect("resample");
-            (out.clone(), curve_curvature(&out).expect("curvature"))
+            let curv = curvature(&CurveGraph::from_mesh(&out).expect("curve"));
+            (out, curv)
         };
 
         let (lin, lin_curv) = run("linear");
@@ -1738,11 +1739,11 @@ mod tests {
                 },
             )
             .expect("resample");
-            let curv = curve_curvature(&out).expect("curvature");
+            let curv = curvature(&CurveGraph::from_mesh(&out).expect("curve"));
+            let turn = curv.min_turn_cos.acos().to_degrees();
             assert!(
-                curv.worst_kink_deg <= 12.05,
-                "{mode} exceeded max_turn_deg=12: worst_kink_deg={}",
-                curv.worst_kink_deg
+                turn <= 12.05,
+                "{mode} exceeded max_turn_deg=12 with a turn of {turn} degrees"
             );
             let straight_pts = out.positions.iter().filter(|p| p[1] > 0.15).count();
             let hook_pts = out.positions.iter().filter(|p| p[1] < 0.05).count();

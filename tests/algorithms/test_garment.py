@@ -88,12 +88,8 @@ def test_alignment_transports_normals_and_morphs() -> None:
     assert report["residual_m"] < 1e-6
 
 
-def test_pinned_fold_and_shell() -> None:
-    g, r = garment.garment_assemble(pattern=SINGLE)
-    fold = {"panel": "a", "line": [[0, 0], [0, 1]], "width": 0.2, "depth": 0.05}
-    moved = garment.garment_fold(g, folds={"crease": fold}, pinned=r["pinned_ids"])
-    np.testing.assert_array_equal(moved.point["position"][0], g.point["position"][0])
-    assert abs(moved.point["position"][2, 2]) == pytest.approx(0.05)
+def test_shell_preserves_outer_ids_and_tags_lining_and_rim() -> None:
+    g, _ = garment.garment_assemble(pattern=SINGLE)
     shell = garment.garment_shell(g, thickness_m=0.002)
     assert not set(shell.point["id"][4:]).intersection(g.point["id"])
     np.testing.assert_array_equal(shell.point["id"][:4], g.point["id"])
@@ -101,14 +97,12 @@ def test_pinned_fold_and_shell() -> None:
     assert shell.face["region/rim"].sum() == 8
 
 
-def test_hidden_cut_does_not_hide_the_fold_shell_or_skin() -> None:
+def test_hidden_cut_does_not_hide_the_shell_or_skin() -> None:
     cut, _ = garment.garment_assemble(pattern=SINGLE, deliver=False)
-    fold = {"panel": "a", "line": [[0, 0], [0, 1]], "width": 0.2, "depth": 0.05}
-    folded = garment.garment_fold(cut, folds={"crease": fold})
     shell = garment.garment_shell(cut, thickness_m=0.002)
     source = cut.replace(point={"skin_joint": [[0]] * 4, "skin_weight": [[1.0]] * 4})
     weighted, _ = skin.transfer_weights(cut, source, method="closest")
-    assert all("deliver" not in part.whole for part in (folded, shell, weighted))
+    assert all("deliver" not in part.whole for part in (shell, weighted))
     assert cut.whole["deliver"] is False
 
 
@@ -221,22 +215,6 @@ def test_shell_preserves_authored_face_ids(thickness: float) -> None:
     g = g.replace(face={"id": [41, 42]})
     shell = garment.garment_shell(g, thickness_m=thickness)
     np.testing.assert_array_equal(shell.face["id"][:2], g.face["id"])
-
-
-def test_fold_uses_live_normals_after_place() -> None:
-    g, _ = garment.garment_assemble(pattern=SINGLE)
-    rotation = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]])
-    result = Data(arrays={"id": g.point["id"], "position": g.point["position"] @ rotation.T})
-    placed, _ = shape.place(g, result)
-    np.testing.assert_allclose(placed.corner["normal"], g.corner["normal"] @ rotation.T, atol=1e-6)
-    fold = {"panel": "a", "line": [[0, 0], [0, 1]], "width": 0.2, "depth": 0.05}
-    moved = garment.garment_fold(placed, folds={"crease": fold})
-    delta = moved.point["position"] - placed.point["position"]
-    np.testing.assert_allclose(delta[0], 0.05 * (g.corner["normal"][0] @ rotation.T), atol=1e-7)
-    stale, _ = shape.place(g, result, update_normals=False)
-    np.testing.assert_array_equal(stale.corner["normal"], g.corner["normal"])
-    moved_stale = garment.garment_fold(stale, folds={"crease": fold})
-    np.testing.assert_allclose(moved_stale.point["position"] - stale.point["position"], delta, atol=1e-7)
 
 
 def test_alignment_rejects_collapsed_targets_and_unknown_ids() -> None:
@@ -503,12 +481,6 @@ def test_garment_named_selections_and_unknown_landmark_error() -> None:
     prep_all, _ = garment.garment_prepare_soft(tagged, FABRIC, fixed=tagged.point["id"].tolist())
     assert prep_face["body"].value == prep_all["body"].value
 
-    # garment_fold accepts named edge line and landmark with bit-identical output.
-    fold = {"panel": "a", "line": [[0, 0], [0, 1]], "width": 0.2, "depth": 0.05}
-    folded_named = garment.garment_fold(tagged, folds={"crease": fold}, pinned="waist")
-    folded_ids = garment.garment_fold(tagged, folds={"crease": fold}, pinned=top_ids)
-    np.testing.assert_array_equal(folded_named.point["position"], folded_ids.point["position"])
-
     # garment_align raises actionable ValueError (not KeyError) with typo suggestion on unknown landmark.
     with pytest.raises(
         ValueError,
@@ -523,16 +495,10 @@ def test_garment_selectors_prefix_normalization_and_spec() -> None:
     tagged, _ = mesh.tag_region(g, "left_edge", line=[panel_a_ids[0], panel_a_ids[2]])
     tagged, _ = mesh.tag_region(tagged, "top_edge", line=[panel_a_ids[0], panel_a_ids[1]])
 
-    # garment_prepare_soft and garment_fold accept Selector expressions.
     sel_fixed = {"union": ["a"], "exclude": ["b"]}
     prep_sel, _ = garment.garment_prepare_soft(tagged, FABRIC, fixed=sel_fixed)
     prep_exp, _ = garment.garment_prepare_soft(tagged, FABRIC, fixed=[panel_a_ids[0], panel_a_ids[2]])
     assert prep_sel["body"].value["fixed"] == prep_exp["body"].value["fixed"]
-
-    fold = {"panel": "a", "line": [[0, 0], [0, 1]], "width": 0.2, "depth": 0.05}
-    folded_sel = garment.garment_fold(tagged, folds={"crease": fold}, pinned=sel_fixed)
-    folded_exp = garment.garment_fold(tagged, folds={"crease": fold}, pinned=[panel_a_ids[0], panel_a_ids[2]])
-    np.testing.assert_array_equal(folded_sel.point["position"], folded_exp.point["position"])
 
     # draft_from_body accepts face Selector inside panels mapping AND as a top-level Selector (named 'panel').
     sheet_body = Geometry.polygons(
@@ -579,7 +545,7 @@ def test_garment_selectors_prefix_normalization_and_spec() -> None:
     with pytest.raises(ValueError, match="non-empty region name"):
         garment.garment_measure(g, g, contacts=[{"part": "body", "region": "region/"}], body=body_geom)
 
-    for algo_id in ("garment_prepare_soft", "garment_fold", "draft_from_body"):
+    for algo_id in ("garment_prepare_soft", "draft_from_body"):
         assert "Selector" in registered(algo_id).spec["schemas"], algo_id
 
 

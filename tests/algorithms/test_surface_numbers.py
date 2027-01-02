@@ -66,7 +66,6 @@ def test_boolean_cannot_be_a_surface_number(grid: kata.Geometry, *, flag: bool |
 
 def test_nested_numbers_distinguish_flags_from_numeric_fields(grid: kata.Geometry, *, flag: bool | np.bool_) -> None:
     _rejects("panels", surface.surface_panels, {"p": {"rows": [[[0, 0, flag]]]}})
-    _rejects("sigma", surface.surface_relief, {"r": {"sigma": flag}}, [[0.5, 0.5]])
     _rejects(
         "phase",
         surface.surface_loft,

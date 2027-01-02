@@ -92,10 +92,6 @@ def curve_fair(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], d
     return _mesh(part), report
 
 
-def curve_curvature(curves: Mesh) -> dict[str, Any]:
-    return _kata.kernel_curve_curvature(_part(curves))
-
-
 def curve_indent_by_collider(
     curves: Mesh,
     surface: Mesh,

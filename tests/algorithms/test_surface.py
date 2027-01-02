@@ -41,8 +41,6 @@ def test_registration_and_revision(tmp_path: Path) -> None:
     queries = {
         "curve_fit",
         "curve_sample",
-        "surface_basis",
-        "surface_relief",
         "surface_section",
         "subd_measure",
     }
@@ -53,7 +51,6 @@ def test_registration_and_revision(tmp_path: Path) -> None:
         "subd_fit",
         "subd_fair",
         "surface_loft",
-        "surface_loft_grid",
         "surface_sweep",
         "surface_panels",
         "surface_offset",
@@ -90,27 +87,7 @@ def test_curve_fit_and_sampling(*, closed: bool) -> None:
         surface.curve_sample(curve, count=3, t=[0])
 
 
-def test_grid_matches_sparse_weights_and_station_ids() -> None:
-    poles = np.array([[[x, y, x * y] for x in range(3)] for y in range(2)])
-    u, v = [0, 0.4, 1], [0, 1]
-    grid = surface.surface_loft_grid(u, v, poles, columns=AXIS, rows=AXIS)
-    basis = surface.surface_basis(u, v, [[x, y] for y in AXIS for x in AXIS])
-    expected = [sum(w * poles.reshape(-1, 3)[i] for i, w in row) for row in basis]
-    np.testing.assert_allclose(grid.point["position"], expected, atol=1e-7)
-    coarse = surface.surface_loft_grid(u, v, poles, columns=AXIS[::2], rows=AXIS[::2])
-    np.testing.assert_array_equal(grid.point["id"].reshape(5, 5)[::2, ::2].flatten(), coarse.point["id"])
-    with pytest.raises(ValueError, match="turn"):
-        surface.surface_loft_grid(4, v, np.zeros((2, 4, 3)), columns=AXIS, rows=AXIS)
-
-
-def test_relief_and_region_section() -> None:
-    features = {
-        "tip": {"point": [0, 0, 1, 1], "mirror": True},
-        "line": {"curve": _line([0, 0, 0], [1, 0, 0]), "sigma": 0.1},
-    }
-    weights = surface.surface_relief(features, [[0, 0], [1, 0], [1, 1]])
-    assert weights["tip"][0] == 1
-    assert weights["line"] == pytest.approx([1, 1, 0])
+def test_region_section() -> None:
     plane = {"origin": [0, 0.5, 0], "normal": [0, 1, 0]}
     assert len(surface.surface_section(_grid(), plane)["segments"]) == 4
     cut = surface.surface_section(_grid(), plane | {"region": "left"})
@@ -298,8 +275,8 @@ def test_loft_guides_fairness_and_sweep() -> None:
 
 
 def test_frozen_constraints_use_station_ids() -> None:
-    cage = surface.surface_loft_grid(
-        [0, 1], [0, 1], [[[x, y, 0] for x in range(2)] for y in range(2)], columns=AXIS, rows=AXIS
+    cage, _ = surface.surface_loft(
+        {"a": _line([0, 0, 0], [1, 0, 0]), "b": _line([0, 1, 0], [1, 1, 0])}, ["a", "b"], columns=AXIS, rows=AXIS
     )
     ids = cage.point["id"]
     assert int(ids.max()) > 2**53
@@ -368,14 +345,7 @@ def test_tangents_and_finite_inputs() -> None:
             surface.curve_fit(points, ["a", "b"], tangents=np.array([[invalid, 0, 0], [1, 0, 0]]))
 
 
-def test_support_periodicity_and_section_rays() -> None:
-    rows = surface.surface_basis(
-        [0, 1], [0, 1], [[0.5, 0.5], [0.75, 0.5], [1, 0.5]], support=[0.5, 1, 0, 0.25, 0.75, 1]
-    )
-    assert [sum(w for _, w in row) for row in rows] == pytest.approx([1, 0.5, 0])
-    first, last = surface.surface_basis(4, [0, 1], [[0, 0.5], [1, 0.5]])
-    assert dict(first) == pytest.approx(dict(last))
-    assert sum(dict(first).values()) == pytest.approx(1)
+def test_section_rays() -> None:
     plane = {"origin": [0.25, 0.5, 1], "normal": [0, 1, 0], "rays": [[0, 0, -1], [0, 0, 1]]}
     assert surface.surface_section(_grid(), plane)["radii"] == [[1], []]
 

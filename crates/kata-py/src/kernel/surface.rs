@@ -12,7 +12,6 @@ use kata_garment::{
 use kata_lib::{
     curve::rmf,
     facets,
-    loft::{self, Grid, GridPatch},
     mesh::joined_borders,
     rings::rings,
     section::surface_section,
@@ -20,13 +19,12 @@ use kata_lib::{
         self,
         curve::{self, Curve},
         patch::Patch,
-        relief::{self, Ridge, RidgeSpec},
     },
     trace::trace,
 };
 use kata_model::{Level, Mesh, Values, bare_name};
 use pyo3::prelude::*;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -167,55 +165,6 @@ pub(super) fn kernel_curve_sample<'py>(
 }
 
 #[pyfunction]
-pub(super) fn kernel_surface_basis(
-    grid: &Bound<'_, PyAny>,
-    points: &Bound<'_, PyAny>,
-) -> PyResult<Vec<Vec<(usize, f64)>>> {
-    let grid: Grid = from_python(grid, "grid")?;
-    grid.validate().map_err(input)?;
-    let points: Vec<[f64; 2]> = from_python(points, "points")?;
-    Ok(points.into_iter().map(|p| grid.row(p)).collect())
-}
-
-#[derive(Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum Feature {
-    Point {
-        point: [f64; 4],
-        #[serde(default)]
-        mirror: bool,
-    },
-    Ridge(RidgeSpec),
-}
-
-#[pyfunction]
-pub(super) fn kernel_surface_relief(
-    features: &Bound<'_, PyAny>,
-    points: &Bound<'_, PyAny>,
-) -> PyResult<BTreeMap<String, Vec<f64>>> {
-    let features: BTreeMap<String, Feature> = from_python(features, "features")?;
-    let points: Vec<[f64; 2]> = from_python(points, "points")?;
-    let mut result = BTreeMap::new();
-    for (name, feature) in features {
-        let weights: Vec<_> = match feature {
-            Feature::Point { point, mirror } => {
-                if point[2] <= 0. || point[3] <= 0. {
-                    return Err(input("a point needs positive widths"));
-                }
-                points.iter().map(|&p| relief::point(p, point, mirror)).collect()
-            }
-            Feature::Ridge(spec) => {
-                let ridge = Ridge::try_from(spec).map_err(input)?;
-                points.iter().map(|&p| ridge.weight(p)).collect()
-            }
-        };
-
-        result.insert(name, weights);
-    }
-    Ok(result)
-}
-
-#[pyfunction]
 pub(super) fn kernel_surface_section<'py>(
     py: Python<'py>,
     mesh: Geometry,
@@ -254,13 +203,6 @@ pub(super) fn kernel_sheet_sections(
         return Err(input("sections need at least two columns"));
     }
     rmf::sample_sections(&sections, columns, inherited).map_err(input)
-}
-
-#[pyfunction]
-pub(super) fn kernel_surface_loft_grid(py: Python<'_>, patch: &Bound<'_, PyAny>) -> PyResult<Part> {
-    let patch: GridPatch = from_python(patch, "patch")?;
-    let mesh = py.detach(|| loft::loft_grid(&patch)).map_err(input)?;
-    Ok(Part(mesh))
 }
 
 type Edit<'py> = (Part, Bound<'py, PyAny>);

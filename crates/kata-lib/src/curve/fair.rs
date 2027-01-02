@@ -10,8 +10,6 @@ use super::{CurveGraph, Segment, discrete_turn_curvature, to_f32};
 const MIN_LEN: f64 = 1e-9;
 const MIN_EDGE_RATIO: f64 = 0.05;
 const MIN_WEIGHT: f64 = 1e-6;
-const INFLECTION_SIN_TOL: f64 = 1e-5;
-const INFLECTION_DOT_TOL: f64 = -1e-6;
 const FREE_TANGENT_PENALTY: f64 = 1e4;
 const ARCH_BISECT_ITERS: usize = 48;
 const MAX_DYNAMIC_ARCH_SCALE: f64 = 1e6;
@@ -73,34 +71,35 @@ pub struct FairReport {
     pub transport: String,
 }
 
-/// Per-chain discrete curvature summary returned by [`curve_curvature`].
-#[derive(Clone, Debug, Serialize)]
-pub struct ChainCurvatureReport {
-    pub chain_index: usize,
-    pub point_count: usize,
-    pub arc_length_m: f64,
-    pub max_curvature: f64,
-    pub mean_curvature: f64,
-    pub curvature_variation: f64,
-    pub min_turn_cos: f64,
-    pub inflection_count: usize,
-    pub worst_point_id: Option<u64>,
-    pub worst_kink_deg: f64,
+pub(super) struct TurnStats {
+    pub(super) max_curvature: f64,
+    pub(super) curvature_variation: f64,
+    pub(super) min_turn_cos: f64,
 }
 
-/// Read-only discrete curvature diagnostic report returned by [`curve_curvature`].
-#[derive(Clone, Debug, Serialize)]
-pub struct CurvatureReport {
-    pub chain_count: usize,
-    pub interior_points: usize,
-    pub max_curvature: f64,
-    pub mean_curvature: f64,
-    pub curvature_variation: f64,
-    pub min_turn_cos: f64,
-    pub inflection_count: usize,
-    pub worst_point_id: Option<u64>,
-    pub worst_kink_deg: f64,
-    pub chains: Vec<ChainCurvatureReport>,
+pub(super) fn curvature(graph: &CurveGraph) -> TurnStats {
+    let mut result = TurnStats {
+        max_curvature: 0.0,
+        curvature_variation: 0.0,
+        min_turn_cos: 1.0,
+    };
+    for segment in graph.segments() {
+        let mut previous: Option<f64> = None;
+        let mut variation = 0.0;
+        for &[i, j, k] in segment.vertices.array_windows() {
+            let [a, b, c] = [i, j, k].map(|i| graph.positions[i]);
+            if let Some((kappa, cosine, _, _)) = discrete_turn_curvature(a, b, c) {
+                result.max_curvature = result.max_curvature.max(kappa);
+                result.min_turn_cos = result.min_turn_cos.min(cosine);
+                if let Some(last) = previous {
+                    variation += (kappa - last).abs();
+                }
+                previous = Some(kappa);
+            }
+        }
+        result.curvature_variation += variation;
+    }
+    result
 }
 
 /// Symmetric pentadiagonal matrix stored by main diagonal and two subdiagonals (`d0`, `d1`, `d2`).
@@ -248,160 +247,6 @@ impl PentadiagonalLdlt {
         }
         x
     }
-}
-
-fn is_worse_kink(kink: f64, kappa: f64, pid: u64, cur_kink: f64, cur_kappa: f64, cur_id: Option<u64>) -> bool {
-    cur_id.is_none()
-        || kink > cur_kink + 1e-12
-        || ((kink - cur_kink).abs() <= 1e-12
-            && (kappa > cur_kappa + 1e-12 || ((kappa - cur_kappa).abs() <= 1e-12 && cur_id.is_some_and(|w| pid < w))))
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn compute_chain_curvature(
-    graph: &CurveGraph,
-    seg: &Segment,
-    chain_idx: usize,
-    point_ids: Option<&[u64]>,
-) -> (ChainCurvatureReport, usize, f64, f64) {
-    let m = seg.vertices.len();
-    let mut arc_len = 0.0_f64;
-    for pair in seg.vertices.windows(2) {
-        arc_len += graph.positions[pair[0]].distance(graph.positions[pair[1]]);
-    }
-
-    let mut kappas = Vec::with_capacity(m.saturating_sub(2));
-    let mut max_kappa = 0.0_f64;
-    let mut min_cos = 1.0_f64;
-    let mut inflections = 0_usize;
-    let mut worst_kink = 0.0_f64;
-    let mut worst_kappa = -1.0_f64;
-    let mut worst_id: Option<u64> = None;
-    let mut prev_binormal: Option<DVec3> = None;
-
-    for j in 1..m.saturating_sub(1) {
-        let v_prev = seg.vertices[j - 1];
-        let v_cur = seg.vertices[j];
-        let v_next = seg.vertices[j + 1];
-        let Some((kappa, kink_deg, cos_theta, t0, t1)) =
-            discrete_turn_curvature(graph.positions[v_prev], graph.positions[v_cur], graph.positions[v_next])
-        else {
-            continue;
-        };
-        let pid = point_ids
-            .and_then(|ids| ids.get(v_cur).copied())
-            .unwrap_or(v_cur as u64);
-
-        kappas.push(kappa);
-        max_kappa = max_kappa.max(kappa);
-        min_cos = min_cos.min(cos_theta);
-
-        let cross = t0.cross(t1);
-        let sin_theta = cross.length();
-        if sin_theta > INFLECTION_SIN_TOL {
-            let binormal = cross / sin_theta;
-            if let Some(prev_b) = prev_binormal
-                && prev_b.dot(binormal) < INFLECTION_DOT_TOL
-            {
-                inflections += 1;
-            }
-            prev_binormal = Some(binormal);
-        }
-
-        if is_worse_kink(kink_deg, kappa, pid, worst_kink, worst_kappa, worst_id) {
-            worst_kink = kink_deg;
-            worst_kappa = kappa;
-            worst_id = Some(pid);
-        }
-    }
-
-    let sum_kappa: f64 = kappas.iter().sum();
-    let mean_kappa = if kappas.is_empty() {
-        0.0
-    } else {
-        sum_kappa / (kappas.len() as f64)
-    };
-    let tv: f64 = kappas.windows(2).map(|w| (w[1] - w[0]).abs()).sum();
-    let report = ChainCurvatureReport {
-        chain_index: chain_idx,
-        point_count: m,
-        arc_length_m: arc_len,
-        max_curvature: max_kappa,
-        mean_curvature: mean_kappa,
-        curvature_variation: tv,
-        min_turn_cos: min_cos,
-        inflection_count: inflections,
-        worst_point_id: worst_id,
-        worst_kink_deg: worst_kink,
-    };
-    (report, kappas.len(), sum_kappa, worst_kappa)
-}
-
-/// Evaluates exact discrete arc-length curvature diagnostics across all maximal unbranched chains.
-#[allow(clippy::cast_precision_loss)]
-fn compute_graph_curvature(graph: &CurveGraph, point_ids: Option<&[u64]>) -> CurvatureReport {
-    let segments = graph.segments();
-    let mut chains = Vec::with_capacity(segments.len());
-    let mut total_interior = 0_usize;
-    let mut sum_kappa = 0.0_f64;
-    let mut global_max_kappa = 0.0_f64;
-    let mut global_tv = 0.0_f64;
-    let mut global_min_cos = 1.0_f64;
-    let mut global_inflections = 0_usize;
-    let mut global_worst_kink = 0.0_f64;
-    let mut global_worst_kappa = -1.0_f64;
-    let mut global_worst_id: Option<u64> = None;
-
-    for (chain_idx, seg) in segments.iter().enumerate() {
-        let (chain_rep, interior_n, chain_sum, chain_worst_kappa) =
-            compute_chain_curvature(graph, seg, chain_idx, point_ids);
-        total_interior += interior_n;
-        sum_kappa += chain_sum;
-        global_max_kappa = global_max_kappa.max(chain_rep.max_curvature);
-        global_tv += chain_rep.curvature_variation;
-        global_min_cos = global_min_cos.min(chain_rep.min_turn_cos);
-        global_inflections += chain_rep.inflection_count;
-        if let Some(cid) = chain_rep.worst_point_id
-            && is_worse_kink(
-                chain_rep.worst_kink_deg,
-                chain_worst_kappa,
-                cid,
-                global_worst_kink,
-                global_worst_kappa,
-                global_worst_id,
-            )
-        {
-            global_worst_kink = chain_rep.worst_kink_deg;
-            global_worst_kappa = chain_worst_kappa;
-            global_worst_id = Some(cid);
-        }
-        chains.push(chain_rep);
-    }
-
-    let mean_curvature = if total_interior == 0 {
-        0.0
-    } else {
-        sum_kappa / (total_interior as f64)
-    };
-
-    CurvatureReport {
-        chain_count: segments.len(),
-        interior_points: total_interior,
-        max_curvature: global_max_kappa,
-        mean_curvature,
-        curvature_variation: global_tv,
-        min_turn_cos: global_min_cos,
-        inflection_count: global_inflections,
-        worst_point_id: global_worst_id,
-        worst_kink_deg: global_worst_kink,
-        chains,
-    }
-}
-
-/// Computes read-only discrete arc-length curvature diagnostics across every curve chain.
-pub fn curve_curvature(mesh: &Mesh) -> Result<CurvatureReport, String> {
-    let graph = CurveGraph::from_mesh(mesh)?;
-    Ok(compute_graph_curvature(&graph, mesh.point_ids.as_deref()))
 }
 
 fn validate_fair_spec(spec: &FairSpec, n_vertices: usize) -> Result<(f64, f64), String> {
@@ -853,8 +698,7 @@ pub fn curve_fair(mesh: &Mesh, spec: &FairSpec) -> Result<(Mesh, FairReport), St
     let n = graph.positions.len();
     let (alpha1, alpha2) = validate_fair_spec(spec, n)?;
 
-    let point_ids = mesh.point_ids.as_deref();
-    let before = compute_graph_curvature(&graph, point_ids);
+    let before = curvature(&graph);
     let orig_positions = graph.positions.clone();
     let rest_lengths = graph.edge_lengths();
     let orig_frames = compute_vertex_rmf(&graph);
@@ -977,7 +821,7 @@ pub fn curve_fair(mesh: &Mesh, spec: &FairSpec) -> Result<(Mesh, FairReport), St
         transport_graph_normals(&mut graph, &orig_frames);
     }
 
-    let after = compute_graph_curvature(&graph, point_ids);
+    let after = curvature(&graph);
     let max_disp = orig_positions
         .iter()
         .zip(&graph.positions)
@@ -1067,12 +911,10 @@ mod tests {
             })
             .collect();
         let mesh = chain_mesh(pts);
-        let rep = curve_curvature(&mesh).expect("curvature");
+        let rep = curvature(&CurveGraph::from_mesh(&mesh).expect("curve"));
         let expected = 1.0 / radius;
         assert!((rep.max_curvature - expected).abs() < 1e-4);
-        assert!((rep.mean_curvature - expected).abs() < 1e-4);
         assert!(rep.curvature_variation < 1e-3);
-        assert_eq!(rep.inflection_count, 0);
     }
 
     #[test]

@@ -1371,10 +1371,10 @@ pub fn section_support_radius(
 
 /// Exact discrete turning curvature at an interior polyline vertex `(p_prev, p_cur, p_next)`.
 ///
-/// Returns `(kappa, kink_deg, cos_theta, t0, t1)` where `kappa = 2 * sin(theta / 2) / s_bar`, or `None`
+/// Returns `(kappa, cos_theta, t0, t1)` where `kappa = 2 * sin(theta / 2) / s_bar`, or `None`
 /// if either incident edge is degenerate.
 #[must_use]
-pub fn discrete_turn_curvature(p_prev: DVec3, p_cur: DVec3, p_next: DVec3) -> Option<(f64, f64, f64, DVec3, DVec3)> {
+pub fn discrete_turn_curvature(p_prev: DVec3, p_cur: DVec3, p_next: DVec3) -> Option<(f64, f64, DVec3, DVec3)> {
     let e0 = p_cur - p_prev;
     let e1 = p_next - p_cur;
     let l0 = e0.length();
@@ -1387,8 +1387,7 @@ pub fn discrete_turn_curvature(p_prev: DVec3, p_cur: DVec3, p_next: DVec3) -> Op
     let cos_theta = t0.dot(t1).clamp(-1.0, 1.0);
     let chord_turn = (t1 - t0).length(); // Exact 2 * sin(theta / 2).
     let kappa = chord_turn / f64::midpoint(l0, l1);
-    let kink_deg = (2.0 * (0.5 * chord_turn).min(1.0).asin()).to_degrees();
-    Some((kappa, kink_deg, cos_theta, t0, t1))
+    Some((kappa, cos_theta, t0, t1))
 }
 
 /// Shared discrete arc-length curvature `kappa_i = 2 * sin(theta_i / 2) / s_bar_i` along an ordered polyline.
@@ -1403,7 +1402,7 @@ pub fn polyline_curvatures(points: &[DVec3]) -> Vec<f64> {
     }
     let mut raw = vec![0.0_f64; n];
     for i in 1..(n - 1) {
-        if let Some((kappa, _, _, _, _)) = discrete_turn_curvature(points[i - 1], points[i], points[i + 1]) {
+        if let Some((kappa, _, _, _)) = discrete_turn_curvature(points[i - 1], points[i], points[i + 1]) {
             raw[i] = kappa;
         }
     }

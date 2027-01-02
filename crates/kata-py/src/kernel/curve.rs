@@ -4,7 +4,7 @@ use kata_lib::curve::{
     bundle::{ClumpBundleSpec, curve_clump_bundle},
     clump::{ClumpSpec, curve_clump},
     deform::{FieldDeformSpec, GatherSpec, HelixSpec, curve_field_deform, curve_gather, curve_helix},
-    fair::{FairSpec, curve_curvature, curve_fair},
+    fair::{FairSpec, curve_fair},
     indent::{IndentSpec, curve_indent_by_collider},
     interpolate::{InterpolateGuidesSpec, curve_interpolate_guides},
     knot::{KnotSpec, curve_knot},
@@ -144,12 +144,6 @@ pub(super) fn kernel_curve_fair<'py>(
     let spec: FairSpec = from_python(spec, "spec")?;
     let (mesh, report) = py.detach(|| curve_fair(&curves.0, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
-}
-
-#[pyfunction]
-pub(super) fn kernel_curve_curvature<'py>(py: Python<'py>, curves: &Part) -> PyResult<Bound<'py, PyAny>> {
-    let report = py.detach(|| curve_curvature(&curves.0)).map_err(input)?;
-    to_python(py, &report)
 }
 
 #[pyfunction]

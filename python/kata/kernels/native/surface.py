@@ -59,8 +59,6 @@ curve_sample = _kata.kernel_curve_sample
 curve_through = _kata.kernel_curve_through
 joined_borders = _kata.kernel_joined_borders
 round_facets = _kata.kernel_round_facets
-surface_basis = _kata.kernel_surface_basis
-surface_relief = _kata.kernel_surface_relief
 
 
 def curve_trace(
@@ -85,10 +83,6 @@ def sheet_sections(
 
 def subd_cage(rows: ArrayLike, *, closed: bool) -> Mesh:
     return _mesh(_kata.kernel_subd_cage(rows, closed))
-
-
-def surface_loft_grid(patch: Mapping[str, Any]) -> Mesh:
-    return _mesh(_kata.kernel_surface_loft_grid(patch))
 
 
 def surface_patch(patch: Mapping[str, Any]) -> tuple[Mesh, dict[str, Any]]:

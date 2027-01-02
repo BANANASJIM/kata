@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
 use glam::{DAffine3, DMat3, DMat4, DQuat, DVec3, Mat4, Quat};
-use kata_kernel::{Pose, Turn, matrix, rows, skeleton::append_chains, world_matrices};
+use kata_kernel::{matrix, rows, skeleton::append_chains, world_matrices};
 use kata_model::{PartTree, Skeleton};
 
 use super::data::Data;
 use super::joint;
 use super::opening::SIDES;
 use crate::{Error, input};
-pub(super) fn eyes(data: &Data) -> [String; 2] {
+fn eyes(data: &Data) -> [String; 2] {
     SIDES.map(|(side, _)| format!("{}{side}", data.joints.moving))
 }
 
@@ -122,7 +122,7 @@ pub(super) fn pivots(tree: &mut PartTree, data: &Data, frames: [(DVec3, DVec3); 
     Ok(())
 }
 
-pub(super) fn elevation(v: DVec3) -> f64 {
+fn elevation(v: DVec3) -> f64 {
     v.y.atan2(v.x.hypot(v.z)).to_degrees()
 }
 
@@ -156,46 +156,4 @@ fn direction(forward: DVec3, yaw: f64, pitch: f64) -> DVec3 {
     let azimuth = forward.x.atan2(forward.z) + yaw.to_radians();
     let tilt = (elevation(forward) + pitch).to_radians();
     DQuat::from_rotation_y(azimuth) * DQuat::from_rotation_x(-tilt) * DVec3::Z
-}
-/// The eyes turned by yaw and pitch, with the lids following in full.
-pub fn gaze(tree: &PartTree, data: &Data, [yaw, pitch]: [f64; 2]) -> Result<Pose, Error> {
-    let world = tree.skeleton.as_ref().map_or_default(world_matrices);
-    let mut pose = Pose {
-        name: "gaze".into(),
-        ..Pose::default()
-    };
-    let mut apply = |name: &str, weight: f64| {
-        if weight != 0. && tree.mapping.expressions.contains_key(name) {
-            pose.expressions.insert(name.to_owned(), weight as f32);
-        }
-    };
-    let [sine, bend] = yaw_weights(yaw);
-    for (side, _) in SIDES {
-        let [sin, arc] = super::motion::yaw_controls(side);
-        apply(&sin, sine);
-        apply(&arc, bend);
-    }
-    if pitch != 0. {
-        apply(if pitch > 0. { "eye.look_up" } else { "eye.look_down" }, 1.);
-    }
-    for key in eyes(data) {
-        let rest = matrix(&world[usize::from(joint(tree, &key)?)]).as_dmat4();
-        let forward = rest.transform_vector3(DVec3::Z).normalize();
-        let (axis, angle) = DQuat::from_rotation_arc(forward, direction(forward, yaw, pitch)).to_axis_angle();
-        if angle != 0. {
-            let turns = if tree.mapping.bones.contains_key(&key) {
-                &mut pose.bones
-            } else {
-                &mut pose.joints
-            };
-            turns.insert(
-                key,
-                Turn {
-                    axis: axis.as_vec3().to_array(),
-                    degrees: angle.to_degrees() as f32,
-                },
-            );
-        }
-    }
-    Ok(pose)
 }

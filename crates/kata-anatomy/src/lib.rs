@@ -2,7 +2,6 @@
 //! structure: skeleton and muscles under a skin, muscle shaping, covers and proportions.
 mod body_extract;
 pub mod cover;
-pub mod cuff;
 mod extract;
 mod frame;
 pub mod muscle;

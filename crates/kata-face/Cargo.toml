@@ -1,6 +1,6 @@
 [package]
 name = "kata-face"
-description = "Kata L4: face readback from landmark and region data (feature frames, openings, spans and the closures expressions must reach)"
+description = "Kata L4: eyes, brows and mouths, their geometry, rigs and expressions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
